@@ -113,6 +113,15 @@ and `defaultdict`, `@property` and `@classmethod`, positional parameters,
 dunder methods, and one module holding many classes. Where a stdlib
 signature conflicts with the standards, follow the standard library.
 
+## License
+
+loup-python is a derivative of Python 3.15 under the PSF License Version 2:
+[LICENSE](LICENSE) is CPython's license file, unchanged, and [NOTICE](NOTICE)
+holds the summary of changes to Python that the license requires. When you
+port more code from CPython (a library module, an algorithm from its C
+source), add it to NOTICE's summary. Never edit LICENSE except to replace it
+with a newer CPython release's file.
+
 ## Commits
 
 - Commit or push only when the user asks.

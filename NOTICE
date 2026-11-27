@@ -1,0 +1,67 @@
+loup-python
+Copyright (c) 2026 the loup-python authors.
+
+loup-python is a derivative work of Python 3.15 ("Python"),
+Copyright (c) 2001 Python Software Foundation; All Rights Reserved.
+It is distributed under the Python Software Foundation License Version 2.
+LICENSE holds the full text of that license, with the history of Python and
+the other licenses that apply to parts of it.
+
+"Python" is a registered trademark of the Python Software Foundation.
+loup-python is not affiliated with or endorsed by the Python Software
+Foundation.
+
+
+Summary of the changes made to Python
+=====================================
+
+Section 3 of the PSF License Agreement asks a derivative work to include a
+brief summary of its changes to Python. This is that summary.
+
+loup-python is a separate implementation of the Python 3.15 language,
+written in the Loup programming language rather than C. It contains none of
+CPython's C source, C API, documentation or test suite. Its aim is to behave
+as CPython 3.15 does, and its output is checked against CPython 3.15's.
+
+1. The interpreter (src/) is new code written in Loup:
+   - a lexer and parser;
+   - a tree-walking evaluator;
+   - a bytecode compiler and VM after CPython's design (code objects, fast
+     locals, an exception table, generators as paused frames), with its
+     own instruction set and encoding;
+   - the builtin types and functions;
+   - native modules;
+   - an interface for Python-callable modules written in Loup.
+
+   Where results must match CPython exactly, it follows CPython's
+   algorithms:
+   - math.gamma and math.lgamma are ported from m_tgamma and m_lgamma in
+     Modules/mathmodule.c, and the fallback for math.erf and math.erfc
+     follows CPython 3.10's version of that file;
+   - the hashes of int, float and tuple, float repr and rounding, float.hex
+     and the int/float conversions follow CPython's Objects/ code;
+   - the MT19937 generator is bit-compatible with Modules/_randommodule.c;
+   - error messages use CPython's wording.
+
+2. The Python library (lib/) holds modules ported from, or written after,
+   Python 3.15's Lib/:
+   - __future__, abc, bisect, collections (with collections.abc and
+     UserDict, UserList and UserString), copy, dataclasses, enum,
+     functools, heapq, io, itertools, json, operator, os, posixpath,
+     random, re, string, textwrap, types, typing and warnings.
+
+   They were rewritten or adapted to the parts of the language and runtime
+   loup-python supports:
+   - enum and abc use loup-python's class hooks instead of metaclasses;
+   - re runs on loup-python's own regular-expression engine (src/regex.loup)
+     instead of _sre;
+   - itertools and operator are written in Python;
+   - warnings finds its caller without frame objects;
+   - other modules do without CPython's C accelerators.
+
+3. The test expectations (tests/expected/) are the output of CPython 3.15
+   running the test scripts in tests/cases/.
+
+The standard-library plan (specs/stdlib-plan.md) will add Python 3.15's
+Lib/ sources unmodified. They will keep their own notices, and this summary
+will be updated when they are added.

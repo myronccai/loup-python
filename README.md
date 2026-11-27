@@ -155,3 +155,11 @@ After editing anything in `lib/`, run `python3 tools/embed_pylib.py`.
   standards for Loup and Python code in this repository.
 - [specs/python-subset.md](specs/python-subset.md): the supported language and
   library, and every known deviation from CPython 3.15.
+
+## License
+
+loup-python is a derivative work of Python 3.15 and is distributed under the
+Python Software Foundation License Version 2 (`PSF-2.0`). [LICENSE](LICENSE)
+is CPython 3.15.2's license file, unchanged. [NOTICE](NOTICE) gives
+loup-python's copyright and the summary of changes to Python that the license
+asks a derivative work to include.
