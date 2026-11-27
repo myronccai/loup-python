@@ -40,7 +40,7 @@ column was checked on 2026-11-27.
 | 21 | Native: an `Option` of an interface type leaks its object | n/a | n/a | bug |
 | 22 | `loup run` prints `W_ANY_IN_AOT_MODE` for every `Any` in a native module | n/a | n/a | limit |
 | 23 | `loup run` cannot call `extern native` functions | n/a | n/a | limit |
-| 24 | Native: `Value` is never released anywhere in loup-python (the release pass rejects the type) | n/a | n/a | bug |
+| 24 | Native: `Value` is never released anywhere in loup-python (the release pass rejects the type; loup#2097, #2098, #2099) | n/a | n/a | bug |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -380,6 +380,17 @@ Small probes reproduce three causes:
 The remaining rejections, as of 2026-11-27, are eleven string sites
 (`typeMethod`, `typeMethodSlow`, `scopedBuiltin`, `genRun`, `intCtor` ×2,
 `floatCtor`, `identity`, `hashInt`, `binopSlow`) and the one object site.
+
+**Filed** on 2026-11-27, one Loup issue per cause, each with a minimal
+program and `LOUP_ARC_LIVE=1` counts:
+- loup#2097: `containsKey`/`contains` (cause 1);
+- loup#2098: methods of a class that has subclasses (cause 2);
+- loup#2099: the object payload bound by a `match` expression
+  (`let pfn = match fv { Value.VFunc(f) => f, _ => { return ...; } };`,
+  cause 3).
+
+loup#1287 (fix on a branch, not in 1.35.0) covers the `scopedBuiltin` site
+("payload of a windowed element").
 
 **What would fix it.**
 - **In Loup:**
