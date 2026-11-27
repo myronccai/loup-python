@@ -187,7 +187,7 @@ pub class PyDict {
 
     ## Slot of the str key `s`, or -1.
     pub func findStr(s: string): int {
-        if (this.strIdx.containsKey(s)) {
+        if (this.strIdx.contains_key(s)) {
             return this.strIdx[s];
         }
         return -1;
@@ -195,7 +195,7 @@ pub class PyDict {
 
     ## Slot of the int-like key with value `n`, or -1.
     pub func findInt(n: int): int {
-        if (this.intIdx.containsKey(n)) {
+        if (this.intIdx.contains_key(n)) {
             return this.intIdx[n];
         }
         return -1;
@@ -203,7 +203,7 @@ pub class PyDict {
 
     ## Slot of the key with hash key `hk` (not a user hash), or -1.
     pub func findGen(hk: string): int {
-        if (this.genIdx.containsKey(hk)) {
+        if (this.genIdx.contains_key(hk)) {
             return this.genIdx[hk];
         }
         return -1;
@@ -568,6 +568,15 @@ pub class PyClass {
     }
 }
 
+## The bytecode VM's value stack (Interp.vmRun). It is a field of an object
+## rather than a local list because storing into an element of a local
+## `list[Value]` never releases the value it replaces, while a store through
+## a field path does (usersguide/loup-notes.md #18). Until Loup's release
+## analysis accepts Value (#24), VM values leak regardless.
+pub class VmStack {
+    pub var s: list[Value] = [];
+}
+
 ## The marker interface of the Loup object behind an instance of a Loup
 ## extension type (extapi.loup). An extension class implements it
 ## (`pub class Counter : ExtObject`); generated bindings wrap any other class
@@ -584,6 +593,64 @@ pub class ExtBox {
 
     new(obj: ExtObject) {
         this.obj = obj;
+    }
+}
+
+## A PEP 810 lazy import's placeholder, held in a `lazy_import` instance
+## (PyInstance.ext). The bound name keeps it until a module-level, class-body
+## or global read of it; then Interp.reifyLazy runs the import and
+## PyRuntime.resolveLazyName rebinds the name that was read.
+pub class PyLazyImport : ExtObject {
+    ## The module as written (relative when level > 0).
+    pub let module: string;
+    ## The imported name of `lazy from ... import name` ("" for `lazy import`).
+    pub let fromName: string;
+    ## `lazy import a.b as c` binds the module a.b itself; without `as`, the
+    ## top-level package a.
+    pub let asGiven: bool;
+    pub let level: int;
+    pub let bindName: string;
+    ## The module scope the statement ran in (the base of relative imports).
+    pub let scope: Scope;
+    pub var done: bool = false;
+    ## Set while the import runs: reading the name again then means a cycle.
+    pub var busy: bool = false;
+    pub var value: Value = Value.VNone;
+
+    new(module: string, fromName: string, asGiven: bool, level: int, bindName: string, scope: Scope) {
+        this.module = module;
+        this.fromName = fromName;
+        this.asGiven = asGiven;
+        this.level = level;
+        this.bindName = bindName;
+        this.scope = scope;
+    }
+
+    pub modifier func resolve(v: Value): void {
+        this.done = true;
+        this.busy = false;
+        this.value = v;
+    }
+
+    pub modifier func setBusy(b: bool): void {
+        this.busy = b;
+    }
+
+    ## What repr() shows: 'collections.abc' or 'collections.deque'.
+    pub func target(): string {
+        var dots = "";
+        var i = 0;
+        while (i < this.level) {
+            dots = dots + ".";
+            i += 1;
+        }
+        if (this.fromName == "") {
+            return dots + this.module;
+        }
+        if (this.module == "") {
+            return dots + this.fromName;
+        }
+        return dots + this.module + "." + this.fromName;
     }
 }
 
@@ -913,7 +980,7 @@ pub class BigInt {
 ## are enums returns an Option that `match Some(..)` and `??` do not
 ## recognise, so every Value-dict lookup goes through this helper.
 pub func vget(d: dict[string, Value], k: string): Option[Value] {
-    if (d.containsKey(k)) {
+    if (d.contains_key(k)) {
         return Some(d[k]);
     }
     return None;

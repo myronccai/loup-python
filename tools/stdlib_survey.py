@@ -140,9 +140,7 @@ def features(path):
     except SyntaxError:
         return out
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and getattr(node, "is_lazy", 0):
-            out.add("lazy import")
-        elif hasattr(ast, "TemplateStr") and isinstance(node, ast.TemplateStr):
+        if hasattr(ast, "TemplateStr") and isinstance(node, ast.TemplateStr):
             out.add("t-strings")
         elif isinstance(node, (ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith, ast.Await)):
             out.add("async")
@@ -338,8 +336,8 @@ def first_blocker(output: str) -> str:
     for i, line in enumerate(lines):
         if line.startswith("SyntaxError") and i > 0:
             source_line = lines[i - 1]
-    if re.search(r"^\s*lazy ", source_line) is not None:
-        return "syntax: lazy import"
+    if "multiple exception types must be parenthesized" in last:
+        return "syntax: unparenthesized except"
     if re.search(r"(?<![\w'\"])t['\"]", source_line) is not None:
         return "syntax: t-string"
     if "f-string" in last or re.search(r"(?<![\w'\"])f['\"]", source_line) is not None:

@@ -6,7 +6,7 @@
 __all__ = ["FunctionType", "LambdaType", "MethodType", "BuiltinFunctionType",
            "ModuleType", "GeneratorType", "SimpleNamespace", "GenericAlias",
            "NoneType", "NotImplementedType", "EllipsisType", "MappingProxyType",
-           "new_class"]
+           "LazyImportType", "new_class"]
 
 
 def _function() -> None:
@@ -33,6 +33,12 @@ NoneType = type(None)
 NotImplementedType = type(NotImplemented)
 EllipsisType = type(Ellipsis)
 MappingProxyType = dict
+
+# The type of a PEP 810 lazy import's placeholder; reading it through
+# globals() does not resolve it.
+lazy import sys as _lazy_probe
+LazyImportType = type(globals()["_lazy_probe"])
+del _lazy_probe
 
 
 class SimpleNamespace:

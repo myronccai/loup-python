@@ -273,7 +273,7 @@ pub class Compiler {
     }
 
     pub safe modifier func nameIndex(n: string): int {
-        if (this.nameIdx.containsKey(n)) {
+        if (this.nameIdx.contains_key(n)) {
             return this.nameIdx[n];
         }
         let at = this.names.len();
@@ -283,7 +283,7 @@ pub class Compiler {
     }
 
     pub safe modifier func isLocal(n: string): bool {
-        return !this.isModule and this.slots.containsKey(n);
+        return !this.isModule and this.slots.contains_key(n);
     }
 
     pub safe modifier func loadName(n: string): void {
@@ -660,7 +660,7 @@ pub class Compiler {
             }
         }
         for (n in fd.locals) {
-            if (!this.slots.containsKey(n)) {
+            if (!this.slots.contains_key(n)) {
                 this.slots[n] = this.varnames.len();
                 this.varnames.push(n);
             }

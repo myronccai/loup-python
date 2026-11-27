@@ -6,7 +6,7 @@
 ## Layer 3 of the interpreter class chain PyRuntime -> TypeMethods ->
 ## Builtins -> Interp.
 
-from values import (Value, vget, reversedValues, OK_SCOPED, OK_EXT, ExtObject, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+from values import (Value, vget, reversedValues, OK_SCOPED, OK_EXT, ExtObject, PyLazyImport, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
     PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
     PyWrapper, PySuper, PyGen, BigInt, SC_MODULE,
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
@@ -68,7 +68,7 @@ pub class Builtins : TypeMethods {
     pub var rxSubject: RxSubject = RxSubject();
     pub var dspFileMethod: dict[string, int] = {"__enter__": 1, "__iter__": 1, "isatty": 1, "fileno": 1, "close": 1, "__exit__": 1, "write": 2, "writelines": 2, "flush": 2, "read": 2, "readline": 2, "readlines": 2, "__next__": 2, "getvalue": 2, "seek": 2, "tell": 2, "truncate": 2, "readable": 2, "writable": 2};
     pub var dspMathFunc: dict[string, int] = {"floor": 1, "ceil": 1, "trunc": 1, "isqrt": 1, "factorial": 1, "comb": 1, "perm": 1, "gcd": 2, "lcm": 2, "isclose": 2, "prod": 2, "fsum": 2, "dist": 3, "hypot": 3, "frexp": 3, "ldexp": 3, "modf": 4, "isfinite": 4, "isinf": 4, "isnan": 4, "copysign": 4, "fmod": 4, "atan2": 5, "pow": 5, "log": 5, "nextafter": 6, "ulp": 6, "remainder": 6, "sumprod": 6};
-    pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6};
+    pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6, "lazy_import.__repr__": 6, "lazy_import.resolve": 6};
     pub var dspCallBuiltinType: dict[int, int] = {BK_INT: 1, BK_FLOAT: 1, BK_STR: 1, BK_BOOL: 1, BK_LIST: 2, BK_TUPLE: 2, BK_DICT: 2, BK_SET: 2, BK_FROZENSET: 2, BK_TYPE: 3, BK_RANGE: 3, BK_SLICE: 3, BK_PROPERTY: 3, BK_STATICMETHOD: 4, BK_CLASSMETHOD: 4, BK_SUPER: 4, BK_ENUMERATE: 4, BK_ZIP: 4, BK_MAP: 5, BK_FILTER: 5, BK_REVERSED: 5, BK_OBJECT: 5, BK_NONE: 6};
     pub var dspCallGlobal: dict[string, int] = {"print": 1, "len": 1, "isinstance": 1, "abs": 1, "min": 2, "max": 2, "sum": 2, "sorted": 2, "any": 2, "all": 2, "issubclass": 3, "hasattr": 3, "getattr": 3, "setattr": 3, "delattr": 4, "repr": 4, "ascii": 4, "chr": 4, "ord": 5, "hex": 5, "oct": 5, "bin": 5, "round": 5, "divmod": 5, "pow": 6, "hash": 6, "id": 6, "iter": 6, "next": 7, "callable": 7, "input": 7, "format": 7, "vars": 8, "dir": 8, "exit": 8, "quit": 8, "open": 8};
     pub var errBuf: string = "";
@@ -309,7 +309,7 @@ pub class Builtins : TypeMethods {
             let attr = this.attrNameOf(args[0]);
             match sv {
                 VInst(o) => {
-                    if (!o.attrs.containsKey(attr)) {
+                    if (!o.attrs.contains_key(attr)) {
                         return this.attrError(sv, attr);
                     }
                     o.delAttr(attr);
@@ -382,6 +382,27 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func callSpecialC6(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (name == "lazy_import.resolve") {
+            # Runs the import; the name the placeholder is bound to keeps it.
+            return this.reifyLazy(sv);
+        }
+        if (name == "lazy_import.__repr__") {
+            match sv {
+                VInst(o) => {
+                    match o.ext {
+                        Some(bx) => {
+                            if (bx.obj is PyLazyImport) {
+                                let lz = bx.obj as PyLazyImport;
+                                return Value.VStr(s_ = "<lazy_import " + strRepr(lz.target()) + ">");
+                            }
+                        },
+                        None => {},
+                    }
+                },
+                _ => {},
+            }
+            return Value.VStr(s_ = "<lazy_import>");
+        }
         if (name == "structseq.__repr__") {
             # A struct sequence (sys.version_info, ...): "module.name(field=value, ...)".
             match sv {
@@ -2287,7 +2308,7 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier override func extWrap(qual: string, o: ExtObject): Value {
-        if (!this.extTypes.containsKey(qual)) {
+        if (!this.extTypes.contains_key(qual)) {
             return this.raiseErr("SystemError", "no Loup extension type " + qual);
         }
         let inst = PyInstance(this.newId(), this.extTypes[qual]);
@@ -2299,7 +2320,7 @@ pub class Builtins : TypeMethods {
     ## runs the Loup implementation and turns a Loup exception escaping it
     ## into the matching Python exception.
     pub safe modifier func callExt(name: string, selfv: Value, bound: bool, args: list[Value], kwargs: dict[string, Value]): Value {
-        if (!this.extFuncs.containsKey(name)) {
+        if (!this.extFuncs.contains_key(name)) {
             return this.raiseErr("SystemError", "unknown Loup extension function " + name);
         }
         let f = this.extFuncs[name];

@@ -71,6 +71,11 @@ This repository has three kinds of code, with different rules:
   (`this.prog.code[pc]`) instead of `let code = this.prog.code;`.
 - Measure hot-path changes on a 100,000-iteration loop, on both toolchains.
 
+**Spell dict membership `contains_key`.** `containsKey` is a documented
+alias, but Loup's release analysis treats `containsKey(s)` and
+`contains(s)` on a string as an escape and accepts only `contains_key`
+(usersguide/loup-notes.md #24).
+
 ## Python library code (`lib/`)
 
 Library modules are ports of CPython's standard library (3.15 is the target), and Python

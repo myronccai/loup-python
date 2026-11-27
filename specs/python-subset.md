@@ -25,7 +25,8 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
     is printed to stderr with status 1.
 - **Tracebacks**: printed in CPython's format (`Traceback (most recent call
   last):`, `File "...", line N, in name`, the source line, then
-  `Type: message`), including chained exceptions.
+  `Type: message`). Only the last exception of a chain is printed (see
+  section 6).
 - **Standard streams**
   - stdout and stderr are buffered and flushed at exit and on
     `flush()`/`input()`.
@@ -59,6 +60,20 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
     module-level `__getattr__` (PEP 562). An `AttributeError` raised by a
     module `__getattr__` is reported with the standard message, not the
     hook's own.
+  - `lazy import` and `lazy from ... import` (PEP 810, new in 3.15). The
+    name is bound to a `lazy_import` placeholder. The import runs when a
+    module-level or class-body read, a global read from a function, a
+    module attribute access or a `from` import first reads the name; that
+    name is then rebound to the result. A function local that holds a
+    placeholder is not resolved, as in CPython; the placeholder's
+    `resolve()` runs the import and returns the result, and other attribute
+    access raises CPython's `AttributeError`. A missing package attribute
+    that names a pending `lazy import a.b` loads `a.b`, as CPython's
+    `sys.lazy_modules` does. An import that fails is retried on the next
+    read, and its error's `__cause__` is CPython's `ImportError("lazy import
+    of '...' raised an exception during resolution")`. The statement is a
+    `SyntaxError` inside a function, a class or a `try` statement, with
+    `*`, or from `__future__`, with CPython's messages.
 - **Functions**
   - Default values; positional-only (`/`) and keyword-only (`*`) parameters;
     `*args`, `**kwargs`.
@@ -225,8 +240,8 @@ give the details.
 13. Speed: the native build is about 3 to 10 times slower than CPython 3.12
     on compute-bound code, and starts faster (2.6 ms for `print(1)`). Under
     `loup run` it is 100 to 300 times slower again (Loup 1.35.0). Long loops
-    also use far more memory than CPython, because of a Loup bug that leaks
-    values overwritten in a list (usersguide/loup-notes.md #18).
+    also use far more memory than CPython, because Loup's native build does
+    not yet free loup-python's boxed values (usersguide/loup-notes.md #24).
 14. No compile-time warnings: CPython 3.12+ prints a `SyntaxWarning` while
     compiling code with an invalid escape sequence (`"\d"`) or a likely
     missing comma (`(1)()`); loup-python compiles silently.
@@ -242,3 +257,12 @@ give the details.
 17. Under `loup run` only, `math.erf`, `erfc`, `expm1`, `log1p`, `asinh`,
     `acosh` and `atanh` can differ from CPython in the last digit, because
     `loup run` cannot call the C library (usersguide/loup-notes.md #23).
+18. Lazy imports: there is no `sys.lazy_modules`,
+    `sys.set_lazy_imports`, `sys.get_lazy_imports` or lazy-imports filter,
+    no `-X lazy_imports` option or `PYTHON_LAZY_IMPORTS`, and a module's
+    `__lazy_modules__` list is ignored (its imports stay eager).
+19. An uncaught exception's traceback shows only the last exception of a
+    chain: the "The above exception was the direct cause of the following
+    exception:" and "During handling of the above exception, another
+    exception occurred:" sections are not printed, although `__cause__`
+    and `__context__` are set.

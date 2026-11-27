@@ -40,6 +40,7 @@ column was checked on 2026-11-27.
 | 21 | Native: an `Option` of an interface type leaks its object | n/a | n/a | bug |
 | 22 | `loup run` prints `W_ANY_IN_AOT_MODE` for every `Any` in a native module | n/a | n/a | limit |
 | 23 | `loup run` cannot call `extern native` functions | n/a | n/a | limit |
+| 24 | Native: `Value` is never released anywhere in loup-python (the release pass rejects the type) | n/a | n/a | bug |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -346,6 +347,53 @@ Workaround (`src/libm.loup`): call the C function inside
 `try { ... } catch (TypeError as e) { ... }`, and fall back to a Loup
 implementation in the `catch`. Natively the C result is used; under
 `loup run` the fallback runs.
+
+## 24. Native: `Value` is never released in loup-python
+
+This is the main memory leak. Every boxed `Value` the VM or the tree walker
+creates and drops stays allocated: one per new int, float, bool or result
+per loop iteration, measured with `loup_val_live()`. A 2-million-iteration
+loop peaks at 130–400 MB.
+
+**Why.** loup-llvm's release pass (`compiler/loup_llvm/enum_store_release.loup`)
+frees a counted enum's values only when it can prove, for the whole
+program, how every string payload (`str_deep`) and object payload
+(`obj_deep`) of the type is used. One unprovable site anywhere means the
+type is never released in any function. `LOUP_LLVM_P2_DEBUG=@str` and
+`LOUP_LLVM_P2_DEBUG=@obj` (passed to `loup-llvm`) print the rejections.
+Small probes reproduce three causes:
+
+1. **`containsKey` and `contains`.** `d.containsKey(s)` and `d.contains(s)`,
+   with `s` a payload string (or a parameter it is passed to), count as an
+   escape, while `d.contains_key(s)`, the same runtime call
+   (`__loup_runtime_dict_contains_str`), is accepted. loup-python now
+   spells it `contains_key` everywhere (`containsKey` is the documented
+   alias), which removed four rejection sites.
+2. **Methods of a class that has subclasses.** Passing a payload string to
+   such a method (`this.strHash(s)`) counts as an escape even when no
+   subclass overrides it. The same call in a class with no subclass, or to
+   a free function, is accepted. loup-python's runtime is the class chain
+   `PyRuntime` > `TypeMethods` > `Builtins` > `Interp`, so nearly every
+   string method (`strMethod`, `parseFloatStr`, `strHash`, ...) hits this.
+3. **Object payloads:** `Interp.callFunction` ("payload r8: phi").
+
+The remaining rejections, as of 2026-11-27, are eleven string sites
+(`typeMethod`, `typeMethodSlow`, `scopedBuiltin`, `genRun`, `intCtor` ×2,
+`floatCtor`, `identity`, `hashInt`, `binopSlow`) and the one object site.
+
+**What would fix it.**
+- **In Loup:**
+  - accept `containsKey`/`contains` like `contains_key`;
+  - treat a call to a method no subclass overrides as a direct call;
+  - release a payload-free variant (`VInt`, `VFloat`, `VBool`) with a
+    shallow drop even when the type as a whole is not proven.
+- **In loup-python, without Loup changes:** merge the four runtime classes
+  into one, or turn every method that receives a payload string into a
+  free function. Both are large refactors, and the object-payload site and
+  other refusals (`store of an uncounted value` in `vmRun`) would remain.
+
+The VM's value stack is already in a field (`VmStack`), so #18 will not
+apply once `Value` is released.
 
 ## Other Loup facts this code depends on
 

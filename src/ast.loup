@@ -156,6 +156,9 @@ pub enum Stmt {
     Nonlocal(names_: list[string], line_: int),
     Import(names_: list[ImportName], line_: int),
     ImportFrom(module_: string, names_: list[ImportName], level_: int, line_: int),
+    ## PEP 810 `lazy import ...` / `lazy from ... import ...`: stmt_ is the Import
+    ## or ImportFrom it makes lazy.
+    LazyImport(stmt_: Stmt, line_: int),
     Assert(test_: Expr, msg_: Option[Expr], line_: int),
     Delete(targets_: list[Expr], line_: int),
     With(items_: list[WithItem], body_: list[Stmt], line_: int),

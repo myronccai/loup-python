@@ -10,7 +10,7 @@
 ## compile to generator-mode code (compiler.loup) that Interp.genRun runs
 ## until the next yield, saving the frame in the PyGen.
 
-from values import (Value, vget, OK_SCOPED, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+from values import (Value, vget, OK_SCOPED, VmStack, PyLazyImport, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
     PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
     PyWrapper, PySuper, PyGen, CodeObj, BigInt, SC_MODULE, SC_FUNC, SC_CLASS, SC_COMP,
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
@@ -138,10 +138,239 @@ pub class Interp : Builtins {
     ## A name bound in the scope's own variables is the answer for every
     ## scope kind; anything else goes through the full resolution rules.
     pub safe modifier func lookup(name: string, scope: Scope): Value {
-        if (scope.vars.containsKey(name)) {
-            return scope.vars[name];
+        if (scope.vars.contains_key(name)) {
+            let v = scope.vars[name];
+            match v {
+                Value.VInst(o) => {
+                    # PEP 810: reading a module or class-body name bound to a
+                    # lazy placeholder runs the import (function locals do not).
+                    if (o.cls.id == this.lazyClsId and (scope.kind == SC_MODULE or scope.kind == SC_CLASS)) {
+                        return this.resolveLazyName(v, name, scope);
+                    }
+                },
+                _ => {},
+            }
+            return v;
         }
         return this.lookupMiss(name, scope);
+    }
+
+    # ------------------------------------------------- PEP 810 lazy imports
+
+    ## Binds the names of a `lazy import` statement to placeholders.
+    pub safe modifier func bindLazyImport(inner: Stmt, scope: Scope): void {
+        match inner {
+            Stmt.Import(names, _) => {
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            let bind = if (asname != "") { asname } else { name.split(".")[0] };
+                            this.store(bind, this.mkLazy(PyLazyImport(name, "", asname != "", 0, bind, scope)), scope);
+                            if (!this.modules.contains_key(name)) {
+                                this.lazyModules.add(name);
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.ImportFrom(module, names, level, _) => {
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            let bind = if (asname != "") { asname } else { name };
+                            this.store(bind, this.mkLazy(PyLazyImport(module, name, false, level, bind, scope)), scope);
+                        },
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+
+    pub safe modifier func mkLazy(lz: PyLazyImport): Value {
+        if (this.lazyClsId < 0) {
+            let obj = this.types["object"];
+            let c = PyClass(this.newId(), "lazy_import", BK_USER);
+            c.setBases([obj]);
+            var mro: list[PyClass] = [c];
+            for (x in obj.mro) {
+                mro.push(x);
+            }
+            c.setMro(mro);
+            c.setAttr("__repr__", this.mkBuiltin("lazy_import.__repr__", Value.VNone, false, BK_TUPLE));
+            c.setAttr("resolve", this.mkBuiltin("lazy_import.resolve", Value.VNone, false, BK_TUPLE));
+            this.types["lazy_import"] = c;
+            this.lazyClsId = c.id;
+        }
+        let inst = PyInstance(this.newId(), this.types["lazy_import"]);
+        inst.setExt(lz);
+        return Value.VInst(o_ = inst);
+    }
+
+    pub safe modifier override func lazyTarget(v: Value): string {
+        match this.lazyOf(v) {
+            Some(lz) => { return lz.target(); },
+            None => { return ""; },
+        }
+    }
+
+    ## The placeholder behind a lazy_import instance.
+    pub safe modifier func lazyOf(v: Value): Option[PyLazyImport] {
+        match v {
+            Value.VInst(o) => {
+                match o.ext {
+                    Some(bx) => {
+                        if (bx.obj is PyLazyImport) {
+                            return Some(bx.obj as PyLazyImport);
+                        }
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return None;
+    }
+
+    ## Runs a lazy import (once) and returns what it bound. The caller
+    ## rebinds the name it read (PyRuntime.resolveLazyName).
+    pub safe modifier override func reifyLazy(v: Value): Value {
+        let lzo = this.lazyOf(v);
+        let lz = match lzo {
+            Some(x) => x,
+            None => { return v; },
+        };
+        if (lz.done) {
+            return lz.value;
+        }
+        if (lz.busy) {
+            return this.raiseErr("ImportError", i"cannot import name {$ strRepr(lz.bindName) $} (most likely due to a circular import)");
+        }
+        let lzz = lz;
+        lzz.setBusy(true);
+        var r = Value.VNone;
+        try {
+            r = this.runLazyImport(lz);
+        } catch (PyExc as e) {
+            lzz.setBusy(false);
+            if (lz.fromName == "") {
+                this.lazyModules.add(lz.module);
+            }
+            this.chainLazyCause(e.pyval, lz.target());
+            throw e;
+        }
+        lzz.resolve(r);
+        return r;
+    }
+
+    ## The import a lazy placeholder stands for, run now.
+    pub safe modifier func runLazyImport(lz: PyLazyImport): Value {
+        if (lz.fromName == "") {
+            this.lazyModules.remove(lz.module);
+            let m = this.importModule(lz.module);
+            if (lz.asGiven or !lz.module.contains(".")) {
+                return m;
+            }
+            return this.importModule(lz.module.split(".")[0]);
+        }
+        let absName = this.fromModuleName(lz.module, lz.level, lz.scope);
+        let mod = this.importModule(absName);
+        match this.moduleLazyAttr(mod, lz.fromName) {
+            Some(other) => {
+                if (other.busy) {
+                    # `lazy from . import sub` in pkg/__init__.py binds pkg.sub
+                    # to this very placeholder: the name is a submodule.
+                    return this.importModule(absName + "." + lz.fromName);
+                }
+            },
+            None => {},
+        }
+        return this.fromImportValue(mod, absName, lz.fromName);
+    }
+
+    pub safe modifier override func lazySubmodule(full: string): Option[Value] {
+        if (!this.lazyModules.contains(full)) {
+            return None;
+        }
+        # Out of the set while it loads, so importModule's own attribute
+        # check does not come back here; back in if the import fails.
+        this.lazyModules.remove(full);
+        try {
+            return Some(this.importModule(full));
+        } catch (PyExc as e) {
+            this.lazyModules.add(full);
+            this.chainLazyCause(e.pyval, full);
+            throw e;
+        }
+    }
+
+    ## Sets CPython's cause on an error raised while resolving a lazy import
+    ## of `target`.
+    pub safe modifier func chainLazyCause(err: Value, target: string): void {
+        match err {
+            Value.VInst(eo) => {
+                let cause = this.makeExc("ImportError", i"lazy import of {$ strRepr(target) $} raised an exception during resolution");
+                eo.setAttr("__cause__", cause);
+                eo.setAttr("__suppress_context__", Value.VBool(b_ = true));
+            },
+            _ => {},
+        }
+    }
+
+    ## The lazy placeholder bound to mod.name, unresolved, if there is one.
+    pub safe modifier func moduleLazyAttr(mod: Value, name: string): Option[PyLazyImport] {
+        match mod {
+            Value.VModule(m) => {
+                match vget(m.scope.vars, name) {
+                    Some(x) => { return this.lazyOf(x); },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return None;
+    }
+
+    ## The absolute name of the module of `from <level dots><module> import`.
+    pub safe modifier func fromModuleName(module0: string, level: int, scope: Scope): string {
+        if (level > 0) {
+            let base = this.relativeBase(level, scope);
+            return if (module0 == "") { base } else { base + "." + module0 };
+        }
+        return module0;
+    }
+
+    ## `name` from the imported module `mod`: an attribute, else a submodule,
+    ## else ImportError (CPython's message).
+    pub safe modifier func fromImportValue(mod: Value, module: string, name: string): Value {
+        var v = this.getAttrOpt(mod, name);
+        match v {
+            None => {
+                try {
+                    v = Some(this.importModule(module + "." + name));
+                } catch (PyExc as e) {
+                    if (!this.excIs(e.pyval, "ImportError")) {
+                        throw e;
+                    }
+                }
+            },
+            Some(_) => {},
+        }
+        match v {
+            Some(x) => { return x; },
+            None => {},
+        }
+        var location = "unknown location";
+        match this.getAttrOpt(mod, "__file__") {
+            Some(f) => {
+                match f {
+                    Value.VStr(fs) => { location = fs; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return this.raiseErr("ImportError", i"cannot import name {$ strRepr(name) $} from {$ strRepr(module) $} ({$ location $})");
     }
 
     pub safe modifier func execBlock(stmts: list[Stmt], scope: Scope): Flow {
@@ -321,7 +550,7 @@ pub class Interp : Builtins {
     pub safe modifier override func callMethod(obj: Value, name: string, args: list[Value], kwargs: dict[string, Value]): Value {
         match obj {
             Value.VInst(o) => {
-                if (!o.cls.customGA and !o.attrs.containsKey(name) and o.pyd.is_none()) {
+                if (!o.cls.customGA and !o.attrs.contains_key(name) and o.pyd.is_none()) {
                     match this.classLookup(o.cls, name) {
                         Some(attr) => {
                             match attr {
@@ -349,7 +578,7 @@ pub class Interp : Builtins {
 
     pub safe modifier override func classLookup(c: PyClass, name: string): Option[Value] {
         for (k in c.mro) {
-            if (k.attrs.containsKey(name)) {
+            if (k.attrs.contains_key(name)) {
                 return Some(k.attrs[name]);
             }
         }
@@ -567,7 +796,7 @@ pub class Interp : Builtins {
                 if (o.cls.customGA) {
                     return this.customGetAttr(v, o, name);
                 }
-                if (o.attrs.containsKey(name)) {
+                if (o.attrs.contains_key(name)) {
                     return Some(o.attrs[name]);
                 }
             },
@@ -777,7 +1006,17 @@ pub class Interp : Builtins {
     pub safe modifier func lookupGlobal(name: string, scope: Scope): Value {
         let m = this.moduleOf(scope);
         match vget(m.vars, name) {
-            Some(v) => { return v; },
+            Some(v) => {
+                match v {
+                    Value.VInst(o) => {
+                        if (o.cls.id == this.lazyClsId) {
+                            return this.resolveLazyName(v, name, m);
+                        }
+                    },
+                    _ => {},
+                }
+                return v;
+            },
             None => {},
         }
         match vget(this.builtinsDict, name) {
@@ -941,7 +1180,7 @@ pub class Interp : Builtins {
                 None => {},
             }
         }
-        if (!target.vars.containsKey(name)) {
+        if (!target.vars.contains_key(name)) {
             if (target.kind == SC_FUNC) {
                 this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ name $}' where it is not associated with a value");
             }
@@ -1080,6 +1319,11 @@ pub class Interp : Builtins {
             Stmt.ImportFrom(module, names, level, line) => {
                 this.curLine = line;
                 this.execImportFrom(module, names, level, scope);
+                return Flow.Normal;
+            },
+            Stmt.LazyImport(inner, line) => {
+                this.curLine = line;
+                this.bindLazyImport(inner, scope);
                 return Flow.Normal;
             },
             Stmt.Assert(test, msg, line) => {
@@ -1480,7 +1724,7 @@ pub class Interp : Builtins {
                         } finally {
                             this.handling.pop();
                             this.handlingTb.pop();
-                            if (name != "" and scope.vars.containsKey(name)) {
+                            if (name != "" and scope.vars.contains_key(name)) {
                                 scope.delVar(name);
                             }
                         }
@@ -1845,7 +2089,7 @@ pub class Interp : Builtins {
                     }
                 },
                 Arg.Kw(name, e) => {
-                    if (kw.containsKey(name)) {
+                    if (kw.contains_key(name)) {
                         this.raiseErr("SyntaxError", i"keyword argument repeated: {$ name $}");
                     }
                     kw[name] = this.evalExpr(e, scope);
@@ -1862,7 +2106,7 @@ pub class Interp : Builtins {
                                 ""
                             },
                         };
-                        if (kw.containsKey(key)) {
+                        if (kw.contains_key(key)) {
                             this.typeError(i"got multiple values for keyword argument '{$ key $}'");
                         }
                         kw[key] = d.vals[slot];
@@ -1966,7 +2210,7 @@ pub class Interp : Builtins {
         try {
             mod = Some(parseProgram(src, filename));
         } catch (SyntaxErr as se) {
-            return this.raiseErr("SyntaxError", se.message);
+            return this.raiseValue(this.syntaxErrorValue(se.message, se.line, filename));
         }
         if (mode == "eval") {
             var single = false;
@@ -1985,7 +2229,7 @@ pub class Interp : Builtins {
                 return this.raiseErr("SyntaxError", "invalid syntax");
             }
         }
-        if (!this.types.containsKey("code")) {
+        if (!this.types.contains_key("code")) {
             this.mkClass("code", BK_OBJECT, Some(this.types["object"]));
         }
         let code = PyInstance(this.newId(), this.types["code"]);
@@ -2078,7 +2322,7 @@ pub class Interp : Builtins {
                     }
                 }
             }
-            if (!ns.vars.containsKey("__name__")) {
+            if (!ns.vars.contains_key("__name__")) {
                 ns.setVar("__name__", Value.VStr(s_ = "builtins"));
             }
             target = ns;
@@ -2087,7 +2331,7 @@ pub class Interp : Builtins {
         try {
             mod = Some(parseProgram(src, srcFile));
         } catch (SyntaxErr as se) {
-            return this.raiseErr("SyntaxError", se.message);
+            return this.raiseValue(this.syntaxErrorValue(se.message, se.line, srcFile));
         }
         let body = match mod {
             Some(m) => m.body,
@@ -2510,7 +2754,7 @@ pub class Interp : Builtins {
             } else {
                 var nreq = 0;
                 for (n in normalNames) {
-                    if (!pfn.defaults.containsKey(n)) {
+                    if (!pfn.defaults.contains_key(n)) {
                         nreq += 1;
                     }
                 }
@@ -2599,17 +2843,25 @@ pub class Interp : Builtins {
             let parentName = parts.slice(0, parts.len() - 1).join(".");
             let parent = this.importModule(parentName);
             let last = parts[parts.len() - 1];
-            match this.getAttrOpt(parent, last) {
-                Some(v) => {
-                    match v {
-                        Value.VModule(_) => {
-                            this.registerModule(name, v);
-                            return v;
-                        },
-                        _ => {},
-                    }
-                },
-                None => {},
+            # A lazy placeholder for the submodule is not resolved here: this
+            # import may be the one resolving it.
+            let lazyAttr = match this.moduleLazyAttr(parent, last) {
+                Some(_) => true,
+                None => false,
+            };
+            if (!lazyAttr) {
+                match this.getAttrOpt(parent, last) {
+                    Some(v) => {
+                        match v {
+                            Value.VModule(_) => {
+                                this.registerModule(name, v);
+                                return v;
+                            },
+                            _ => {},
+                        }
+                    },
+                    None => {},
+                }
             }
             let m = this.loadModule(name);
             this.setAttr(parent, last, m);
@@ -2650,21 +2902,28 @@ pub class Interp : Builtins {
         return this.raiseValue(e);
     }
 
+    ## A SyntaxError instance with CPython's msg, lineno and filename
+    ## attributes.
+    pub safe modifier func syntaxErrorValue(message: string, line: int, filename: string): Value {
+        let e = this.makeExc("SyntaxError", message);
+        match e {
+            Value.VInst(o) => {
+                o.setAttr("lineno", Value.VInt(i_ = line));
+                o.setAttr("filename", Value.VStr(s_ = filename));
+                o.setAttr("msg", Value.VStr(s_ = message));
+            },
+            _ => {},
+        }
+        return e;
+    }
+
     pub safe modifier func execModuleSource(name: string, src: string, filename: string): Value {
         this.sources[filename] = src.split("\n");
         var parsed: Option[Module] = None;
         try {
             parsed = Some(parseProgram(src, filename));
         } catch (SyntaxErr as se) {
-            let e = this.makeExc("SyntaxError", se.message);
-            match e {
-                Value.VInst(o) => {
-                    o.setAttr("lineno", Value.VInt(i_ = se.line));
-                    o.setAttr("filename", Value.VStr(s_ = filename));
-                    o.setAttr("msg", Value.VStr(s_ = se.message));
-                },
-                _ => {},
-            }
+            let e = this.syntaxErrorValue(se.message, se.line, filename);
             var tb = this.traceback();
             tb.push(i"  File \"{$ filename $}\", line {$ intText(se.line) $}");
             let lines = src.split("\n");
@@ -2707,6 +2966,11 @@ pub class Interp : Builtins {
             } else {
                 this.execBlock(body, sc);
             }
+        } catch (PyExc as e) {
+            if (name != "__main__") {
+                this.unregisterModule(name);
+            }
+            throw e;
         } finally {
             this.popFrame();
         }
@@ -2738,11 +3002,7 @@ pub class Interp : Builtins {
     }
 
     pub safe modifier func execImportFrom(module0: string, names: list[ImportName], level: int, scope: Scope): void {
-        var module = module0;
-        if (level > 0) {
-            let base = this.relativeBase(level, scope);
-            module = if (module0 == "") { base } else { base + "." + module0 };
-        }
+        let module = this.fromModuleName(module0, level, scope);
         let mod = this.importModule(module);
         for (n in names) {
             match n {
@@ -2776,35 +3036,7 @@ pub class Interp : Builtins {
                         }
                         continue;
                     }
-                    var v = this.getAttrOpt(mod, name);
-                    match v {
-                        None => {
-                            try {
-                                v = Some(this.importModule(module + "." + name));
-                            } catch (PyExc as e) {
-                                if (!this.excIs(e.pyval, "ImportError")) {
-                                    throw e;
-                                }
-                            }
-                        },
-                        Some(_) => {},
-                    }
-                    match v {
-                        Some(x) => { this.store(if (asname != "") { asname } else { name }, x, scope); },
-                        None => {
-                            var location = "unknown location";
-                            match this.getAttrOpt(mod, "__file__") {
-                                Some(f) => {
-                                    match f {
-                                        Value.VStr(fs) => { location = fs; },
-                                        _ => {},
-                                    }
-                                },
-                                None => {},
-                            }
-                            this.raiseErr("ImportError", i"cannot import name {$ strRepr(name) $} from {$ strRepr(module) $} ({$ location $})");
-                        },
-                    }
+                    this.store(if (asname != "") { asname } else { name }, this.fromImportValue(mod, module, name), scope);
                 },
             }
         }
@@ -2934,13 +3166,18 @@ pub class Interp : Builtins {
         var g = globals0;
         var ip = 0;
         var base = 1;
-        var stack: list[Value] = [Value.VNone];
+        ## The value stack lives in a field: an element store into a local list of
+        ## enum values never releases the old value (usersguide/loup-notes.md #18).
+        ## Values still leak here for now, for another reason: Loup does not
+        ## release Value at all in this program (#24).
+        let vs = VmStack();
+        vs.s.push(Value.VNone);
         for (a in args) {
-            stack.push(a);
+            vs.s.push(a);
         }
         var k = args.len();
         while (k < code.nlocals) {
-            stack.push(this.vmUnbound);
+            vs.s.push(this.vmUnbound);
             k += 1;
         }
         var fIp: list[int] = [];
@@ -2955,16 +3192,16 @@ pub class Interp : Builtins {
                 match op {
                     1 => {
                         # LOAD_FAST
-                        stack.push(stack[base + code.ops[ip - 1]]);
+                        vs.s.push(vs.s[base + code.ops[ip - 1]]);
                     },
                     2 => {
                         # LOAD_CONST
-                        stack.push(code.consts[code.ops[ip - 1]]);
+                        vs.s.push(code.consts[code.ops[ip - 1]]);
                     },
                     4 => {
                         # BINARY_OP
-                        let b = stack.pop();
-                        let a = stack.pop();
+                        let b = vs.s.pop();
+                        let a = vs.s.pop();
                         let bop = code.ops[ip - 1];
                         var r = Value.VNone;
                         var fast = false;
@@ -3012,20 +3249,30 @@ pub class Interp : Builtins {
                                 r = this.binop(bop, a, b);
                             }
                         }
-                        stack.push(r);
+                        vs.s.push(r);
                     },
                     3 => {
                         # STORE_FAST
-                        let v = stack.pop();
-                        stack[base + code.ops[ip - 1]] = v;
+                        let v = vs.s.pop();
+                        vs.s[base + code.ops[ip - 1]] = v;
                     },
                     5 => {
                         # LOAD_GLOBAL
                         let name = code.names[code.ops[ip - 1]];
-                        if (g.vars.containsKey(name)) {
-                            stack.push(g.vars[name]);
-                        } else if (this.builtinsDict.containsKey(name)) {
-                            stack.push(this.builtinsDict[name]);
+                        if (g.vars.contains_key(name)) {
+                            let gv = g.vars[name];
+                            match gv {
+                                Value.VInst(lo) => {
+                                    if (lo.cls.id == this.lazyClsId) {
+                                        vs.s.push(this.resolveLazyName(gv, name, g));
+                                    } else {
+                                        vs.s.push(gv);
+                                    }
+                                },
+                                _ => { vs.s.push(gv); },
+                            }
+                        } else if (this.builtinsDict.contains_key(name)) {
+                            vs.s.push(this.builtinsDict[name]);
                         } else {
                             this.raiseErr("NameError", i"name '{$ name $}' is not defined");
                         }
@@ -3034,8 +3281,8 @@ pub class Interp : Builtins {
                         # COMPARE_OP. With int operands it also performs a
                         # POP_JUMP_IF_FALSE that follows it, as CPython 3.11's
                         # COMPARE_OP_INT_JUMP did.
-                        let b = stack.pop();
-                        let a = stack.pop();
+                        let b = vs.s.pop();
+                        let a = vs.s.pop();
                         let cop = code.ops[ip - 1];
                         var known = false;
                         var t = false;
@@ -3066,19 +3313,19 @@ pub class Interp : Builtins {
                             _ => {},
                         }
                         if (!known) {
-                            stack.push(this.fastCompare(cop, a, b));
+                            vs.s.push(this.fastCompare(cop, a, b));
                         } else if (code.ops[ip] == 7) {
                             ip += 2;
                             if (!t) {
                                 ip = code.ops[ip - 1];
                             }
                         } else {
-                            stack.push(Value.VBool(b_ = t));
+                            vs.s.push(Value.VBool(b_ = t));
                         }
                     },
                     7 => {
                         # POP_JUMP_IF_FALSE
-                        let v = stack.pop();
+                        let v = vs.s.pop();
                         match v {
                             Value.VBool(t) => {
                                 if (!t) {
@@ -3095,8 +3342,8 @@ pub class Interp : Builtins {
                     8 => {
                         # CALL
                         let argc = code.ops[ip - 1];
-                        let fpos = stack.len() - argc - 1;
-                        let fv = stack[fpos];
+                        let fpos = vs.s.len() - argc - 1;
+                        let fv = vs.s[fpos];
                         var inlined = false;
                         match fv {
                             Value.VFunc(pfn) => {
@@ -3125,7 +3372,7 @@ pub class Interp : Builtins {
                                     g = pfn.globals;
                                     var j = argc;
                                     while (j < code.nlocals) {
-                                        stack.push(this.vmUnbound);
+                                        vs.s.push(this.vmUnbound);
                                         j += 1;
                                     }
                                     inlined = true;
@@ -3136,31 +3383,31 @@ pub class Interp : Builtins {
                         if (!inlined) {
                             var cargs: list[Value] = [];
                             var j = fpos + 1;
-                            let n = stack.len();
+                            let n = vs.s.len();
                             while (j < n) {
-                                cargs.push(stack[j]);
+                                cargs.push(vs.s[j]);
                                 j += 1;
                             }
                             j = 0;
                             while (j <= argc) {
-                                stack.pop();
+                                vs.s.pop();
                                 j += 1;
                             }
                             this.curLine = code.lines[ip - 2];
-                            stack.push(this.callValue(fv, cargs, {}));
+                            vs.s.push(this.callValue(fv, cargs, {}));
                         }
                     },
                     9 => {
                         # RETURN_VALUE
-                        let v = stack.pop();
+                        let v = vs.s.pop();
                         if (fIp.len() == 0) {
                             result = v;
                             break;
                         }
-                        while (stack.len() > base) {
-                            stack.pop();
+                        while (vs.s.len() > base) {
+                            vs.s.pop();
                         }
-                        stack[base - 1] = v;
+                        vs.s[base - 1] = v;
                         ip = fIp.pop();
                         base = fBase.pop();
                         code = fCode.pop();
@@ -3174,42 +3421,42 @@ pub class Interp : Builtins {
                         # FOR_ITER: the two slots under the top are the
                         # iterable and a cursor (VInt index for ranges and
                         # lists, VNone for a generic iterator).
-                        let n = stack.len();
-                        let cur = stack[n - 1];
+                        let n = vs.s.len();
+                        let cur = vs.s[n - 1];
                         match cur {
                             Value.VInt(i) => {
-                                let c = stack[n - 2];
+                                let c = vs.s[n - 2];
                                 var more = false;
                                 match c {
                                     Value.VRange(r) => {
                                         if ((r.step > 0 and i < r.stop) or (r.step < 0 and i > r.stop)) {
                                             let nx = i + r.step;
-                                            stack[n - 1] = if ((nx > i) == (r.step > 0)) { Value.VInt(i_ = nx) } else { Value.VInt(i_ = r.stop) };
-                                            stack.push(cur);
+                                            vs.s[n - 1] = if ((nx > i) == (r.step > 0)) { Value.VInt(i_ = nx) } else { Value.VInt(i_ = r.stop) };
+                                            vs.s.push(cur);
                                             more = true;
                                         }
                                     },
                                     Value.VList(l) => {
                                         if (i < l.items.len()) {
-                                            stack[n - 1] = Value.VInt(i_ = i + 1);
-                                            stack.push(l.items[i]);
+                                            vs.s[n - 1] = Value.VInt(i_ = i + 1);
+                                            vs.s.push(l.items[i]);
                                             more = true;
                                         }
                                     },
                                     _ => {},
                                 }
                                 if (!more) {
-                                    stack.pop();
-                                    stack.pop();
+                                    vs.s.pop();
+                                    vs.s.pop();
                                     ip = code.ops[ip - 1];
                                 }
                             },
                             _ => {
-                                match this.iterNext(stack[n - 2]) {
-                                    Some(x) => { stack.push(x); },
+                                match this.iterNext(vs.s[n - 2]) {
+                                    Some(x) => { vs.s.push(x); },
                                     None => {
-                                        stack.pop();
-                                        stack.pop();
+                                        vs.s.pop();
+                                        vs.s.pop();
                                         ip = code.ops[ip - 1];
                                     },
                                 }
@@ -3225,48 +3472,48 @@ pub class Interp : Builtins {
                         let a2 = code.ops[ip - 1];
                         let argc = a2 % 256;
                         let name = code.names[a2 / 256];
-                        let opos = stack.len() - argc - 1;
+                        let opos = vs.s.len() - argc - 1;
                         var cargs: list[Value] = [];
                         var j = opos + 1;
-                        let n = stack.len();
+                        let n = vs.s.len();
                         while (j < n) {
-                            cargs.push(stack[j]);
+                            cargs.push(vs.s[j]);
                             j += 1;
                         }
                         j = 0;
                         while (j < argc) {
-                            stack.pop();
+                            vs.s.pop();
                             j += 1;
                         }
-                        let obj = stack.pop();
+                        let obj = vs.s.pop();
                         this.curLine = code.lines[ip - 2];
-                        stack.push(this.callMethod(obj, name, cargs, {}));
+                        vs.s.push(this.callMethod(obj, name, cargs, {}));
                     },
                     14 => {
                         # POP_TOP
-                        stack.pop();
+                        vs.s.pop();
                     },
                     15 => {
                         # STORE_GLOBAL
-                        let v = stack.pop();
+                        let v = vs.s.pop();
                         g.vars[code.names[code.ops[ip - 1]]] = v;
                     },
                     18 => {
                         # BINARY_SUBSCR
-                        let i = stack.pop();
-                        let o = stack.pop();
-                        stack.push(this.getItem(o, i));
+                        let i = vs.s.pop();
+                        let o = vs.s.pop();
+                        vs.s.push(this.getItem(o, i));
                     },
                     19 => {
                         # STORE_SUBSCR: stack is value, container, index
-                        let i = stack.pop();
-                        let o = stack.pop();
-                        let v = stack.pop();
+                        let i = vs.s.pop();
+                        let o = vs.s.pop();
+                        let v = vs.s.pop();
                         this.setItem(o, i, v);
                     },
                     16 => {
                         # LOAD_FAST_CHECK
-                        let v = stack[base + code.ops[ip - 1]];
+                        let v = vs.s[base + code.ops[ip - 1]];
                         match v {
                             Value.VInst(o) => {
                                 if (o.id == this.vmUnboundId) {
@@ -3276,81 +3523,81 @@ pub class Interp : Builtins {
                             },
                             _ => {},
                         }
-                        stack.push(v);
+                        vs.s.push(v);
                     },
                     17 => {
                         # POP_JUMP_IF_TRUE
-                        let v = stack.pop();
+                        let v = vs.s.pop();
                         if (this.truthy(v)) {
                             ip = code.ops[ip - 1];
                         }
                     },
                     22 => {
                         # GET_ITER
-                        let v = stack.pop();
+                        let v = vs.s.pop();
                         match v {
                             Value.VRange(r) => {
-                                stack.push(v);
-                                stack.push(Value.VInt(i_ = r.start));
+                                vs.s.push(v);
+                                vs.s.push(Value.VInt(i_ = r.start));
                             },
                             Value.VList(_) => {
-                                stack.push(v);
-                                stack.push(Value.VInt(i_ = 0));
+                                vs.s.push(v);
+                                vs.s.push(Value.VInt(i_ = 0));
                             },
                             _ => {
-                                stack.push(this.getIter(v));
-                                stack.push(Value.VNone);
+                                vs.s.push(this.getIter(v));
+                                vs.s.push(Value.VNone);
                             },
                         }
                     },
                     20 => {
                         # LOAD_ATTR
-                        let o = stack.pop();
-                        stack.push(this.getAttr(o, code.names[code.ops[ip - 1]]));
+                        let o = vs.s.pop();
+                        vs.s.push(this.getAttr(o, code.names[code.ops[ip - 1]]));
                     },
                     21 => {
                         # STORE_ATTR: stack is value, object
-                        let o = stack.pop();
-                        let v = stack.pop();
+                        let o = vs.s.pop();
+                        let v = vs.s.pop();
                         this.setAttr(o, code.names[code.ops[ip - 1]], v);
                     },
                     23 => {
                         # UNARY_NOT
-                        let v = stack.pop();
-                        stack.push(Value.VBool(b_ = !this.truthy(v)));
+                        let v = vs.s.pop();
+                        vs.s.push(Value.VBool(b_ = !this.truthy(v)));
                     },
                     24 => {
                         # UNARY_NEGATIVE
-                        let v = stack.pop();
-                        stack.push(this.negate(v));
+                        let v = vs.s.pop();
+                        vs.s.push(this.negate(v));
                     },
                     27 => {
                         # COPY
-                        stack.push(stack[stack.len() - code.ops[ip - 1]]);
+                        vs.s.push(vs.s[vs.s.len() - code.ops[ip - 1]]);
                     },
                     28 => {
                         # JUMP_IF_FALSE_OR_POP
-                        if (this.truthy(stack[stack.len() - 1])) {
-                            stack.pop();
+                        if (this.truthy(vs.s[vs.s.len() - 1])) {
+                            vs.s.pop();
                         } else {
                             ip = code.ops[ip - 1];
                         }
                     },
                     29 => {
                         # JUMP_IF_TRUE_OR_POP
-                        if (this.truthy(stack[stack.len() - 1])) {
+                        if (this.truthy(vs.s[vs.s.len() - 1])) {
                             ip = code.ops[ip - 1];
                         } else {
-                            stack.pop();
+                            vs.s.pop();
                         }
                     },
                     25 => {
                         # BUILD_LIST
-                        stack.push(this.mkList(this.vmPopN(edits: stack, code.ops[ip - 1])));
+                        vs.s.push(this.mkList(this.vmPopN(edits: vs.s, code.ops[ip - 1])));
                     },
                     26 => {
                         # BUILD_TUPLE
-                        stack.push(this.mkTuple(this.vmPopN(edits: stack, code.ops[ip - 1])));
+                        vs.s.push(this.mkTuple(this.vmPopN(edits: vs.s, code.ops[ip - 1])));
                     },
                     30 => {
                         # EXEC_STMT
@@ -3660,7 +3907,7 @@ pub class Interp : Builtins {
                         53 => {
                             # G_DEL_NAME
                             let nm = code.names[arg];
-                            if (scope.vars.containsKey(nm)) {
+                            if (scope.vars.contains_key(nm)) {
                                 scope.delVar(nm);
                             }
                         },

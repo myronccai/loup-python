@@ -45,8 +45,8 @@ walker.
     CPython-style tracebacks.
   - `with`, `match` (structural pattern matching), the walrus operator,
     f-strings (including `=` and format specs), and `exec`/`eval`.
-  - Imports: local modules, packages and relative imports, plus a live
-    `sys.modules`.
+  - Imports: local modules, packages and relative imports, 3.15's
+    `lazy import` (PEP 810), plus a live `sys.modules`.
 - **Types**
   - `int` has arbitrary precision. CPython's `float` division, modulo, `repr`
     and hash are reproduced, and int/float comparisons are exact.
@@ -124,7 +124,7 @@ Generators are slowest because their yield-free statements still run on
 the tree walker. Most of the remaining time is in Loup's runtime (an
 allocation for every int, atomic reference counts, an address registry)
 rather than in the interpreter's own code; see
-[usersguide/loup-notes.md](usersguide/loup-notes.md) #18 and #19. Under
+[usersguide/loup-notes.md](usersguide/loup-notes.md) #19 and #24. Under
 `loup run` (1.35.0), `fib(20)` takes 1.5 s and the arithmetic loop 6.6 s.
 
 ## Layout

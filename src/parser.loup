@@ -178,6 +178,7 @@ class Analyzer {
                     }
                 }
             },
+            Stmt.LazyImport(inner, _) => { this.stmt(inner); },
             Stmt.Assert(test, msg, _) => {
                 this.expr(test);
                 match msg {
@@ -464,6 +465,11 @@ pub class Parser {
     var annExprs: list[Expr] = [];
     var p: int = 0;
     let keywords: set[string];
+    ## How deep the statement being parsed is inside function bodies, class
+    ## bodies and try statements (PEP 810 allows lazy imports in none).
+    var funcDepth: int = 0;
+    var classDepth: int = 0;
+    var tryDepth: int = 0;
 
     new(toks: list[Token]) {
         this.toks = toks;
@@ -660,8 +666,49 @@ pub class Parser {
         return parts.join(".");
     }
 
+    ## The token after the current one is the keyword kw.
+    func nextIsKw(kw: string): bool {
+        if (this.p + 1 >= this.toks.len()) {
+            return false;
+        }
+        let t = this.toks[this.p + 1];
+        return t.kind == TK_NAME and t.text == kw;
+    }
+
     modifier func parseSmall(): Stmt {
         let ln = this.line();
+        if (this.atKw("lazy") and (this.nextIsKw("import") or this.nextIsKw("from"))) {
+            # PEP 810: `lazy` is a soft keyword only before import/from.
+            this.advance();
+            if (this.funcDepth > 0) {
+                throw SyntaxErr("lazy import not allowed inside functions", ln);
+            }
+            if (this.classDepth > 0) {
+                throw SyntaxErr("lazy import not allowed inside classes", ln);
+            }
+            if (this.tryDepth > 0) {
+                throw SyntaxErr("lazy import not allowed inside try/except blocks", ln);
+            }
+            let inner = this.parseSmall();
+            match inner {
+                Stmt.ImportFrom(module, names, level, _) => {
+                    if (module == "__future__" and level == 0) {
+                        throw SyntaxErr("lazy from __future__ import is not allowed", ln);
+                    }
+                    for (n in names) {
+                        match n {
+                            ImportName.N(name, _) => {
+                                if (name == "*") {
+                                    throw SyntaxErr("lazy from ... import * is not allowed", ln);
+                                }
+                            },
+                        }
+                    }
+                },
+                _ => {},
+            }
+            return Stmt.LazyImport(stmt_ = inner, line_ = ln);
+        }
         if (this.acceptKw("pass")) { return Stmt.Pass(line_ = ln); }
         if (this.acceptKw("break")) { return Stmt.Break(line_ = ln); }
         if (this.acceptKw("continue")) { return Stmt.Continue(line_ = ln); }
@@ -1106,6 +1153,13 @@ pub class Parser {
     }
 
     modifier func parseTry(): Stmt {
+        this.tryDepth += 1;
+        let st = this.parseTryInner();
+        this.tryDepth -= 1;
+        return st;
+    }
+
+    modifier func parseTryInner(): Stmt {
         let ln = this.line();
         this.advance();
         this.expect(":");
@@ -1198,7 +1252,9 @@ pub class Parser {
         let annNames = this.annNames;
         let annExprs = this.annExprs;
         this.expect(":");
+        this.funcDepth += 1;
         let body = this.parseSuite();
+        this.funcDepth -= 1;
         var fd = makeFuncDef(name, params, body, false, ln);
         if (annNames.len() > 0) {
             safe { fd.setAnnotations(annNames, annExprs); }
@@ -1289,7 +1345,9 @@ pub class Parser {
             this.expect(")");
         }
         this.expect(":");
+        this.classDepth += 1;
         let body = this.parseSuite();
+        this.classDepth -= 1;
         let cd = ClassDef(name = name, bases = bases, keywords = keywords, body = body, line = ln);
         return Stmt.ClassDefS(cd_ = cd, decorators_ = decorators, line_ = ln);
     }

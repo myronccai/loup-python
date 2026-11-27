@@ -166,6 +166,13 @@ pub class PyRuntime {
     ## sys.set_int_max_str_digits: the most decimal digits an int may have
     ## when converted to or from a string (0: no limit).
     pub var intMaxStrDigits: int = 4300;
+    ## The id of the `lazy_import` class (PEP 810 placeholders), -1 until a
+    ## lazy import has run.
+    pub var lazyClsId: int = -1;
+    ## CPython's sys.lazy_modules: the dotted names of `lazy import`
+    ## statements not loaded yet. A missing attribute of a package that
+    ## names one of them loads it (Interp.lazySubmodule).
+    pub var lazyModules: set[string] = {};
     pub var handling: list[Value] = [];
     pub var out: list[string] = [];
     pub var outLen: int = 0;
@@ -222,6 +229,39 @@ pub class PyRuntime {
     ## A new Python instance of the Loup extension type `qual`
     ## ("module.Type") holding the Loup object `o`. Builtins overrides it
     ## with the extension registry (extapi.loup).
+    ## Runs a PEP 810 lazy import on first use (Interp overrides it).
+    pub safe modifier func reifyLazy(v: Value): Value {
+        return v;
+    }
+
+    ## Resolves the lazy placeholder v, read as `name` from the module or
+    ## class namespace `scope`, and rebinds the name to the result, as
+    ## CPython does (another name bound to the same placeholder keeps it).
+    pub safe modifier func resolveLazyName(v: Value, name: string, scope: Scope): Value {
+        let r = this.reifyLazy(v);
+        match vget(scope.vars, name) {
+            Some(cur) => {
+                if (this.identical(cur, v)) {
+                    scope.setVar(name, r);
+                }
+            },
+            None => {},
+        }
+        return r;
+    }
+
+    ## What a lazy placeholder imports, as its repr shows it (Interp
+    ## overrides it).
+    pub safe modifier func lazyTarget(v: Value): string {
+        return "";
+    }
+
+    ## Loads the module `full` if a lazy import named it and it has not been
+    ## loaded yet (Interp overrides it).
+    pub safe modifier func lazySubmodule(full: string): Option[Value] {
+        return None;
+    }
+
     pub safe modifier func extWrap(qual: string, o: ExtObject): Value {
         return this.raiseErr("SystemError", "no Loup extension type " + qual);
     }
@@ -266,6 +306,16 @@ pub class PyRuntime {
         this.modules[name] = m;
         var d = this.modulesDict();
         this.dictSet(edits: d, Value.VStr(s_ = name), m);
+    }
+
+    ## Forgets a module whose code raised, as CPython does, so a later
+    ## import runs it again instead of returning it half-initialized.
+    pub safe modifier func unregisterModule(name: string): void {
+        if (this.modules.contains_key(name)) {
+            this.modules.remove(name);
+        }
+        var d = this.modulesDict();
+        this.dictDel(edits: d, Value.VStr(s_ = name));
     }
 
     ## A module from sys.modules (which Python code may change), or None.
@@ -2563,7 +2613,7 @@ pub class PyRuntime {
                     },
                     None => {},
                 }
-                if (c.kind == BK_USER or c.module != "builtins") {
+                if ((c.kind == BK_USER and c.id != this.lazyClsId) or c.module != "builtins") {
                     return i"<class '{$ c.module $}.{$ c.name $}'>";
                 }
                 return i"<class '{$ c.name $}'>";
@@ -2597,7 +2647,7 @@ pub class PyRuntime {
                 return i"<bound method {$ fname $} of {$ this.pyRepr(m.selfv) $}>";
             },
             VModule(m) => {
-                if (m.name == "__main__" or this.modules.containsKey(m.name)) {
+                if (m.name == "__main__" or this.modules.contains_key(m.name)) {
                     return i"<module '{$ m.name $}'>";
                 }
                 return i"<module '{$ m.name $}' (built-in)>";
@@ -3847,6 +3897,12 @@ pub class PyRuntime {
     pub safe modifier func attrError(v: Value, name: string): Value {
         match v {
             VModule(m) => { return this.raiseErr("AttributeError", i"module '{$ m.name $}' has no attribute '{$ name $}'"); },
+            VInst(o) => {
+                if (o.cls.id == this.lazyClsId) {
+                    return this.raiseErr("AttributeError", i"cannot access attribute '{$ name $}' on unresolved lazy import {$ strRepr(this.lazyTarget(v)) $}");
+                }
+                return this.raiseErr("AttributeError", i"'{$ this.typeName(v) $}' object has no attribute '{$ name $}'");
+            },
             VClass(c) => { return this.raiseErr("AttributeError", i"type object '{$ c.name $}' has no attribute '{$ name $}'"); },
             _ => { return this.raiseErr("AttributeError", i"'{$ this.typeName(v) $}' object has no attribute '{$ name $}'"); },
         }
@@ -4079,8 +4135,24 @@ pub class PyRuntime {
                     return Some(Value.VDict(o_ = d));
                 }
                 match vget(m.scope.vars, name) {
-                    Some(x) => { return Some(x); },
+                    Some(x) => {
+                        match x {
+                            VInst(lo) => {
+                                if (lo.cls.id == this.lazyClsId) {
+                                    return Some(this.resolveLazyName(x, name, m.scope));
+                                }
+                            },
+                            _ => {},
+                        }
+                        return Some(x);
+                    },
                     None => {},
+                }
+                if (this.lazyModules.len() > 0 and name != "__getattr__") {
+                    match this.lazySubmodule(m.name + "." + name) {
+                        Some(sub) => { return Some(sub); },
+                        None => {},
+                    }
                 }
                 # PEP 562: a module-level __getattr__ supplies missing names.
                 if (name == "__getattr__") {
@@ -4357,7 +4429,7 @@ pub class PyRuntime {
             },
             None => {},
         }
-        if (!o.attrs.containsKey(name)) {
+        if (!o.attrs.contains_key(name)) {
             return false;
         }
         o.delAttr(name);
@@ -4479,7 +4551,7 @@ pub class PyRuntime {
                 return;
             },
             VClass(c) => {
-                if (!c.attrs.containsKey(name)) {
+                if (!c.attrs.contains_key(name)) {
                     this.attrError(obj, name);
                 }
                 c.delAttr(name);

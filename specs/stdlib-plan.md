@@ -23,30 +23,31 @@ Measured on 2026-11-27 with the native build. Per-module detail is in
 | Modules written in C (in Loup for loup-python) | about 100, of which 80 are loaded by some public module on macOS | 7 (`math`, `sys`, `time`, `_random`, `_os`, `_io`, `_regex`) |
 
 **Imports from CPython's sources.** With CPython 3.15's own library sources
-placed where loup-python finds them first, 26 of 192 public modules import
+placed where loup-python finds them first, 27 of 192 public modules import
 unmodified. Most of those are empty package `__init__` files or
 loup-python's own `math`, `sys` and `time`. About 11 are real modules that
 work as they are: `bisect`, `heapq`, `cmd`, `colorsys`, `keyword`,
 `linecache`, `mimetypes`, `quopri`, `stat`, `this` and `token`.
 
-The first failure for the other 166:
+The first failure for the other 165:
 
 | First blocker | Modules |
 |---|---|
-| A missing C module | 122: `_weakref` 39, `builtins` 25, `binascii` 6, `_socket` 4, `errno` 3, `_imp` 3, `_contextvars` 3, `_ast` 3, then single modules |
-| Syntax loup-python cannot parse | 41: `lazy import` (new in 3.15), template strings `t"..."` (3.14), 3.12 f-strings, `async def` |
+| A missing C module | 130: `_weakref` 43, `builtins` 29, `binascii` 6, `_socket` 4, `errno` 3, `_imp` 3, `_contextvars` 3, `_ast` 3, then single modules |
+| Syntax loup-python cannot parse | 32: `async def` 25, 3.12 f-strings 3, template strings `t"..."` (3.14) 2, type parameters 1, unparenthesized `except` 1 |
 | Other | 3: no `complex` builtin; two packages whose submodules fail |
 
-**Parsing.** 636 of the 694 library source files already parse. The other
-58 fail on:
+**Parsing.** 657 of the 694 library source files already parse (636 before
+`lazy import` was added on 2026-11-27). The other 37 fail on:
 
 | Construct | Files |
 |---|---|
-| `lazy import` | 26 |
-| `async def` | 21 |
-| `type X = ...` aliases or type parameters | 5 |
+| `async def` | 22 |
+| `type X = ...` aliases or type parameters | 7 |
 | Template strings | 3 |
-| 3.12 f-strings (nested quotes, backslashes) | 2 |
+| 3.12 f-strings (nested quotes, backslashes) | 3 |
+| Unparenthesized `except` (PEP 758) | 1 |
+| A `complex` literal | 1 |
 
 **C modules.** These counts come from CPython itself: how many public
 modules really load each C module when imported (method in
@@ -147,7 +148,7 @@ import; the groundwork for everything after.
   done), with `math`, `sys`, `time`, `_random`, `_os`, `_io` and `_regex`
   moved onto it.
 - **Syntax:**
-  - `lazy import` (PEP 810);
+  - `lazy import` (PEP 810; done 2026-11-27);
   - template strings and `string.templatelib` (PEP 750);
   - 3.12 f-strings (PEP 701);
   - type parameters and `type` aliases (PEP 695);
@@ -309,7 +310,7 @@ Each C module is a Loup extension module unless it says otherwise. The
      `__pycache__` does, keyed by source size, mtime and loup-python's
      build id.
    - 3.15's `lazy import`, used by the library itself, also cuts import
-     work once it is supported.
+     work (supported since 2026-11-27).
 4. **CPython's test suite.**
    - Vendor `Lib/test` (with `test.support`), and add a runner,
      `tools/run_cpython_tests.py <test_module>`.
@@ -328,7 +329,7 @@ These are Loup toolchain issues the plan depends on (usersguide/loup-notes.md):
 
 | Need | Status in Loup 1.35.0 | Needed by |
 |---|---|---|
-| Overwriting a list element releases the old one | Leaks (loup-notes #18). loup-python can work around it by keeping lists in fields | Real programs (now) |
+| Releasing `Value` | Never released in loup-python: the release pass rejects the type (loup-notes #24; #18 is worked around) | Real programs (now) |
 | Cheaper allocation and counting | One `calloc` per enum value, atomic counts, an address registry (#19) | Speed (any time) |
 | Weak references in `host.native` | Specified (`weak`); to be verified | Milestone 1 (`_weakref`) |
 | `extern native` C bindings on the self-hosted toolchain | Specified; `libm` is linked this way | Milestones 3 and 4 |
@@ -391,5 +392,5 @@ These are Loup toolchain issues the plan depends on (usersguide/loup-notes.md):
    Still to do: moving the existing native modules onto it.
 3. Re-record the golden outputs with CPython 3.15. Done on 2026-11-27.
 4. Milestone 1's syntax work, ordered by files unblocked: `lazy import`
-   (26 files), `async` (21), type parameters (5), template strings (3),
-   3.12 f-strings (2), then `except*` and PEP 758.
+   (26 files; done 2026-11-27), `async` (22), type parameters (7), template
+   strings (3), 3.12 f-strings (3), then `except*` and PEP 758.

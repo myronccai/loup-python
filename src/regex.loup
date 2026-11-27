@@ -638,7 +638,7 @@ class RxParser {
                 if (!this.validName(name)) {
                     this.fail(i"bad character in group name '{$ name $}'", namePos);
                 }
-                if (this.names.containsKey(name)) {
+                if (this.names.contains_key(name)) {
                     this.fail(i"redefinition of group name '{$ name $}' as group {$ this.ngroups + 1 $}; was group {$ this.names[name] $}", namePos);
                 }
                 this.ngroups += 1;
@@ -654,7 +654,7 @@ class RxParser {
                 this.p += 1;
                 let namePos = this.p;
                 let name = this.parseName(41, "group name");
-                if (!this.names.containsKey(name)) {
+                if (!this.names.contains_key(name)) {
                     this.fail(i"unknown group name '{$ name $}'", namePos);
                 }
                 let g = this.names[name];
@@ -722,7 +722,7 @@ class RxParser {
                 this.groupRefs.push(g);
                 this.groupRefPos.push(refPos);
             } else {
-                if (!this.names.containsKey(name)) {
+                if (!this.names.contains_key(name)) {
                     this.fail(i"unknown group name '{$ name $}'", refPos);
                 }
                 g = this.names[name];

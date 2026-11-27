@@ -1,0 +1,28 @@
+bound, not imported: False
+lazy_import <lazy_import 'support.lazy_target.VALUE'> <lazy_import 'support.lazy_target'>
+support.lazy_target imported
+42
+after first use: True int
+n=3 42 module
+Sequence module
+n=5
+False
+support.lazypkg.part imported
+('part', 'part')
+ImportError: support.lazy_broken cannot be imported
+cause: ImportError("lazy import of 'support.lazy_broken' raised an exception during resolution")
+again: support.lazy_broken cannot be imported
+module module lazy_import
+lazy_import
+AttributeError: cannot access attribute 'ascii_letters' on unresolved lazy import 'string'
+module 0123456789 lazy_import
+<class 'lazy_import'> True
+lazy is still an ordinary name
+SyntaxError: lazy import not allowed inside functions
+SyntaxError: lazy import not allowed inside classes
+SyntaxError: lazy import not allowed inside try/except blocks
+SyntaxError: lazy import not allowed inside try/except blocks
+SyntaxError: lazy from ... import * is not allowed
+SyntaxError: lazy from __future__ import is not allowed
+[1, 2]
+--- exit 0

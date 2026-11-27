@@ -282,8 +282,26 @@ resume gen funcs differently ([loup-notes.md](loup-notes.md) #15 and #16).
 
 `execModuleSource` parses the source and runs it in a fresh module scope. It
 sets `__name__`, `__file__`, `__package__` and `__path__`, and registers the
-module before running it so circular imports work. Module-level `__getattr__`
+module before running it so circular imports work, and removes it again if
+its code raises, so a later import runs it afresh. Module-level `__getattr__`
 (PEP 562) is honored by attribute access and `from m import x`.
+
+**Lazy imports (PEP 810).** The parser turns `lazy import ...` and
+`lazy from ... import ...` into `Stmt.LazyImport`, wrapping the ordinary
+import statement. It rejects the forms CPython rejects, tracking whether
+it is inside a function, a class or a `try`. Running the statement
+(`Interp.bindLazyImport`) binds each name to a `lazy_import` instance, which
+carries a `PyLazyImport` (values.loup) in its `ext` slot. The import runs
+on the first read that CPython resolves:
+- a name read at module level or in a class body (`Interp.lookup`);
+- a global read (`lookupGlobal`, and the VM's `LOAD_GLOBAL`);
+- a module attribute access (`PyRuntime.getAttrOpt`).
+
+`reifyLazy` runs and caches the import. `resolveLazyName` then rebinds the
+name that was read. A function local holding a placeholder stays
+unresolved, as in CPython. `PyRuntime.lazyModules` plays the part of
+`sys.lazy_modules`: a missing package attribute that names a pending
+`lazy import a.b` loads `a.b`.
 
 Library modules are Python, so most of the standard library can be ported
 from CPython almost as is. Write the speed-critical cores natively instead,
