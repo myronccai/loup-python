@@ -1,0 +1,35 @@
+None -> none
+True -> bool True
+0 -> zero
+-1 -> neg one or 1.5
+1.5 -> neg one or 1.5
+1000 -> big int 1000
+7 -> number 7
+2.5 -> number 2.5
+'helloworld' -> concat literal
+'abcdef' -> long str abcdef
+'ab' -> short str ab
+[] -> empty seq
+[9] -> one 9
+(1, 2, 3, 4) -> starts 1 2 rest=[3, 4]
+[5, 6, 7] -> first=5 last=7
+(8, 9) -> first=8 last=9
+{'type': 'circle', 'r': 2} -> circle r=2
+{'type': 'sq', 'w': 1, 'h': 2} -> type sq others={'w': 1, 'h': 2}
+{'x': 1} -> some mapping
+Point -> origin
+Point -> on y axis at 5
+Point -> diagonal 3
+Point -> point Point(x=1, y=2)
+<Color.RED: 1> -> red!
+<Color.GREEN: 2> -> other Color
+Shape -> square 4
+Shape -> shape tri
+{1, 2} -> other set
+range(0, 2) -> first=0 last=1
+going north
+matched n = 1
+4
+[1]
+[10, 5, -1, 40]
+--- exit 0

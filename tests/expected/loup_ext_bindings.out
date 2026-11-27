@@ -1,0 +1,34 @@
+_loupext_api Plain
+area -> 13.5
+area kw -> 16.0
+area missing -> TypeError: area() missing 1 required positional argument: 'h'
+area bad -> TypeError: must be real number, not str
+repeat -> 'abab'
+repeat 3 -> 'ababab'
+repeat sep -> 'ab-ab-ab'
+repeat zero -> ''
+repeat bad -> TypeError: repeat() argument 'text' must be str, not int
+total -> 10
+total range -> 10
+evens -> [0, 2, 4, 6, 8]
+firstOr -> 'a'
+firstOr empty -> None
+firstOr fallback -> 'z'
+firstOr kw -> 'q'
+isPositive -> True
+isPositive neg -> False
+Vec _loupext_api A 2-D vector.
+3.0 4.0 2 25.0
+8.0 6.0
+set dims -> AttributeError: property 'dims' of 'Vec' object has no setter
+set x bad -> TypeError: must be real number, not str
+4.0 3.0 True True
+12.0 9.0
+plus bad -> TypeError: Vec.plus() argument 'other' must be _loupext_api.Vec, not int
+0.0 0.0 0.0
+dot -> 50.0
+dot bad -> TypeError: dot() argument 'b' must be _loupext_api.Vec, not tuple
+Vec missing -> TypeError: Vec.__init__() missing 1 required positional argument: 'y'
+Vec bad -> TypeError: must be real number, not NoneType
+norm2 extra -> TypeError: Vec.norm2() takes 1 positional argument but 2 were given
+--- exit 0

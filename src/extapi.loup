@@ -1,0 +1,640 @@
+@mode(host.native)
+
+## Loup extension modules: Python-callable modules written in Loup
+## (specs/loup-extensions.md).
+##
+## An extension module exports `register(m: ExtModule)`. The first time
+## Python code imports the module, the interpreter calls it
+## (Builtins.extModule) and turns what it registered into a Python module:
+## - functions become builtin functions;
+## - constants become module attributes;
+## - types become Python classes. The constructor stores a Loup object in
+##   each instance (PyInstance.ext), and the methods and attributes reach it
+##   through `ExtCall.obj()`. That object's class implements the marker
+##   interface ExtObject (values.loup).
+##
+## Every implementation receives an ExtCall. By then the call has been
+## bound against the function's parameter spec, with CPython's errors for
+## a bad call. The ExtCall gives typed access to the arguments and, through
+## `rt`, to the interpreter.
+
+from values import (Value, PyInstance, PyDict, ExtObject);
+from runtime import (PyRuntime);
+from bigint import (bigToFloat);
+from system.text import (parseInt, parseFloat);
+from strutil import (intText);
+
+## ExtFunc kinds.
+pub const EXT_FUNC: int = 0;
+pub const EXT_METHOD: int = 1;
+pub const EXT_INIT: int = 2;
+
+## The parameters of an extension function. They are parsed from a spec in
+## CPython's notation:
+## - `"name"` is required, and `"name=default"` takes a Python literal
+##   default (None, True, False, an int, a float or a quoted string);
+## - `"/"` ends the positional-only parameters;
+## - `"*"` starts the keyword-only ones;
+## - `"*args"` and `"**kwargs"` collect the rest.
+pub class ExtParams {
+    pub var names: list[string] = [];
+    pub var defaults: list[Value] = [];
+    pub var hasDefault: list[bool] = [];
+    ## Parameters before this index are positional-only.
+    pub var posOnly: int = 0;
+    ## Parameters from this index on are keyword-only.
+    pub var kwOnly: int = -1;
+    pub var varArgs: string = "";
+    pub var varKw: string = "";
+
+    pub modifier func add(name: string, dflt: Value, has: bool): void {
+        this.names.push(name);
+        this.defaults.push(dflt);
+        this.hasDefault.push(has);
+    }
+
+    pub modifier func setPosOnly(n: int): void {
+        this.posOnly = n;
+    }
+
+    pub modifier func setKwOnly(n: int): void {
+        this.kwOnly = n;
+    }
+
+    pub modifier func setVarArgs(n: string): void {
+        this.varArgs = n;
+    }
+
+    pub modifier func setVarKw(n: string): void {
+        this.varKw = n;
+    }
+}
+
+## A default value written as a Python literal in a parameter spec.
+pub func parseDefault(text: string): Value {
+    let t = text.trim();
+    if (t == "None") {
+        return Value.VNone;
+    }
+    if (t == "True") {
+        return Value.VBool(b_ = true);
+    }
+    if (t == "False") {
+        return Value.VBool(b_ = false);
+    }
+    if (t.len() >= 2 and ((t.startsWith("\"") and t.endsWith("\"")) or (t.startsWith("'") and t.endsWith("'")))) {
+        return Value.VStr(s_ = t.slice(1, t.len() - 1));
+    }
+    # Typed locals: `Value.VFloat(f_ = rf.unwrap())` crashes natively
+    # (usersguide/loup-notes.md #20).
+    let ri = parseInt(t);
+    if (ri.is_ok()) {
+        let n: int = ri.unwrap();
+        return Value.VInt(i_ = n);
+    }
+    let rf = parseFloat(t);
+    if (rf.is_ok()) {
+        let f: float = rf.unwrap();
+        return Value.VFloat(f_ = f);
+    }
+    throw ValueError("unsupported default in an extension parameter spec: " + t);
+}
+
+pub safe func parseParams(spec: list[string]): ExtParams {
+    let p = ExtParams();
+    let pp = p;
+    for (item in spec) {
+        if (item == "/") {
+            pp.setPosOnly(pp.names.len());
+        } else if (item == "*") {
+            pp.setKwOnly(pp.names.len());
+        } else if (item.startsWith("**")) {
+            pp.setVarKw(item.slice(2, item.len()));
+        } else if (item.startsWith("*")) {
+            pp.setVarArgs(item.slice(1, item.len()));
+            pp.setKwOnly(pp.names.len());
+        } else if (item.contains("=")) {
+            let at = item.indexOf("=");
+            pp.add(item.slice(0, at).trim(), parseDefault(item.slice(at + 1, item.len())), true);
+        } else {
+            pp.add(item.trim(), Value.VNone, false);
+        }
+    }
+    if (pp.kwOnly < 0) {
+        pp.setKwOnly(pp.names.len());
+    }
+    return p;
+}
+
+## A function, method or constructor of an extension module.
+pub class ExtFunc {
+    ## "module.name", or "module.Type.name" for a method.
+    pub let qualname: string;
+    pub let short: string;
+    pub let params: ExtParams;
+    pub let kind: int;
+    pub let impl: fn(ExtCall): Value;
+    ## The qualified name of the type a method belongs to ("" for a module
+    ## function).
+    pub let owner: string;
+    pub var doc: string = "";
+
+    new(qualname: string, short: string, params: ExtParams, kind: int, impl: fn(ExtCall): Value, owner: string) {
+        this.qualname = qualname;
+        this.short = short;
+        this.params = params;
+        this.kind = kind;
+        this.impl = impl;
+        this.owner = owner;
+    }
+
+    pub modifier func setDoc(d: string): void {
+        this.doc = d;
+    }
+}
+
+## A Python type backed by a Loup class.
+pub class ExtType {
+    pub let module: string;
+    pub let name: string;
+    pub var doc: string = "";
+    pub let init: ExtFunc;
+    pub var methods: list[ExtFunc] = [];
+    pub var attrNames: list[string] = [];
+    pub var getters: list[ExtFunc] = [];
+    pub var setters: list[ExtFunc] = [];
+    pub var hasSetter: list[bool] = [];
+
+    ## `ctor` builds the Loup object from the bound constructor call.
+    new(module: string, name: string, spec: list[string], ctor: fn(ExtCall): ExtObject) {
+        this.module = module;
+        this.name = name;
+        let qual = module + "." + name;
+        this.init = ExtFunc(qual + ".__init__", "__init__", parseParams(spec), EXT_INIT, func(c: ExtCall): Value {
+            let o = ctor(c);
+            c.setObj(o);
+            return Value.VNone;
+        }, qual);
+    }
+
+    pub func qualname(): string {
+        return this.module + "." + this.name;
+    }
+
+    pub modifier func setDoc(d: string): void {
+        this.doc = d;
+    }
+
+    pub modifier func method(name: string, spec: list[string], impl: fn(ExtCall): Value): ExtFunc {
+        let q = this.qualname();
+        let f = ExtFunc(q + "." + name, name, parseParams(spec), EXT_METHOD, impl, q);
+        this.methods.push(f);
+        return f;
+    }
+
+    ## A read-write attribute: `get` returns its value; `set` receives the
+    ## new value as argument 0.
+    pub modifier func attribute(name: string, get: fn(ExtCall): Value, set: fn(ExtCall): Value): void {
+        let q = this.qualname();
+        this.attrNames.push(name);
+        this.getters.push(ExtFunc(q + "." + name + ".__get__", name, parseParams([]), EXT_METHOD, get, q));
+        this.setters.push(ExtFunc(q + "." + name + ".__set__", name, parseParams(["value"]), EXT_METHOD, set, q));
+        this.hasSetter.push(true);
+    }
+
+    pub modifier func readonly(name: string, get: fn(ExtCall): Value): void {
+        let q = this.qualname();
+        this.attrNames.push(name);
+        let g = ExtFunc(q + "." + name + ".__get__", name, parseParams([]), EXT_METHOD, get, q);
+        this.getters.push(g);
+        this.setters.push(g);
+        this.hasSetter.push(false);
+    }
+}
+
+## What an extension module's `register` fills in.
+pub class ExtModule {
+    pub let name: string;
+    pub var doc: string = "";
+    pub var funcs: list[ExtFunc] = [];
+    pub var constNames: list[string] = [];
+    pub var constVals: list[Value] = [];
+    pub var types: list[ExtType] = [];
+
+    new(name: string) {
+        this.name = name;
+    }
+
+    pub modifier func setDoc(d: string): void {
+        this.doc = d;
+    }
+
+    pub modifier func function(name: string, spec: list[string], impl: fn(ExtCall): Value): ExtFunc {
+        let f = ExtFunc(this.name + "." + name, name, parseParams(spec), EXT_FUNC, impl, "");
+        this.funcs.push(f);
+        return f;
+    }
+
+    pub modifier func constant(name: string, v: Value): void {
+        this.constNames.push(name);
+        this.constVals.push(v);
+    }
+
+    pub modifier func newType(name: string, spec: list[string], ctor: fn(ExtCall): ExtObject): ExtType {
+        let t = ExtType(this.name, name, spec, ctor);
+        this.types.push(t);
+        return t;
+    }
+}
+
+## One call of an extension function, bound against its parameters.
+pub class ExtCall {
+    pub let rt: PyRuntime;
+    ## The function's name, for error messages.
+    pub let fname: string;
+    ## The instance a method or constructor runs on (None otherwise).
+    pub let selfv: Value;
+    ## Per named parameter: its value (the default when not passed).
+    pub var vals: list[Value] = [];
+    ## Per named parameter: whether the caller passed it.
+    pub var given: list[bool] = [];
+    ## The extra positional arguments (`*args`).
+    pub var extra: list[Value] = [];
+    ## The extra keyword arguments (`**kwargs`), as a Python dict.
+    pub var extraKw: Value = Value.VNone;
+    pub var params: ExtParams = ExtParams();
+    ## 1 for a method or constructor: error messages count `self`, as
+    ## CPython's do for a method defined in Python.
+    pub let selfCount: int;
+
+    new(rt: PyRuntime, fname: string, selfv: Value, selfCount: int) {
+        this.rt = rt;
+        this.fname = fname;
+        this.selfv = selfv;
+        this.selfCount = selfCount;
+    }
+
+    ## Binds positional and keyword arguments to the parameters, as CPython
+    ## binds a call to a Python function, with its error messages.
+    pub safe modifier func bind(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+        let r = this.rt;
+        this.params = p;
+        let n = p.names.len();
+        var i = 0;
+        while (i < n) {
+            this.vals.push(p.defaults[i]);
+            this.given.push(false);
+            i += 1;
+        }
+        let npos = p.kwOnly;
+        let nargs = args.len();
+        var ai = 0;
+        while (ai < nargs and ai < npos) {
+            this.vals[ai] = args[ai];
+            this.given[ai] = true;
+            ai += 1;
+        }
+        if (ai < nargs) {
+            if (p.varArgs != "") {
+                while (ai < nargs) {
+                    this.extra.push(args[ai]);
+                    ai += 1;
+                }
+            } else {
+                var nreq = 0;
+                var j = 0;
+                while (j < npos) {
+                    if (!p.hasDefault[j]) {
+                        nreq += 1;
+                    }
+                    j += 1;
+                }
+                let sc = this.selfCount;
+                let shown = nargs + sc;
+                let was = if (shown == 1) { "was" } else { "were" };
+                if (nreq == npos) {
+                    let plural = if (npos + sc == 1) { "" } else { "s" };
+                    r.typeError(i"{$ this.fname $}() takes {$ npos + sc $} positional argument{$ plural $} but {$ shown $} {$ was $} given");
+                }
+                r.typeError(i"{$ this.fname $}() takes from {$ nreq + sc $} to {$ npos + sc $} positional arguments but {$ shown $} {$ was $} given");
+            }
+        }
+        var kwd = r.newDict();
+        var posAsKw: list[string] = [];
+        for ((k, v) in kwargs.entries()) {
+            let at = p.names.indexOf(k);
+            if (at >= p.posOnly and at >= 0) {
+                if (this.given[at]) {
+                    r.typeError(i"{$ this.fname $}() got multiple values for argument '{$ k $}'");
+                }
+                this.vals[at] = v;
+                this.given[at] = true;
+            } else if (p.varKw != "") {
+                r.dictSet(edits: kwd, Value.VStr(s_ = k), v);
+            } else if (at >= 0) {
+                posAsKw.push(k);
+            } else {
+                r.typeError(i"{$ this.fname $}() got an unexpected keyword argument '{$ k $}'");
+            }
+        }
+        if (posAsKw.len() > 0) {
+            r.typeError(i"{$ this.fname $}() got some positional-only arguments passed as keyword arguments: '{$ posAsKw.join(", ") $}'");
+        }
+        if (p.varKw != "") {
+            this.extraKw = Value.VDict(o_ = kwd);
+        }
+        var missing: list[string] = [];
+        var j = 0;
+        while (j < npos) {
+            if (!this.given[j] and !p.hasDefault[j]) {
+                missing.push(p.names[j]);
+            }
+            j += 1;
+        }
+        if (missing.len() > 0) {
+            r.typeError(i"{$ this.fname $}() missing {$ missing.len() $} required positional argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
+        }
+        while (j < n) {
+            if (!this.given[j] and !p.hasDefault[j]) {
+                missing.push(p.names[j]);
+            }
+            j += 1;
+        }
+        if (missing.len() > 0) {
+            r.typeError(i"{$ this.fname $}() missing {$ missing.len() $} required keyword-only argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
+        }
+    }
+
+    ## How error messages name parameter k: by position when it is
+    ## positional-only, else by name.
+    pub func which(k: int): string {
+        if (k < this.params.posOnly) {
+            return intText(k + 1);
+        }
+        return "'" + this.params.names[k] + "'";
+    }
+
+    pub func arg(k: int): Value {
+        return this.vals[k];
+    }
+
+    ## Whether the caller passed parameter k (rather than it taking its
+    ## default).
+    pub func has(k: int): bool {
+        return this.given[k];
+    }
+
+    pub func isNone(k: int): bool {
+        match this.vals[k] {
+            Value.VNone => { return true; },
+            _ => { return false; },
+        }
+    }
+
+    pub safe func intArg(k: int): int {
+        return this.toInt(this.vals[k]);
+    }
+
+    pub safe func floatArg(k: int): float {
+        return this.toFloat(this.vals[k]);
+    }
+
+    pub safe func strArg(k: int): string {
+        return this.toStr(this.vals[k], this.which(k));
+    }
+
+    pub safe func boolArg(k: int): bool {
+        let r = this.rt;
+        return r.truthy(this.vals[k]);
+    }
+
+    ## A Python int (or an object with __index__) as a Loup int.
+    pub safe func toInt(v: Value): int {
+        let r = this.rt;
+        match v {
+            Value.VInt(n) => { return n; },
+            Value.VBool(b) => { return if (b) { 1 } else { 0 }; },
+            Value.VBig(_) => {
+                r.raiseErr("OverflowError", "Python int too large to convert to a Loup int");
+                return 0;
+            },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VInt(n) => { return n; },
+                    _ => {},
+                }
+                match r.getAttrOpt(v, "__index__") {
+                    Some(f) => { return this.toInt(r.callValue(f, [], {})); },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        r.typeError(i"'{$ r.typeName(v) $}' object cannot be interpreted as an integer");
+        return 0;
+    }
+
+    pub safe func toFloat(v: Value): float {
+        let r = this.rt;
+        match v {
+            Value.VFloat(f) => { return f; },
+            Value.VInt(n) => { return n as float; },
+            Value.VBool(b) => { return if (b) { 1.0 } else { 0.0 }; },
+            Value.VBig(b) => { return bigToFloat(b); },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VFloat(f) => { return f; },
+                    Value.VInt(n) => { return n as float; },
+                    _ => {},
+                }
+                match r.getAttrOpt(v, "__float__") {
+                    Some(f) => { return this.toFloat(r.callValue(f, [], {})); },
+                    None => {},
+                }
+                match r.getAttrOpt(v, "__index__") {
+                    Some(f) => { return this.toInt(r.callValue(f, [], {})) as float; },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        r.typeError(i"must be real number, not {$ r.typeName(v) $}");
+        return 0.0;
+    }
+
+    pub safe func toStr(v: Value, which: string): string {
+        let r = this.rt;
+        match v {
+            Value.VStr(s) => { return s; },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VStr(s) => { return s; },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        r.typeError(i"{$ this.fname $}() argument {$ which $} must be str, not {$ r.typeName(v) $}");
+        return "";
+    }
+
+    ## Parameter k as a list, from any iterable.
+    pub safe func listArg(k: int): list[Value] {
+        let r = this.rt;
+        return r.toList(this.vals[k]);
+    }
+
+    pub safe func intsArg(k: int): list[int] {
+        var out: list[int] = [];
+        for (x in this.listArg(k)) {
+            out.push(this.toInt(x));
+        }
+        return out;
+    }
+
+    pub safe func floatsArg(k: int): list[float] {
+        var out: list[float] = [];
+        for (x in this.listArg(k)) {
+            out.push(this.toFloat(x));
+        }
+        return out;
+    }
+
+    pub safe func strsArg(k: int): list[string] {
+        var out: list[string] = [];
+        for (x in this.listArg(k)) {
+            out.push(this.toStr(x, this.which(k) + " item"));
+        }
+        return out;
+    }
+
+    pub safe func boolsArg(k: int): list[bool] {
+        let r = this.rt;
+        var out: list[bool] = [];
+        for (x in this.listArg(k)) {
+            out.push(r.truthy(x));
+        }
+        return out;
+    }
+
+    ## The extra positional arguments, as a Python tuple.
+    pub safe func extraArgs(): Value {
+        let r = this.rt;
+        return r.mkTuple(this.extra);
+    }
+
+    ## The extra keyword arguments, as a Python dict.
+    pub safe func extraKwargs(): Value {
+        let r = this.rt;
+        match this.extraKw {
+            Value.VNone => { return Value.VDict(o_ = r.newDict()); },
+            _ => { return this.extraKw; },
+        }
+    }
+
+    ## The Loup object of the instance a method runs on.
+    pub safe func obj(): ExtObject {
+        let r = this.rt;
+        match this.selfv {
+            Value.VInst(o) => {
+                match o.ext {
+                    Some(bx) => { return bx.obj; },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        r.raiseErr("TypeError", i"'{$ r.typeName(this.selfv) $}' object has no Loup object: its __init__ did not run");
+        throw ValueError("unreachable");
+    }
+
+    pub safe func setObj(o: ExtObject): void {
+        match this.selfv {
+            Value.VInst(inst) => {
+                let ii = inst;
+                ii.setExt(o);
+            },
+            _ => {},
+        }
+    }
+
+    ## The Loup object of parameter k, which must be an instance of the
+    ## extension type `qual` ("module.Type").
+    pub safe func objArg(k: int, qual: string): ExtObject {
+        let r = this.rt;
+        let v = this.vals[k];
+        match v {
+            Value.VInst(o) => {
+                for (c in o.cls.mro) {
+                    if (c.module + "." + c.name == qual) {
+                        match o.ext {
+                            Some(bx) => { return bx.obj; },
+                            None => {},
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+        r.typeError(i"{$ this.fname $}() argument {$ this.which(k) $} must be {$ qual $}, not {$ r.typeName(v) $}");
+        throw ValueError("unreachable");
+    }
+
+    ## A new Python instance of the extension type `qual` holding `o`.
+    pub safe func wrap(qual: string, o: ExtObject): Value {
+        let r = this.rt;
+        return r.extWrap(qual, o);
+    }
+
+    pub safe func intList(xs: list[int]): Value {
+        let r = this.rt;
+        var out: list[Value] = [];
+        for (x in xs) {
+            out.push(Value.VInt(i_ = x));
+        }
+        return r.mkList(out);
+    }
+
+    pub safe func floatList(xs: list[float]): Value {
+        let r = this.rt;
+        var out: list[Value] = [];
+        for (x in xs) {
+            out.push(Value.VFloat(f_ = x));
+        }
+        return r.mkList(out);
+    }
+
+    pub safe func strList(xs: list[string]): Value {
+        let r = this.rt;
+        var out: list[Value] = [];
+        for (x in xs) {
+            out.push(Value.VStr(s_ = x));
+        }
+        return r.mkList(out);
+    }
+
+    pub safe func boolList(xs: list[bool]): Value {
+        let r = this.rt;
+        var out: list[Value] = [];
+        for (x in xs) {
+            out.push(Value.VBool(b_ = x));
+        }
+        return r.mkList(out);
+    }
+}
+
+## 'a', 'a' and 'b', or 'a', 'b', and 'c', as CPython lists missing
+## arguments.
+pub func nameList(names: list[string]): string {
+    var quoted: list[string] = [];
+    for (n in names) {
+        quoted.push("'" + n + "'");
+    }
+    if (quoted.len() == 1) {
+        return quoted[0];
+    }
+    if (quoted.len() == 2) {
+        return quoted[0] + " and " + quoted[1];
+    }
+    return quoted.slice(0, quoted.len() - 1).join(", ") + ", and " + quoted[quoted.len() - 1];
+}

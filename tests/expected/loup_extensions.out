@@ -1,0 +1,65 @@
+_loupext_demo 1.0 42
+add -> 5
+add kw -> 11
+add bool -> 5
+add missing -> TypeError: add() missing 1 required positional argument: 'b'
+add missing both -> TypeError: add() missing 2 required positional arguments: 'a' and 'b'
+add extra -> TypeError: add() takes 2 positional arguments but 3 were given
+add bad kw -> TypeError: add() got an unexpected keyword argument 'c'
+add twice -> TypeError: add() got multiple values for argument 'a'
+add str -> TypeError: 'str' object cannot be interpreted as an integer
+add float -> TypeError: 'float' object cannot be interpreted as an integer
+scale -> 6.0
+scale int factor -> 12.0
+scale kw -> -3.0
+scale str -> TypeError: must be real number, not str
+scale extra -> TypeError: scale() takes from 1 to 2 positional arguments but 3 were given
+greet -> 'Hello, Ada!'
+greet punct -> 'Hello, Ada?'
+greet name kw -> TypeError: greet() got some positional-only arguments passed as keyword arguments: 'name'
+greet punct pos -> TypeError: greet() takes 1 positional argument but 2 were given
+greet int -> TypeError: greet() argument 1 must be str, not int
+greet int punct -> TypeError: greet() argument 'punct' must be str, not int
+join -> 'a b c'
+join sep -> 'a-b'
+join none -> ''
+join bad -> TypeError: join() argument 'parts' item must be str, not int
+count_kwargs -> 3
+count_kwargs none -> 0
+count_kwargs pos -> TypeError: count_kwargs() takes 0 positional arguments but 1 was given
+total list -> 6
+total tuple -> 9
+total range -> 45
+total gen -> 14
+total bad -> TypeError: 'str' object cannot be interpreted as an integer
+squares -> [0, 1, 4, 9, 16]
+is_none -> True
+is_none 0 -> False
+passed -> False
+passed None -> True
+truthy -> False
+truthy 1 -> True
+add __index__ -> 8
+apply -> 42
+apply len -> 4
+apply raises -> RuntimeError: from Python 1
+checked -> 4
+checked negative -> ValueError: checked() needs a non-negative number, got -4
+raise_key -> KeyError: 'k'
+item -> IndexError
+item -> 2
+Counter _loupext_demo True Counter(0)
+A counter kept by a Loup object.
+1 6 6 2
+100 2 Counter(100)
+set steps -> AttributeError: property 'steps' of 'Counter' object has no setter
+Counter extra -> TypeError: Counter.__init__() takes from 1 to 2 positional arguments but 3 were given
+Counter bad -> TypeError: 'str' object cannot be interpreted as an integer
+incr extra -> TypeError: Counter.incr() takes from 1 to 2 positional arguments but 3 were given
+incr kw -> 110
+Counter(7) True True False
+Counter(3) True 5
+counter_value -> 5
+counter_value bad -> TypeError: counter_value() argument 'counter' must be _loupext_demo.Counter, not int
+[10, 11, 12] [10, 11, 12]
+--- exit 0

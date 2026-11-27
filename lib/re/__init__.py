@@ -1,0 +1,641 @@
+"""
+    Regular expressions, following CPython 3.12's re module. Matching is done
+    by loup-python's own engine (src/regex.loup) through the native _regex
+    module; patterns are str only (no bytes).
+"""
+
+import _regex
+import sys
+
+__all__ = ["match", "fullmatch", "search", "sub", "subn", "split", "findall",
+           "finditer", "compile", "purge", "escape", "error", "Pattern", "Match",
+           "A", "I", "L", "M", "S", "X", "U", "ASCII", "IGNORECASE", "LOCALE",
+           "MULTILINE", "DOTALL", "VERBOSE", "UNICODE", "NOFLAG", "RegexFlag"]
+
+_FLAG_NAMES = [(256, "ASCII"), (2, "IGNORECASE"), (4, "LOCALE"), (8, "MULTILINE"),
+               (16, "DOTALL"), (32, "UNICODE"), (64, "VERBOSE"), (128, "DEBUG"), (1, "TEMPLATE")]
+
+
+class RegexFlag(int):
+    """
+        Flag values; combine with |.
+    """
+
+    def __repr__(self) -> str:
+        value = int(self)
+        if value == 0:
+            return "re.NOFLAG"
+        names = []
+        rest = value
+        for bit, flag_name in _FLAG_NAMES:
+            if value & bit == bit:
+                names.append(f"re.{flag_name}")
+                rest = rest & ~bit
+        if rest != 0:
+            names.append(hex(rest))
+        text = "|".join(names)
+        return text
+
+    __str__ = __repr__
+
+    def __or__(self, other: object) -> "RegexFlag":
+        if not isinstance(other, int):
+            return NotImplemented
+        result = RegexFlag(int(self) | int(other))
+        return result
+
+    __ror__ = __or__
+
+    def __and__(self, other: object) -> "RegexFlag":
+        if not isinstance(other, int):
+            return NotImplemented
+        result = RegexFlag(int(self) & int(other))
+        return result
+
+    __rand__ = __and__
+
+    def __xor__(self, other: object) -> "RegexFlag":
+        if not isinstance(other, int):
+            return NotImplemented
+        result = RegexFlag(int(self) ^ int(other))
+        return result
+
+    def __invert__(self) -> "RegexFlag":
+        result = RegexFlag(~int(self) & 0x1FF)
+        return result
+
+
+NOFLAG = RegexFlag(0)
+TEMPLATE = T = RegexFlag(1)
+IGNORECASE = I = RegexFlag(2)
+LOCALE = L = RegexFlag(4)
+MULTILINE = M = RegexFlag(8)
+DOTALL = S = RegexFlag(16)
+UNICODE = U = RegexFlag(32)
+VERBOSE = X = RegexFlag(64)
+DEBUG = RegexFlag(128)
+ASCII = A = RegexFlag(256)
+
+
+class error(Exception):
+    """
+        Raised for invalid regular expressions.
+    """
+
+    def __init__(self, msg: str, pattern: object = None, pos: object = None):
+        self.msg = msg
+        self.pattern = pattern
+        self.pos = pos
+        self.lineno = None
+        self.colno = None
+        if pattern is not None and pos is not None:
+            self.lineno = pattern.count("\n", 0, pos) + 1
+            self.colno = pos - pattern.rfind("\n", 0, pos)
+            if "\n" in pattern:
+                msg = f"{msg} at position {pos} (line {self.lineno}, column {self.colno})"
+            else:
+                msg = f"{msg} at position {pos}"
+        super().__init__(msg)
+
+
+PatternError = error
+_MAXSIZE = sys.maxsize
+
+
+class Match:
+    """
+        The result of a successful match.
+    """
+
+    def __init__(self, pattern: "Pattern", string: str, pos: int, endpos: int, spans: tuple):
+        self.re = pattern
+        self.string = string
+        self.pos = pos
+        self.endpos = endpos
+        self._spans = spans
+
+    def _index(self, group: object) -> int:
+        if isinstance(group, int) and not isinstance(group, bool):
+            if 0 <= group <= self.re.groups:
+                return group
+            raise IndexError("no such group")
+        if isinstance(group, str):
+            index = self.re.groupindex.get(group)
+            if index is None:
+                raise IndexError("no such group")
+            return index
+        if hasattr(group, "__index__"):
+            result = self._index(group=group.__index__())
+            return result
+        raise IndexError("no such group")
+
+    def _group(self, index: int, default: object = None) -> object:
+        start = self._spans[2 * index]
+        end = self._spans[2 * index + 1]
+        if start < 0 or end < 0:
+            return default
+        result = self.string[start:end]
+        return result
+
+    def group(self, *groups: object) -> object:
+        """
+            One or more subgroups of the match (group 0 by default).
+        """
+        if len(groups) == 0:
+            result = self._group(index=0)
+            return result
+        if len(groups) == 1:
+            result = self._group(index=self._index(group=groups[0]))
+            return result
+        result = tuple(self._group(index=self._index(group=g)) for g in groups)
+        return result
+
+    def __getitem__(self, group: object) -> object:
+        result = self._group(index=self._index(group=group))
+        return result
+
+    def groups(self, default: object = None) -> tuple:
+        """
+            All subgroups, with default for groups that did not participate.
+        """
+        result = tuple(self._group(index=k, default=default) for k in range(1, self.re.groups + 1))
+        return result
+
+    def groupdict(self, default: object = None) -> dict:
+        """
+            Named subgroups as a dict.
+        """
+        result = {name: self._group(index=index, default=default) for name, index in self.re.groupindex.items()}
+        return result
+
+    def start(self, group: object = 0) -> int:
+        result = self._spans[2 * self._index(group=group)]
+        return result
+
+    def end(self, group: object = 0) -> int:
+        result = self._spans[2 * self._index(group=group) + 1]
+        return result
+
+    def span(self, group: object = 0) -> tuple:
+        index = self._index(group=group)
+        result = (self._spans[2 * index], self._spans[2 * index + 1])
+        return result
+
+    @property
+    def regs(self) -> tuple:
+        result = tuple((self._spans[2 * k], self._spans[2 * k + 1]) for k in range(self.re.groups + 1))
+        return result
+
+    @property
+    def lastindex(self) -> object:
+        last = self._spans[-1]
+        if last < 1:
+            return None
+        return last
+
+    @property
+    def lastgroup(self) -> object:
+        index = self.lastindex
+        if index is None:
+            return None
+        for name, value in self.re.groupindex.items():
+            if value == index:
+                return name
+        return None
+
+    def expand(self, template: str) -> str:
+        """
+            The template with backslash escapes and group references replaced.
+        """
+        parts = _parse_template(template=template, pattern=self.re)
+        result = _expand(parts=parts, match=self)
+        return result
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __repr__(self) -> str:
+        text = f"<re.Match object; span={self.span()!r}, match={self.group()!r}>"
+        return text
+
+    def __copy__(self) -> "Match":
+        return self
+
+    def __deepcopy__(self, memo: object) -> "Match":
+        return self
+
+
+def _parse_template(template: str, pattern: "Pattern") -> list:
+    """
+        Splits a replacement template into literal strings and group indexes.
+
+        :raises: error
+    """
+    parts = []
+    literal = []
+    i = 0
+    n = len(template)
+    escapes = {"n": "\n", "t": "\t", "r": "\r", "f": "\f", "v": "\v", "a": "\a", "b": "\b", "\\": "\\"}
+    while i < n:
+        ch = template[i]
+        if ch != "\\":
+            literal.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            raise error("bad escape (end of pattern)", template, i)
+        nxt = template[i + 1]
+        if nxt == "g":
+            if i + 2 >= n or template[i + 2] != "<":
+                raise error("missing <", template, i + 2)
+            close = template.find(">", i + 3)
+            if close < 0:
+                raise error("missing >, unterminated name", template, i + 3)
+            name = template[i + 3:close]
+            if name == "":
+                raise error("missing group name", template, i + 3)
+            if name.isdigit():
+                index = int(name)
+                if index > pattern.groups:
+                    err_msg = f"invalid group reference {index}"
+                    raise error(err_msg, template, i + 3)
+            else:
+                if not name.isidentifier():
+                    err_msg = f"bad character in group name {name!r}"
+                    raise error(err_msg, template, i + 3)
+                if name not in pattern.groupindex:
+                    err_msg = f"unknown group name {name!r}"
+                    raise IndexError(err_msg)
+                index = pattern.groupindex[name]
+            parts.append("".join(literal))
+            literal = []
+            parts.append(index)
+            i = close + 1
+            continue
+        if nxt == "0":
+            value = 0
+            j = i + 2
+            while j < n and j < i + 4 and template[j] in "01234567":
+                value = value * 8 + int(template[j])
+                j += 1
+            literal.append(chr(value))
+            i = j
+            continue
+        if nxt.isdigit():
+            j = i + 2
+            if j < n and template[j].isdigit():
+                if nxt in "01234567" and template[j] in "01234567" and j + 1 < n and template[j + 1] in "01234567":
+                    value = int(template[i + 1:j + 2], 8)
+                    if value > 0o377:
+                        err_msg = f"octal escape value \\{template[i + 1:j + 2]} outside of range 0-0o377"
+                        raise error(err_msg, template, i)
+                    literal.append(chr(value))
+                    i = j + 2
+                    continue
+                j += 1
+            index = int(template[i + 1:j])
+            if index > pattern.groups:
+                err_msg = f"invalid group reference {index}"
+                raise error(err_msg, template, i + 1)
+            parts.append("".join(literal))
+            literal = []
+            parts.append(index)
+            i = j
+            continue
+        if nxt in escapes:
+            literal.append(escapes[nxt])
+            i += 2
+            continue
+        if nxt.isascii() and nxt.isalpha():
+            err_msg = f"bad escape \\{nxt}"
+            raise error(err_msg, template, i)
+        literal.append("\\" + nxt)
+        i += 2
+    parts.append("".join(literal))
+    return parts
+
+
+def _expand(parts: list, match: Match) -> str:
+    out = []
+    for part in parts:
+        if isinstance(part, str):
+            out.append(part)
+        else:
+            value = match._group(index=part, default="")
+            out.append(value)
+    result = "".join(out)
+    return result
+
+
+class Pattern:
+    """
+        A compiled regular expression.
+    """
+
+    def __init__(self, pattern: str, flags: int):
+        if not isinstance(pattern, str):
+            err_msg = "first argument must be string or compiled pattern"
+            raise TypeError(err_msg)
+        handle = _regex.compile(pattern, int(flags))
+        if isinstance(handle, tuple):
+            msg, pos = handle
+            if pos < 0:
+                raise error(msg)
+            raise error(msg, pattern, pos)
+        groups, groupindex, real_flags = _regex.info(handle)
+        self._handle = handle
+        self.pattern = pattern
+        self.flags = real_flags
+        self.groups = groups
+        self.groupindex = groupindex
+
+    def _exec(self, string: str, pos: int, endpos: int, mode: int, not_empty_at: int) -> object:
+        if not isinstance(string, str):
+            err_msg = f"expected string or bytes-like object, got '{type(string).__name__}'"
+            raise TypeError(err_msg)
+        spans = _regex.exec(self._handle, string, pos, endpos, mode, not_empty_at)
+        if spans is None:
+            return None
+        if pos < 0:
+            pos = 0
+        if endpos > len(string):
+            endpos = len(string)
+        result = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans)
+        return result
+
+    def search(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
+        """
+            First match anywhere in string[pos:endpos], or None.
+        """
+        result = self._exec(string=string, pos=pos, endpos=endpos, mode=0, not_empty_at=-1)
+        return result
+
+    def match(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
+        """
+            Match at the start of string[pos:endpos], or None.
+        """
+        result = self._exec(string=string, pos=pos, endpos=endpos, mode=1, not_empty_at=-1)
+        return result
+
+    def fullmatch(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
+        """
+            Match of the whole of string[pos:endpos], or None.
+        """
+        result = self._exec(string=string, pos=pos, endpos=endpos, mode=2, not_empty_at=-1)
+        return result
+
+    def _check_string(self, string: object) -> None:
+        if not isinstance(string, str):
+            err_msg = f"expected string or bytes-like object, got '{type(string).__name__}'"
+            raise TypeError(err_msg)
+        return
+
+    def _scan(self, string: str, pos: int, endpos: int, maxcount: int) -> list:
+        """
+            Flat span tuples of all non-overlapping matches (native).
+        """
+        self._check_string(string=string)
+        spans = _regex.scan(self._handle, string, pos, endpos, maxcount)
+        return spans
+
+    def finditer(self, string: str, pos: int = 0, endpos: int = _MAXSIZE):
+        """
+            Iterator over all non-overlapping matches.
+        """
+        all_spans = self._scan(string=string, pos=pos, endpos=endpos, maxcount=0)
+        if pos < 0:
+            pos = 0
+        if endpos > len(string):
+            endpos = len(string)
+        for spans in all_spans:
+            m = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans)
+            yield m
+
+    def findall(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> list:
+        """
+            All non-overlapping matches: strings, or tuples when the pattern
+            has several groups.
+        """
+        all_spans = self._scan(string=string, pos=pos, endpos=endpos, maxcount=0)
+        ngroups = self.groups
+        if ngroups == 0:
+            out = [string[spans[0]:spans[1]] for spans in all_spans]
+            return out
+        if ngroups == 1:
+            out = [string[spans[2]:spans[3]] if spans[2] >= 0 else "" for spans in all_spans]
+            return out
+        out = []
+        for spans in all_spans:
+            row = []
+            for k in range(1, ngroups + 1):
+                start = spans[2 * k]
+                end = spans[2 * k + 1]
+                if start >= 0 and end >= 0:
+                    row.append(string[start:end])
+                else:
+                    row.append("")
+            out.append(tuple(row))
+        return out
+
+    def split(self, string: str, maxsplit: int = 0) -> list:
+        """
+            Splits string by the matches, including the groups' text.
+        """
+        if maxsplit < 0:
+            out = [string]
+            return out
+        all_spans = self._scan(string=string, pos=0, endpos=_MAXSIZE, maxcount=maxsplit)
+        out = []
+        last = 0
+        for spans in all_spans:
+            out.append(string[last:spans[0]])
+            for k in range(1, self.groups + 1):
+                start = spans[2 * k]
+                end = spans[2 * k + 1]
+                if start >= 0 and end >= 0:
+                    out.append(string[start:end])
+                else:
+                    out.append(None)
+            last = spans[1]
+        out.append(string[last:])
+        return out
+
+    def subn(self, repl: object, string: str, count: int = 0) -> tuple:
+        """
+            Like sub() but also returns the number of replacements.
+        """
+        if count < 0:
+            result = (string, 0)
+            return result
+        if not callable(repl):
+            if not isinstance(repl, str):
+                err_msg = f"expected str instance, {type(repl).__name__} found"
+                raise TypeError(err_msg)
+            parts = _parse_template(template=repl, pattern=self)
+            self._check_string(string=string)
+            result = _regex.subst(self._handle, string, 0, _MAXSIZE, parts, count)
+            return result
+        out = []
+        last = 0
+        done = 0
+        for m in self.finditer(string):
+            if count > 0 and done >= count:
+                break
+            start, end = m.span()
+            out.append(string[last:start])
+            value = repl(m)
+            if not isinstance(value, str):
+                err_msg = f"expected str instance, {type(value).__name__} found"
+                raise TypeError(err_msg)
+            out.append(value)
+            last = end
+            done += 1
+        out.append(string[last:])
+        result = ("".join(out), done)
+        return result
+
+    def sub(self, repl: object, string: str, count: int = 0) -> str:
+        """
+            string with matches replaced by repl (a template or a function).
+        """
+        text, _ = self.subn(repl, string, count)
+        return text
+
+    def scanner(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
+        result = _Scanner(pattern=self, string=string, pos=pos, endpos=endpos)
+        return result
+
+    def __repr__(self) -> str:
+        flags = self.flags & ~32 if self.flags & 256 == 0 else self.flags
+        text = repr(self.pattern)
+        if len(text) > 200:
+            text = text[:200]
+        if flags != 0:
+            text = f"re.compile({text}, {RegexFlag(flags)!r})"
+        else:
+            text = f"re.compile({text})"
+        return text
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Pattern):
+            return NotImplemented
+        result = self.pattern == other.pattern and self.flags == other.flags
+        return result
+
+    def __hash__(self) -> int:
+        result = hash((self.pattern, self.flags))
+        return result
+
+    def __copy__(self) -> "Pattern":
+        return self
+
+    def __deepcopy__(self, memo: object) -> "Pattern":
+        return self
+
+    @classmethod
+    def __class_getitem__(cls, item: object) -> type:
+        return cls
+
+
+class _Scanner:
+    def __init__(self, pattern: Pattern, string: str, pos: int, endpos: int):
+        self.pattern = pattern
+        self._iter = pattern.finditer(string, pos, endpos)
+
+    def search(self) -> object:
+        result = next(self._iter, None)
+        return result
+
+    def match(self) -> object:
+        result = next(self._iter, None)
+        return result
+
+
+_cache = {}
+_MAXCACHE = 512
+
+
+def compile(pattern: object, flags: int = 0) -> Pattern:
+    """
+        Compiles a pattern into a Pattern object (cached).
+
+        :raises: error
+    """
+    if isinstance(pattern, Pattern):
+        if flags != 0:
+            raise ValueError("cannot process flags argument with a compiled pattern")
+        return pattern
+    key = (type(pattern), pattern, int(flags))
+    cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    compiled = Pattern(pattern, flags)
+    if len(_cache) >= _MAXCACHE:
+        _cache.clear()
+    _cache[key] = compiled
+    return compiled
+
+
+def purge() -> None:
+    """
+        Clears the pattern cache.
+    """
+    _cache.clear()
+    return
+
+
+def search(pattern: object, string: str, flags: int = 0) -> object:
+    result = compile(pattern, flags).search(string)
+    return result
+
+
+def match(pattern: object, string: str, flags: int = 0) -> object:
+    result = compile(pattern, flags).match(string)
+    return result
+
+
+def fullmatch(pattern: object, string: str, flags: int = 0) -> object:
+    result = compile(pattern, flags).fullmatch(string)
+    return result
+
+
+def split(pattern: object, string: str, maxsplit: int = 0, flags: int = 0) -> list:
+    result = compile(pattern, flags).split(string, maxsplit)
+    return result
+
+
+def findall(pattern: object, string: str, flags: int = 0) -> list:
+    result = compile(pattern, flags).findall(string)
+    return result
+
+
+def finditer(pattern: object, string: str, flags: int = 0) -> object:
+    result = compile(pattern, flags).finditer(string)
+    return result
+
+
+def sub(pattern: object, repl: object, string: str, count: int = 0, flags: int = 0) -> str:
+    result = compile(pattern, flags).sub(repl, string, count)
+    return result
+
+
+def subn(pattern: object, repl: object, string: str, count: int = 0, flags: int = 0) -> tuple:
+    result = compile(pattern, flags).subn(repl, string, count)
+    return result
+
+
+_SPECIAL = frozenset("()[]{}?*+-|^$\\.&~# \t\n\r\v\f")
+
+
+def escape(pattern: str) -> str:
+    """
+        Escapes the characters that are special in patterns.
+    """
+    out = ["\\" + ch if ch in _SPECIAL else ch for ch in pattern]
+    result = "".join(out)
+    return result
+
+
+def template(pattern: object, flags: int = 0) -> Pattern:
+    result = compile(pattern, flags | TEMPLATE)
+    return result

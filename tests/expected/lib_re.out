@@ -1,0 +1,43 @@
+<re.Match object; span=(4, 12), match='555-1234'> aaa True
+john.doe@example.com john.doe example.com ('john.doe', 'example.com') {'user': 'john.doe', 'host': 'example.com'} (14, 25) 5 13 2 host
+['this', 'some', 'text', 'with', 'four', 'char'] [('a', '1'), ('b', '2')] ['', 'xx', '', '']
+[(1, 2), (4, 6), (9, 12)] ['a', 'b', 'c', 'd'] ['1', '-', '2-3']
+['', 'a', '', 'b', 'c', ''] ['', 'hi', ' ', 'there', ''] -a-b--d- ('f00 b00', 4)
+world hello x<11>y<22> a2b18
+True [a][] a\.b\*c\ \(d\)  many spaces here 
+['Hello', 'HELLO', 'hello'] ['one', 'two', 'three'] ['a\nc', 'abc']
+('555', '1234') ['na', 've', 'caf'] ['naïve', 'café']
+['10', '30'] ['20', '40'] ['b', 'd']
+ab c ['a', 'b', 'e']
+aaab None aab None
+['<a>', '<b>', '</b>'] ['<a><b>'] aaa aab
+xyz ['foo-bar', 'baz_1'] [']', 'a'] ['a', '-', 'z']
+True True None ['cat', 'cat']
+re.compile('ab', re.IGNORECASE|re.MULTILINE) re.compile('x') re.IGNORECASE|re.DOTALL 2 {'n': 1}
+None <re.Match object; span=(1, 2), match='1'> ['2'] ['', '', ''] -a-b-
+14.3 <re.Match object; span=(0, 1), match='a'> ['abab', 'ab']
+None (2, 3) ['\xa0', ' '] ['١', '2', '٣']
+'(' -> missing ), unterminated subpattern at position 0
+'a)' -> unbalanced parenthesis at position 1
+'*a' -> nothing to repeat at position 0
+'a**' -> multiple repeat at position 2
+'[a' -> unterminated character set at position 0
+'\\q' -> bad escape \q at position 0
+'(?P<1>x)' -> bad character in group name '1' at position 4
+'(?P=nope)' -> unknown group name 'nope' at position 4
+'\\2(a)' -> invalid group reference 2 at position 1
+'(?<=a+)b' -> look-behind requires fixed-width pattern
+'[z-a]' -> bad character range z-a at position 1
+'a(?i)b' -> global flags not at the start of the expression at position 1
+error: invalid group reference 9 at position 1
+2 1 2 x None
+['x', 'a', 'y', None, 'z'] ['a,b,c'] bba ('<1> <2> 3', 2)
+[('cd', 2, 7), ('e', 2, 7)] None <re.Match object; span=(0, 2), match='ab'> ((0, 1), (0, 1), (-1, -1))
+> a
+> b a
+b!
+! ['a\nb'] ['aa', 'Aa']
+(3, 4) ['e', 'e'] ('',) ('a', 'bcd', '')
+('a',) ab ['b', 'd'] 301
+john.doe at example.com a/b a\1c 12-34
+--- exit 0

@@ -1,0 +1,9 @@
+['support'] [('shapes', 1), ('support', 1), ('units', 1)] True True
+Circle(2.0) 12.5664 15.708 3.0
+__main__ support support.shapes support.shapes Circle
+True True True
+[('shapes', 1), ('support', 1), ('units', 1)] True True
+ModuleNotFoundError No module named 'support.missing'
+ImportError cannot import name 'nothing_here' from 'support' (<dir>/support/__init__.py)
+main block ran ['arg1', 'arg2']
+--- exit 0

@@ -1,0 +1,50 @@
+deque([0, 2, 3, 4], maxlen=4) 4 0 4 [4, 3, 2, 0]
+deque([0, 2], maxlen=4) 4 3 deque([0, 2], maxlen=4)
+deque([]) deque(['a', 'b', 'c']) True
+defaultdict(<class 'list'>, {'a': [1], 'b': []}) {'a': [1], 'b': []} True
+[('i', 4), ('m', 1), ('p', 2), ('s', 4)]
+Counter({'a': 5, 'b': 2, 'r': 2, 'c': 1, 'd': 1}) [('a', 5), ('b', 2)] 0 11
+7 ['a', 'a', 'a', 'a', 'a']
+Counter({'a': 2}) Counter({'a': 3, 'b': 1})
+Counter() Counter({'x': 5}) Counter({'b': 1})
+OrderedDict({'z': 3}) ('x', 1) ('y', 2) OrderedDict({'z': 3})
+OrderedDict() ['y', 'z']
+1 3 2 ['a', 'b'] 0 True
+{'a': 1, 'c': 9} 0 ChainMap({'a': 2, 'b': 3})
+Point(x=1, y=2) 3 1 {'x': 1, 'y': 2} Point(x=7, y=2) ('x', 'y') Point(x=3, y=4)
+1 2 True True 2 True
+P3(a=1, b=2, c=0) {'c': 0}
+TypeError: Point.__new__() missing 1 required positional argument: 'y'
+ValueError: Encountered duplicate field name: 'a'
+10 1
+10 functools.partial(<class 'int'>, base=2) 3
+832040 CacheInfo(hits=28, misses=31, maxsize=None, currsize=31)
+16 16 1
+documented Doc here. documented
+[3, 2, 1]
+True True False
+computing area
+12 12 True
+int list obj int
+[5, 7, 9, 11] ['b', 'd', 'f']
+['a', 'b', 'a', 'b', 'a'] [7, 7, 7]
+[1, 3, 6, 10] [10, 10, 20, 60]
+['a', 'b', 1] ['x', 'y', 'z']
+['a', 'c'] [4, 1]
+[1, 2] [0]
+[('a', ['a', 'a', 'a']), ('b', ['b']), ('c', ['c', 'c']), ('d', ['d', 'd'])]
+[(1, 2), (0, 2), (1, 1)]
+[('a', 'b'), ('b', 'c'), ('c', 'd')] [8, 9]
+[1, 2, 3] [1, 2, 3]
+[('a', 'x'), ('b', 'y'), ('-', 'z')] [(0, 1, 2), (3, 4, 5), (6,)]
+[('a', 'a'), ('a', 'b'), ('b', 'a'), ('b', 'b')] 12
+[(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)] 24
+[('a', 'b'), ('a', 'c'), ('a', 'd'), ('b', 'c'), ('b', 'd'), ('c', 'd')] [('a', 'a'), ('a', 'b'), ('b', 'b')]
+[2, 3, 8, 5, 9] 1 [2, 3, 8, 5, 9]
+[4, 8, 7, 9, 10] 0 1 [4, 8, 7, 9, 10]
+[2, 5] [8, 5] [1, 2, 3, 4]
+3 1 3
+[1, 2, 2, 3, 4] 1
+6 3 HI
+[('a', 9), ('b', 2)] -4 False
+--- exit 0

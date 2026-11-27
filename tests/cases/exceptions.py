@@ -1,0 +1,184 @@
+class AppError(Exception):
+    pass
+
+
+class DbError(AppError):
+    def __init__(self, table, msg):
+        super().__init__(f"{table}: {msg}")
+        self.table = table
+
+
+def risky(n):
+    if n == 0:
+        raise ValueError("zero")
+    if n == 1:
+        raise DbError("users", "locked")
+    if n == 2:
+        return 1 / 0
+    if n == 3:
+        return [][5]
+    if n == 4:
+        return {}["k"]
+    if n == 5:
+        return int("abc")
+    if n == 6:
+        return undefined_name
+    if n == 7:
+        return "a" + 1
+    if n == 8:
+        return None.attr
+    return n
+
+
+for i in range(10):
+    try:
+        print(i, risky(i))
+    except AppError as e:
+        print(i, "AppError", type(e).__name__, e, e.table, e.args)
+    except (ZeroDivisionError, IndexError) as e:
+        print(i, "arith/index", type(e).__name__, e)
+    except Exception as e:
+        print(i, type(e).__name__, e)
+
+
+def finally_order():
+    log = []
+    try:
+        try:
+            log.append("try")
+            raise RuntimeError("inner")
+        except RuntimeError:
+            log.append("except")
+            raise
+        finally:
+            log.append("finally")
+    except RuntimeError as e:
+        log.append(f"outer {e}")
+    else:
+        log.append("else")
+    return log
+
+
+print(finally_order())
+
+
+def return_in_finally():
+    try:
+        return "try"
+    finally:
+        print("finally runs")
+
+
+print(return_in_finally())
+
+
+def chained():
+    try:
+        {}["x"]
+    except KeyError as e:
+        raise ValueError("converted") from e
+
+
+try:
+    chained()
+except ValueError as e:
+    print(repr(e), repr(e.__cause__))
+
+try:
+    try:
+        raise TypeError("first")
+    except TypeError:
+        raise KeyError("second")
+except KeyError as e:
+    print(repr(e), repr(e.__context__))
+
+
+class Resource:
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        print("enter", self.name)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        print("exit", self.name, exc_type.__name__ if exc_type else None)
+        return exc_type is KeyError
+
+
+with Resource("a") as r1, Resource("b") as r2:
+    print("body", r1.name, r2.name)
+
+with Resource("suppress"):
+    raise KeyError("hidden")
+print("after suppressed")
+
+try:
+    with Resource("propagate"):
+        raise ValueError("visible")
+except ValueError as e:
+    print("propagated", e)
+
+try:
+    assert 1 == 2, "math is broken"
+except AssertionError as e:
+    print("assert:", e)
+
+try:
+    raise StopIteration
+except Exception as e:
+    print(type(e).__name__, repr(e), str(e) == "")
+
+e = ValueError("a", 1)
+print(e.args, str(e), repr(e))
+print(issubclass(KeyError, LookupError), issubclass(ZeroDivisionError, ArithmeticError))
+print(isinstance(FileNotFoundError(), OSError))
+
+
+def deep(n):
+    return deep(n + 1)
+
+
+try:
+    deep(0)
+except RecursionError as e:
+    print("recursion:", e)
+
+x = 5
+try:
+    del x
+    print(x)
+except NameError as e:
+    print(e)
+
+
+def unbound():
+    print(y)
+    y = 1
+
+
+try:
+    unbound()
+except UnboundLocalError as e:
+    print(e)
+
+try:
+    a, b = [1, 2, 3]
+except ValueError as e:
+    print(e)
+
+try:
+    a, b, c = [1, 2]
+except ValueError as e:
+    print(e)
+
+
+def kw(a, b, *, c):
+    return a + b + c
+
+
+for args, kwargs in [((1,), {}), ((1, 2, 3), {}), ((1, 2), {"c": 3, "d": 4}), ((1, 2), {"a": 1, "c": 3}), ((1, 2), {})]:
+    try:
+        print(kw(*args, **kwargs))
+    except TypeError as e:
+        print("TypeError:", e)

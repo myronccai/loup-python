@@ -1,0 +1,21 @@
+1 2 7 1
+15
+[0, 10, 20, 30]
+[2, 2, 2]
+calling add with (1,) {'b': 2}
+add returned 3
+['hi bob', 'hi bob', 'hi bob']
+23416728348467685
+outer
+[1, 2] [1, 2]
+((), []) ((1, 2), [('x', 3), ('y', 4)]) ((1, 2), [('k', 'v')])
+(1, 2, 3) (0, 1, 2)
+6
+25 16 no args
+walrus 6
+[6, 8] 8
+global seen
+[0, 10, 20]
+[1, 2, 3]
+wrapper wrapper ok
+--- exit 0

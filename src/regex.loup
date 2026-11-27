@@ -1,0 +1,1688 @@
+@mode(host.native)
+
+## A regular expression engine with Python `re` syntax and semantics: a
+## pattern is parsed into RxNode trees, compiled into a small program and
+## run by a backtracking VM over a list of code points.
+##
+## Supported: literals and escapes, `.`, classes with ranges and \d \w \s
+## (Unicode or ASCII), anchors ^ $ \A \Z \b \B, groups (capturing, named,
+## non-capturing), backreferences \N and (?P=name), lookahead and
+## fixed-width lookbehind, atomic groups (?>...), possessive quantifiers,
+## conditionals (?(g)yes|no), inline and scoped flags (?aimsx-imsx:...),
+## greedy and lazy quantifiers.
+
+from strutil import (codeOf, charOf, isSpaceChar, isAlphaChar);
+
+pub const RXF_IGNORECASE: int = 2;
+pub const RXF_LOCALE: int = 4;
+pub const RXF_MULTILINE: int = 8;
+pub const RXF_DOTALL: int = 16;
+pub const RXF_UNICODE: int = 32;
+pub const RXF_VERBOSE: int = 64;
+pub const RXF_ASCII: int = 256;
+
+# Instructions: three ints (op, a, b) each; jump targets are absolute.
+const OPC_CHAR: int = 0;
+const OPC_ANY: int = 1;
+const OPC_CLASS: int = 2;
+const OPC_SPLIT: int = 3;
+const OPC_JMP: int = 4;
+const OPC_SAVE: int = 5;
+const OPC_MATCH: int = 6;
+const OPC_ASSERT: int = 7;
+const OPC_BACKREF: int = 8;
+const OPC_LOOK: int = 9;
+const OPC_SETMARK: int = 10;
+const OPC_CHECKMARK: int = 11;
+const OPC_GROUPEXISTS: int = 12;
+const OPC_FAIL: int = 13;
+
+# Assertion kinds.
+const AS_BOS: int = 0;
+const AS_EOS: int = 1;
+const AS_BOL: int = 2;
+const AS_EOL: int = 3;
+const AS_BOLM: int = 4;
+const AS_EOLM: int = 5;
+const AS_WORDB: int = 6;
+const AS_NWORDB: int = 7;
+
+# Class categories.
+const CAT_DIGIT: int = 1;
+const CAT_NDIGIT: int = 2;
+const CAT_WORD: int = 3;
+const CAT_NWORD: int = 4;
+const CAT_SPACE: int = 5;
+const CAT_NSPACE: int = 6;
+
+# Lookaround kinds (bit set).
+const LK_BEHIND: int = 1;
+const LK_NEG: int = 2;
+const LK_ATOMIC: int = 4;
+
+## Raised for an invalid pattern: the message and the offset in the pattern.
+pub class RegexSyntaxError : Exception {
+    pub let pos: int;
+    new(msg: string, pos: int) {
+        super(msg);
+        this.pos = pos;
+    }
+}
+
+enum RxNode {
+    Empty,
+    Lit(c_: int),
+    AnyCh,
+    Cls(idx_: int),
+    Seq(items_: list[RxNode]),
+    Alt(alts_: list[RxNode]),
+    Group(idx_: int, body_: RxNode),
+    Repeat(body_: RxNode, min_: int, max_: int, greedy_: bool, possessive_: bool),
+    Assert(kind_: int),
+    Backref(g_: int),
+    Look(body_: RxNode, kind_: int),
+    Cond(g_: int, yes_: RxNode, no_: RxNode),
+    Flags(on_: int, off_: int, body_: RxNode),
+}
+
+## A character class: ranges (flat lo, hi pairs) plus categories.
+pub class RxClass {
+    pub var ranges: list[int] = [];
+    pub var cats: list[int] = [];
+    pub var negate: bool = false;
+
+    pub modifier func addRange(lo: int, hi: int): void {
+        this.ranges.push(lo);
+        this.ranges.push(hi);
+    }
+
+    pub modifier func addCat(c: int): void {
+        this.cats.push(c);
+    }
+
+    pub modifier func setNegate(b: bool): void {
+        this.negate = b;
+    }
+
+    ## ASCII membership table for the flags the class is compiled with.
+    pub var amap: list[bool] = [];
+
+    pub modifier func buildMap(ci: bool, ascii: bool): void {
+        var m: list[bool] = [];
+        var c = 0;
+        while (c < 128) {
+            m.push(rxClassMatch(this, c, ci, ascii));
+            c += 1;
+        }
+        this.amap = m;
+    }
+}
+
+# ------------------------------------------------------------ char helpers
+
+## Lower-case code point (simple folding) for case-insensitive matching.
+pub func rxFold(c: int): int {
+    if (c >= 65 and c <= 90) {
+        return c + 32;
+    }
+    if (c < 128) {
+        return c;
+    }
+    let low = charOf(c).toLowerCase();
+    if (low.len() == 1) {
+        return codeOf(low);
+    }
+    return c;
+}
+
+pub func rxUpper(c: int): int {
+    if (c >= 97 and c <= 122) {
+        return c - 32;
+    }
+    if (c < 128) {
+        return c;
+    }
+    let up = charOf(c).toUpperCase();
+    if (up.len() == 1) {
+        return codeOf(up);
+    }
+    return c;
+}
+
+pub func rxIsDigit(c: int, ascii: bool): bool {
+    if (c >= 48 and c <= 57) {
+        return true;
+    }
+    if (c < 128 or ascii) {
+        return false;
+    }
+    let starts = [0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66,
+        0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0xFF10];
+    for (st in starts) {
+        if (c >= st and c <= st + 9) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub func rxIsWord(c: int, ascii: bool): bool {
+    if ((c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95) {
+        return true;
+    }
+    if (c < 128 or ascii) {
+        return false;
+    }
+    return isAlphaChar(charOf(c)) or rxIsDigit(c, false);
+}
+
+pub func rxIsSpace(c: int, ascii: bool): bool {
+    if (c == 32 or (c >= 9 and c <= 13)) {
+        return true;
+    }
+    if (c < 128 or ascii) {
+        return (c >= 28 and c <= 31) and !ascii;
+    }
+    return isSpaceChar(charOf(c));
+}
+
+func catMatch(cat: int, c: int, ascii: bool): bool {
+    if (cat == CAT_DIGIT) { return rxIsDigit(c, ascii); }
+    if (cat == CAT_NDIGIT) { return !rxIsDigit(c, ascii); }
+    if (cat == CAT_WORD) { return rxIsWord(c, ascii); }
+    if (cat == CAT_NWORD) { return !rxIsWord(c, ascii); }
+    if (cat == CAT_SPACE) { return rxIsSpace(c, ascii); }
+    return !rxIsSpace(c, ascii);
+}
+
+func classHas(cl: RxClass, c: int, ascii: bool): bool {
+    var k = 0;
+    while (k < cl.ranges.len()) {
+        if (c >= cl.ranges[k] and c <= cl.ranges[k + 1]) {
+            return true;
+        }
+        k += 2;
+    }
+    for (cat in cl.cats) {
+        if (catMatch(cat, c, ascii)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+## Class membership; ci tries the lower- and upper-case forms too.
+pub func rxClassMatch(cl: RxClass, c: int, ci: bool, ascii: bool): bool {
+    var hit = classHas(cl, c, ascii);
+    if (!hit and ci) {
+        let lo = rxFold(c);
+        hit = classHas(cl, lo, ascii) or classHas(cl, rxUpper(c), ascii);
+    }
+    return hit != cl.negate;
+}
+
+func isOctal(c: int): bool {
+    return c >= 48 and c <= 55;
+}
+
+func hexVal(c: int): int {
+    if (c >= 48 and c <= 57) { return c - 48; }
+    if (c >= 97 and c <= 102) { return c - 87; }
+    if (c >= 65 and c <= 70) { return c - 55; }
+    return -1;
+}
+
+# ------------------------------------------------------------- the program
+
+## A compiled pattern.
+pub class RxProg {
+    pub var code: list[int] = [];
+    pub var classes: list[RxClass] = [];
+    ## Per lookaround: start pc, kind, width.
+    pub var looks: list[int] = [];
+    pub var ngroups: int = 0;
+    pub var nregs: int = 0;
+    pub var names: dict[string, int] = {};
+    pub var flags: int = 0;
+    ## Literal every match starts with (-1 when unknown).
+    pub var firstChar: int = -1;
+    ## True when matches can only start at position 0.
+    pub var anchored: bool = false;
+
+    pub modifier func emit(op: int, a: int, b: int): int {
+        let at = this.code.len() / 3;
+        this.code.push(op);
+        this.code.push(a);
+        this.code.push(b);
+        return at;
+    }
+
+    pub modifier func patch(at: int, a: int, b: int): void {
+        this.code[at * 3 + 1] = a;
+        this.code[at * 3 + 2] = b;
+    }
+
+    pub func here(): int {
+        return this.code.len() / 3;
+    }
+
+    pub modifier func addClass(c: RxClass): int {
+        this.classes.push(c);
+        return this.classes.len() - 1;
+    }
+
+    pub modifier func setInfo(ngroups: int, names: dict[string, int], flags: int, nregs: int): void {
+        this.ngroups = ngroups;
+        this.names = names;
+        this.flags = flags;
+        this.nregs = nregs;
+    }
+
+    pub modifier func setHints(firstChar: int, anchored: bool): void {
+        this.firstChar = firstChar;
+        this.anchored = anchored;
+    }
+
+    pub modifier func addLook(start: int, kind: int, width: int): int {
+        let idx = this.looks.len() / 3;
+        this.looks.push(start);
+        this.looks.push(kind);
+        this.looks.push(width);
+        return idx;
+    }
+
+    pub modifier func setLookStart(idx: int, start: int): void {
+        this.looks[idx * 3] = start;
+    }
+}
+
+# ------------------------------------------------------------------ parser
+
+class RxParser {
+    let src: list[int];
+    let text: string;
+    var p: int = 0;
+    pub var flags: int;
+    pub var ngroups: int = 0;
+    pub var names: dict[string, int] = {};
+    pub var classes: list[RxClass] = [];
+    var openGroups: set[int] = {};
+    var groupRefs: list[int] = [];
+    var groupRefPos: list[int] = [];
+
+    new(text: string, flags: int) {
+        this.text = text;
+        var cs: list[int] = [];
+        for (ch in text.chars()) {
+            cs.push(codeOf(ch));
+        }
+        this.src = cs;
+        this.flags = flags;
+    }
+
+    func fail(msg: string, pos: int): void {
+        throw RegexSyntaxError(msg, pos);
+    }
+
+    func atEnd(): bool {
+        return this.p >= this.src.len();
+    }
+
+    func peek(): int {
+        if (this.p >= this.src.len()) {
+            return -1;
+        }
+        return this.src[this.p];
+    }
+
+    func peekAt(k: int): int {
+        if (this.p + k >= this.src.len()) {
+            return -1;
+        }
+        return this.src[this.p + k];
+    }
+
+    func verbose(): bool {
+        return (this.flags & RXF_VERBOSE) != 0;
+    }
+
+    ## Skips whitespace and comments in verbose mode.
+    modifier func skipVerbose(): void {
+        if (!this.verbose()) {
+            return;
+        }
+        while (this.p < this.src.len()) {
+            let c = this.src[this.p];
+            if (c == 32 or (c >= 9 and c <= 13)) {
+                this.p += 1;
+                continue;
+            }
+            if (c == 35) {
+                while (this.p < this.src.len() and this.src[this.p] != 10) {
+                    this.p += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    modifier func addClass(c: RxClass): int {
+        this.classes.push(c);
+        return this.classes.len() - 1;
+    }
+
+    pub modifier func parseAll(): RxNode {
+        this.parseGlobalFlags();
+        let node = this.parseAlt();
+        if (this.p < this.src.len()) {
+            if (this.src[this.p] == 41) {
+                this.fail("unbalanced parenthesis", this.p);
+            }
+            this.fail("internal error: unparsed input", this.p);
+        }
+        var k = 0;
+        while (k < this.groupRefs.len()) {
+            if (this.groupRefs[k] > this.ngroups) {
+                this.fail(i"invalid group reference {$ this.groupRefs[k] $}", this.groupRefPos[k]);
+            }
+            k += 1;
+        }
+        return node;
+    }
+
+    ## Leading (?flags) groups set flags for the whole pattern.
+    modifier func parseGlobalFlags(): void {
+        while (true) {
+            this.skipVerbose();
+            if (!(this.peek() == 40 and this.peekAt(1) == 63)) {
+                return;
+            }
+            var k = 2;
+            var on = 0;
+            while (true) {
+                let f = this.flagBit(this.peekAt(k));
+                if (f == 0) {
+                    break;
+                }
+                on = on | f;
+                k += 1;
+            }
+            if (on == 0 or this.peekAt(k) != 41) {
+                return;
+            }
+            this.flags = this.flags | on;
+            this.p += k + 1;
+        }
+    }
+
+    func flagBit(c: int): int {
+        if (c == 105) { return RXF_IGNORECASE; }
+        if (c == 109) { return RXF_MULTILINE; }
+        if (c == 115) { return RXF_DOTALL; }
+        if (c == 120) { return RXF_VERBOSE; }
+        if (c == 97) { return RXF_ASCII; }
+        if (c == 117) { return RXF_UNICODE; }
+        if (c == 76) { return RXF_LOCALE; }
+        return 0;
+    }
+
+    modifier func parseAlt(): RxNode {
+        var alts: list[RxNode] = [this.parseSeq()];
+        while (this.peek() == 124) {
+            this.p += 1;
+            alts.push(this.parseSeq());
+        }
+        if (alts.len() == 1) {
+            return alts[0];
+        }
+        return RxNode.Alt(alts_ = alts);
+    }
+
+    modifier func parseSeq(): RxNode {
+        var items: list[RxNode] = [];
+        while (true) {
+            this.skipVerbose();
+            let c = this.peek();
+            if (c < 0 or c == 124 or c == 41) {
+                break;
+            }
+            let atomPos = this.p;
+            let atom = this.parseAtom();
+            items.push(this.parseQuantifier(atom, atomPos));
+        }
+        if (items.len() == 0) {
+            return RxNode.Empty;
+        }
+        if (items.len() == 1) {
+            return items[0];
+        }
+        return RxNode.Seq(items_ = items);
+    }
+
+    ## Reads {m}, {m,}, {,n} or {m,n} at p; [min, max] (max -1 = unbounded) or
+    ## [] when the brace is a literal.
+    modifier func readBraces(): list[int] {
+        let save = this.p;
+        this.p += 1;
+        var lo = -1;
+        var hi = -1;
+        var n = 0;
+        var digits = 0;
+        while (this.peek() >= 48 and this.peek() <= 57) {
+            n = n * 10 + (this.peek() - 48);
+            digits += 1;
+            this.p += 1;
+        }
+        if (digits > 0) {
+            lo = n;
+        }
+        if (this.peek() == 125) {
+            if (digits == 0) {
+                this.p = save;
+                return [];
+            }
+            this.p += 1;
+            return [lo, lo];
+        }
+        if (this.peek() != 44) {
+            this.p = save;
+            return [];
+        }
+        this.p += 1;
+        n = 0;
+        var digits2 = 0;
+        while (this.peek() >= 48 and this.peek() <= 57) {
+            n = n * 10 + (this.peek() - 48);
+            digits2 += 1;
+            this.p += 1;
+        }
+        if (this.peek() != 125) {
+            this.p = save;
+            return [];
+        }
+        this.p += 1;
+        if (digits2 > 0) {
+            hi = n;
+        }
+        if (lo < 0) {
+            lo = 0;
+        }
+        if (hi >= 0 and hi < lo) {
+            this.fail("min repeat greater than max repeat", save + 1);
+        }
+        return [lo, hi];
+    }
+
+    modifier func parseQuantifier(atom: RxNode, atomPos: int): RxNode {
+        this.skipVerbose();
+        let c = this.peek();
+        var lo = -1;
+        var hi = -1;
+        let qpos = this.p;
+        if (c == 42) {
+            lo = 0;
+            this.p += 1;
+        } else if (c == 43) {
+            lo = 1;
+            this.p += 1;
+        } else if (c == 63) {
+            lo = 0;
+            hi = 1;
+            this.p += 1;
+        } else if (c == 123) {
+            let br = this.readBraces();
+            if (br.len() == 0) {
+                return atom;
+            }
+            lo = br[0];
+            hi = br[1];
+        } else {
+            return atom;
+        }
+        match atom {
+            RxNode.Assert(_) => { this.fail("nothing to repeat", qpos); },
+            RxNode.Empty => { this.fail("nothing to repeat", qpos); },
+            _ => {},
+        }
+        var greedy = true;
+        var possessive = false;
+        if (this.peek() == 63) {
+            greedy = false;
+            this.p += 1;
+        } else if (this.peek() == 43) {
+            possessive = true;
+            this.p += 1;
+        }
+        this.skipVerbose();
+        let n = this.peek();
+        if (n == 42 or n == 43 or n == 63) {
+            this.fail("multiple repeat", this.p);
+        }
+        if (n == 123) {
+            let save = this.p;
+            let br = this.readBraces();
+            if (br.len() > 0) {
+                this.fail("multiple repeat", save);
+            }
+        }
+        return RxNode.Repeat(body_ = atom, min_ = lo, max_ = hi, greedy_ = greedy, possessive_ = possessive);
+    }
+
+    modifier func parseName(terminator: int, what: string): string {
+        let start = this.p;
+        var out: list[string] = [];
+        while (this.peek() >= 0 and this.peek() != terminator) {
+            out.push(charOf(this.peek()));
+            this.p += 1;
+        }
+        if (this.peek() != terminator) {
+            this.fail(i"missing {$ charOf(terminator) $}, unterminated name", start);
+        }
+        this.p += 1;
+        let name = out.join("");
+        if (name == "") {
+            this.fail("missing group name", start);
+        }
+        return name;
+    }
+
+    func validName(name: string): bool {
+        var first = true;
+        for (ch in name.chars()) {
+            let c = codeOf(ch);
+            let ok = c == 95 or (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (!first and c >= 48 and c <= 57) or c >= 128;
+            if (!ok) {
+                return false;
+            }
+            first = false;
+        }
+        return true;
+    }
+
+    modifier func expectClose(start: int): void {
+        if (this.peek() != 41) {
+            this.fail("missing ), unterminated subpattern", start);
+        }
+        this.p += 1;
+    }
+
+    modifier func parseGroup(): RxNode {
+        let start = this.p;
+        this.p += 1;
+        if (this.peek() != 63) {
+            this.ngroups += 1;
+            let idx = this.ngroups;
+            this.openGroups.add(idx);
+            let body = this.parseAlt();
+            this.expectClose(start);
+            this.openGroups.remove(idx);
+            return RxNode.Group(idx_ = idx, body_ = body);
+        }
+        this.p += 1;
+        let c = this.peek();
+        if (c == 58) {
+            this.p += 1;
+            let body = this.parseAlt();
+            this.expectClose(start);
+            # Kept as a group node so it can be repeated even when it only
+            # holds an assertion, as in CPython.
+            return RxNode.Flags(on_ = 0, off_ = 0, body_ = body);
+        }
+        if (c == 80) {
+            this.p += 1;
+            if (this.peek() == 60) {
+                this.p += 1;
+                let namePos = this.p;
+                let name = this.parseName(62, "group name");
+                if (!this.validName(name)) {
+                    this.fail(i"bad character in group name '{$ name $}'", namePos);
+                }
+                if (this.names.containsKey(name)) {
+                    this.fail(i"redefinition of group name '{$ name $}' as group {$ this.ngroups + 1 $}; was group {$ this.names[name] $}", namePos);
+                }
+                this.ngroups += 1;
+                let idx = this.ngroups;
+                this.names[name] = idx;
+                this.openGroups.add(idx);
+                let body = this.parseAlt();
+                this.expectClose(start);
+                this.openGroups.remove(idx);
+                return RxNode.Group(idx_ = idx, body_ = body);
+            }
+            if (this.peek() == 61) {
+                this.p += 1;
+                let namePos = this.p;
+                let name = this.parseName(41, "group name");
+                if (!this.names.containsKey(name)) {
+                    this.fail(i"unknown group name '{$ name $}'", namePos);
+                }
+                let g = this.names[name];
+                if (this.openGroups.contains(g)) {
+                    this.fail("cannot refer to an open group", namePos - 4);
+                }
+                return RxNode.Backref(g_ = g);
+            }
+            this.fail("unknown extension ?P" + charOf(this.peek()), start + 1);
+        }
+        if (c == 61 or c == 33) {
+            this.p += 1;
+            let body = this.parseAlt();
+            this.expectClose(start);
+            let kind = if (c == 33) { LK_NEG } else { 0 };
+            return RxNode.Look(body_ = body, kind_ = kind);
+        }
+        if (c == 60) {
+            let d = this.peekAt(1);
+            if (d == 61 or d == 33) {
+                this.p += 2;
+                let body = this.parseAlt();
+                this.expectClose(start);
+                if (rxWidth(body) < 0) {
+                    this.fail("look-behind requires fixed-width pattern", -1);
+                }
+                let kind = if (d == 33) { LK_BEHIND | LK_NEG } else { LK_BEHIND };
+                return RxNode.Look(body_ = body, kind_ = kind);
+            }
+            this.fail("unknown extension ?<" + charOf(d), start + 1);
+        }
+        if (c == 62) {
+            this.p += 1;
+            let body = this.parseAlt();
+            this.expectClose(start);
+            return RxNode.Look(body_ = body, kind_ = LK_ATOMIC);
+        }
+        if (c == 35) {
+            while (this.peek() >= 0 and this.peek() != 41) {
+                this.p += 1;
+            }
+            if (this.peek() != 41) {
+                this.fail("missing ), unterminated comment", start);
+            }
+            this.p += 1;
+            return RxNode.Empty;
+        }
+        if (c == 40) {
+            this.p += 1;
+            let refPos = this.p;
+            let name = this.parseName(41, "group name");
+            var g = 0;
+            var numeric = true;
+            for (ch in name.chars()) {
+                let code = codeOf(ch);
+                if (code < 48 or code > 57) {
+                    numeric = false;
+                }
+            }
+            if (numeric) {
+                g = name.toInt();
+                if (g == 0) {
+                    this.fail("bad group number", refPos);
+                }
+                this.groupRefs.push(g);
+                this.groupRefPos.push(refPos);
+            } else {
+                if (!this.names.containsKey(name)) {
+                    this.fail(i"unknown group name '{$ name $}'", refPos);
+                }
+                g = this.names[name];
+            }
+            let yes = this.parseSeq();
+            var no = RxNode.Empty;
+            if (this.peek() == 124) {
+                this.p += 1;
+                no = this.parseSeq();
+                if (this.peek() == 124) {
+                    this.fail("conditional backref with more than two branches", this.p);
+                }
+            }
+            this.expectClose(start);
+            return RxNode.Cond(g_ = g, yes_ = yes, no_ = no);
+        }
+        var on = 0;
+        var off = 0;
+        while (this.flagBit(this.peek()) != 0) {
+            on = on | this.flagBit(this.peek());
+            this.p += 1;
+        }
+        if (this.peek() == 45) {
+            this.p += 1;
+            if (this.flagBit(this.peek()) == 0) {
+                this.fail("missing flag", this.p);
+            }
+            while (this.flagBit(this.peek()) != 0) {
+                off = off | this.flagBit(this.peek());
+                this.p += 1;
+            }
+        }
+        if (this.peek() == 58) {
+            this.p += 1;
+            let saved = this.flags;
+            this.flags = (this.flags | on) & (bnot off);
+            let body = this.parseAlt();
+            this.flags = saved;
+            this.expectClose(start);
+            return RxNode.Flags(on_ = on, off_ = off, body_ = body);
+        }
+        if (this.peek() == 41 and on != 0 and off == 0) {
+            this.fail("global flags not at the start of the expression", start);
+        }
+        if (this.peek() < 0) {
+            this.fail("missing -, : or )", this.p);
+        }
+        this.fail("unknown extension ?" + charOf(this.peek()), start + 1);
+        return RxNode.Empty;
+    }
+
+    modifier func parseAtom(): RxNode {
+        let c = this.peek();
+        if (c == 40) {
+            return this.parseGroup();
+        }
+        if (c == 91) {
+            return this.parseClass();
+        }
+        if (c == 46) {
+            this.p += 1;
+            return RxNode.AnyCh;
+        }
+        if (c == 94) {
+            this.p += 1;
+            return RxNode.Assert(kind_ = AS_BOL);
+        }
+        if (c == 36) {
+            this.p += 1;
+            return RxNode.Assert(kind_ = AS_EOL);
+        }
+        if (c == 92) {
+            return this.parseEscape();
+        }
+        if (c == 42 or c == 43 or c == 63) {
+            this.fail("nothing to repeat", this.p);
+        }
+        if (c == 123) {
+            let save = this.p;
+            let br = this.readBraces();
+            if (br.len() > 0) {
+                this.fail("nothing to repeat", save);
+            }
+        }
+        this.p += 1;
+        return RxNode.Lit(c_ = c);
+    }
+
+    modifier func catNode(cat: int): RxNode {
+        let cl = RxClass();
+        safe { cl.addCat(cat); }
+        return RxNode.Cls(idx_ = this.addClass(cl));
+    }
+
+    ## Escapes valid both inside and outside classes; -1 when c is not one.
+    modifier func simpleEscape(c: int, escPos: int): int {
+        if (c == 110) { return 10; }
+        if (c == 116) { return 9; }
+        if (c == 114) { return 13; }
+        if (c == 102) { return 12; }
+        if (c == 118) { return 11; }
+        if (c == 97) { return 7; }
+        if (c == 120) {
+            let h1 = hexVal(this.peek());
+            let h2 = hexVal(this.peekAt(1));
+            if (h1 < 0 or h2 < 0) {
+                this.fail("incomplete escape \\x", escPos);
+            }
+            this.p += 2;
+            return h1 * 16 + h2;
+        }
+        if (c == 117 or c == 85) {
+            let n = if (c == 117) { 4 } else { 8 };
+            var v = 0;
+            var k = 0;
+            while (k < n) {
+                let h = hexVal(this.peek());
+                if (h < 0) {
+                    this.fail(i"incomplete escape \\{$ charOf(c) $}", escPos);
+                }
+                v = v * 16 + h;
+                this.p += 1;
+                k += 1;
+            }
+            if (v > 0x10FFFF) {
+                this.fail(i"bad escape \\{$ charOf(c) $}", escPos);
+            }
+            return v;
+        }
+        if (c == 48) {
+            var v = 0;
+            var k = 0;
+            while (k < 2 and isOctal(this.peek())) {
+                v = v * 8 + (this.peek() - 48);
+                this.p += 1;
+                k += 1;
+            }
+            return v;
+        }
+        if (c == 78) {
+            this.fail("named Unicode escapes (\\N{...}) are not supported by loup-python", escPos);
+        }
+        return -1;
+    }
+
+    modifier func parseEscape(): RxNode {
+        let escPos = this.p;
+        this.p += 1;
+        let c = this.peek();
+        if (c < 0) {
+            this.fail("bad escape (end of pattern)", escPos);
+        }
+        this.p += 1;
+        if (c == 100) { return this.catNode(CAT_DIGIT); }
+        if (c == 68) { return this.catNode(CAT_NDIGIT); }
+        if (c == 119) { return this.catNode(CAT_WORD); }
+        if (c == 87) { return this.catNode(CAT_NWORD); }
+        if (c == 115) { return this.catNode(CAT_SPACE); }
+        if (c == 83) { return this.catNode(CAT_NSPACE); }
+        if (c == 98) { return RxNode.Assert(kind_ = AS_WORDB); }
+        if (c == 66) { return RxNode.Assert(kind_ = AS_NWORDB); }
+        if (c == 65) { return RxNode.Assert(kind_ = AS_BOS); }
+        if (c == 90) { return RxNode.Assert(kind_ = AS_EOS); }
+        if (c >= 49 and c <= 57) {
+            if (isOctal(c) and isOctal(this.peek()) and isOctal(this.peekAt(1))) {
+                let v = (c - 48) * 64 + (this.peek() - 48) * 8 + (this.peekAt(1) - 48);
+                if (v > 255) {
+                    this.fail(i"octal escape value \\{$ charOf(c) $}{$ charOf(this.peek()) $}{$ charOf(this.peekAt(1)) $} outside of range 0-0o377", escPos);
+                }
+                this.p += 2;
+                return RxNode.Lit(c_ = v);
+            }
+            var g = c - 48;
+            if (this.peek() >= 48 and this.peek() <= 57) {
+                g = g * 10 + (this.peek() - 48);
+                this.p += 1;
+            }
+            if (this.openGroups.contains(g)) {
+                this.fail("cannot refer to an open group", escPos);
+            }
+            this.groupRefs.push(g);
+            this.groupRefPos.push(escPos + 1);
+            return RxNode.Backref(g_ = g);
+        }
+        let simple = this.simpleEscape(c, escPos);
+        if (simple >= 0) {
+            return RxNode.Lit(c_ = simple);
+        }
+        if ((c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57)) {
+            this.fail(i"bad escape \\{$ charOf(c) $}", escPos);
+        }
+        return RxNode.Lit(c_ = c);
+    }
+
+    ## One class item: a code point, or -2 after adding a category to cl.
+    modifier func classAtom(edits cl: RxClass): int {
+        let c = this.peek();
+        if (c != 92) {
+            this.p += 1;
+            return c;
+        }
+        let escPos = this.p;
+        this.p += 1;
+        let e = this.peek();
+        if (e < 0) {
+            this.fail("unterminated character set", escPos);
+        }
+        this.p += 1;
+        if (e == 100) { safe { cl.addCat(CAT_DIGIT); } return -2; }
+        if (e == 68) { safe { cl.addCat(CAT_NDIGIT); } return -2; }
+        if (e == 119) { safe { cl.addCat(CAT_WORD); } return -2; }
+        if (e == 87) { safe { cl.addCat(CAT_NWORD); } return -2; }
+        if (e == 115) { safe { cl.addCat(CAT_SPACE); } return -2; }
+        if (e == 83) { safe { cl.addCat(CAT_NSPACE); } return -2; }
+        if (e == 98) { return 8; }
+        if (isOctal(e) and e != 48) {
+            var v = e - 48;
+            var k = 0;
+            while (k < 2 and isOctal(this.peek())) {
+                v = v * 8 + (this.peek() - 48);
+                this.p += 1;
+                k += 1;
+            }
+            if (k == 0) {
+                this.fail(i"bad escape \\{$ charOf(e) $}", escPos);
+            }
+            return v;
+        }
+        let simple = this.simpleEscape(e, escPos);
+        if (simple >= 0) {
+            return simple;
+        }
+        if ((e >= 97 and e <= 122) or (e >= 65 and e <= 90) or (e >= 48 and e <= 57)) {
+            this.fail(i"bad escape \\{$ charOf(e) $}", escPos);
+        }
+        return e;
+    }
+
+    modifier func parseClass(): RxNode {
+        let start = this.p;
+        this.p += 1;
+        var cl = RxClass();
+        if (this.peek() == 94) {
+            safe { cl.setNegate(true); }
+            this.p += 1;
+        }
+        var first = true;
+        while (true) {
+            let c = this.peek();
+            if (c < 0) {
+                this.fail("unterminated character set", start);
+            }
+            if (c == 93 and !first) {
+                this.p += 1;
+                break;
+            }
+            first = false;
+            let itemPos = this.p;
+            let lo = this.classAtom(edits: cl);
+            if (lo == -2) {
+                continue;
+            }
+            if (this.peek() == 45 and this.peekAt(1) != 93 and this.peekAt(1) >= 0) {
+                this.p += 1;
+                let hi = this.classAtom(edits: cl);
+                if (hi == -2) {
+                    this.fail(i"bad character range {$ charOf(lo) $}-\\", itemPos);
+                }
+                if (hi < lo) {
+                    this.fail(i"bad character range {$ charOf(lo) $}-{$ charOf(hi) $}", itemPos);
+                }
+                safe { cl.addRange(lo, hi); }
+            } else {
+                safe { cl.addRange(lo, lo); }
+            }
+        }
+        return RxNode.Cls(idx_ = this.addClass(cl));
+    }
+}
+
+# ------------------------------------------------------- analysis helpers
+
+## Fixed match width of a node, or -1 when it varies.
+func rxWidth(n: RxNode): int {
+    match n {
+        RxNode.Empty => { return 0; },
+        RxNode.Lit(_) => { return 1; },
+        RxNode.AnyCh => { return 1; },
+        RxNode.Cls(_) => { return 1; },
+        RxNode.Seq(items) => {
+            var total = 0;
+            for (x in items) {
+                let w = rxWidth(x);
+                if (w < 0) {
+                    return -1;
+                }
+                total += w;
+            }
+            return total;
+        },
+        RxNode.Alt(alts) => {
+            let w0 = rxWidth(alts[0]);
+            for (x in alts) {
+                if (rxWidth(x) != w0) {
+                    return -1;
+                }
+            }
+            return w0;
+        },
+        RxNode.Group(_, body) => { return rxWidth(body); },
+        RxNode.Repeat(body, lo, hi, _, _) => {
+            if (lo != hi) {
+                return -1;
+            }
+            let w = rxWidth(body);
+            if (w < 0) {
+                return -1;
+            }
+            return w * lo;
+        },
+        RxNode.Assert(_) => { return 0; },
+        RxNode.Backref(_) => { return -1; },
+        RxNode.Look(_, _) => { return 0; },
+        RxNode.Cond(_, yes, no) => {
+            let w = rxWidth(yes);
+            if (w != rxWidth(no)) {
+                return -1;
+            }
+            return w;
+        },
+        RxNode.Flags(_, _, body) => { return rxWidth(body); },
+    }
+}
+
+func rxNullable(n: RxNode): bool {
+    match n {
+        RxNode.Lit(_) => { return false; },
+        RxNode.AnyCh => { return false; },
+        RxNode.Cls(_) => { return false; },
+        RxNode.Seq(items) => {
+            for (x in items) {
+                if (!rxNullable(x)) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        RxNode.Alt(alts) => {
+            for (x in alts) {
+                if (rxNullable(x)) {
+                    return true;
+                }
+            }
+            return false;
+        },
+        RxNode.Group(_, body) => { return rxNullable(body); },
+        RxNode.Repeat(body, lo, _, _, _) => { return lo == 0 or rxNullable(body); },
+        RxNode.Flags(_, _, body) => { return rxNullable(body); },
+        _ => { return true; },
+    }
+}
+
+# ---------------------------------------------------------------- compiler
+
+class RxCompiler {
+    pub var prog: RxProg;
+    var nregs: int = 0;
+
+    new(prog: RxProg) {
+        this.prog = prog;
+    }
+
+    pub func regCount(): int {
+        return this.nregs;
+    }
+
+    modifier func emit(op: int, a: int, b: int): int {
+        var pg = this.prog;
+        var at = 0;
+        safe { at = pg.emit(op, a, b); }
+        return at;
+    }
+
+    modifier func patch(at: int, a: int, b: int): void {
+        var pg = this.prog;
+        safe { pg.patch(at, a, b); }
+    }
+
+    func here(): int {
+        return this.prog.here();
+    }
+
+    pub modifier func genNode(n: RxNode, flags: int): void {
+        let ci = if ((flags & RXF_IGNORECASE) != 0) { 1 } else { 0 };
+        match n {
+            RxNode.Empty => {},
+            RxNode.Lit(c) => {
+                if (ci == 1) {
+                    this.emit(OPC_CHAR, rxFold(c), 1);
+                } else {
+                    this.emit(OPC_CHAR, c, 0);
+                }
+            },
+            RxNode.AnyCh => {
+                let dotall = if ((flags & RXF_DOTALL) != 0) { 1 } else { 0 };
+                this.emit(OPC_ANY, dotall, 0);
+            },
+            RxNode.Cls(idx) => {
+                let ascii = if ((flags & RXF_ASCII) != 0) { 2 } else { 0 };
+                var cl = this.prog.classes[idx];
+                safe { cl.buildMap(ci == 1, ascii == 2); }
+                this.emit(OPC_CLASS, idx, ci + ascii);
+            },
+            RxNode.Seq(items) => {
+                for (x in items) {
+                    this.genNode(x, flags);
+                }
+            },
+            RxNode.Alt(alts) => {
+                var jumps: list[int] = [];
+                var k = 0;
+                while (k < alts.len()) {
+                    if (k < alts.len() - 1) {
+                        let split = this.emit(OPC_SPLIT, 0, 0);
+                        this.genNode(alts[k], flags);
+                        jumps.push(this.emit(OPC_JMP, 0, 0));
+                        this.patch(split, split + 1, this.here());
+                    } else {
+                        this.genNode(alts[k], flags);
+                    }
+                    k += 1;
+                }
+                let end = this.here();
+                for (j in jumps) {
+                    this.patch(j, end, 0);
+                }
+            },
+            RxNode.Group(idx, body) => {
+                this.emit(OPC_SAVE, idx * 2, 0);
+                this.genNode(body, flags);
+                this.emit(OPC_SAVE, idx * 2 + 1, 0);
+            },
+            RxNode.Repeat(body, lo, hi, greedy, possessive) => {
+                if (possessive) {
+                    this.genLook(RxNode.Repeat(body_ = body, min_ = lo, max_ = hi, greedy_ = true, possessive_ = false), LK_ATOMIC, flags);
+                    return;
+                }
+                this.genRepeat(body, lo, hi, greedy, flags);
+            },
+            RxNode.Assert(kind) => {
+                var k = kind;
+                let ml = (flags & RXF_MULTILINE) != 0;
+                if (kind == AS_BOL and ml) { k = AS_BOLM; }
+                if (kind == AS_EOL and ml) { k = AS_EOLM; }
+                let ascii = if ((flags & RXF_ASCII) != 0) { 1 } else { 0 };
+                this.emit(OPC_ASSERT, k, ascii);
+            },
+            RxNode.Backref(g) => { this.emit(OPC_BACKREF, g, ci); },
+            RxNode.Look(body, kind) => { this.genLook(body, kind, flags); },
+            RxNode.Cond(g, yes, no) => {
+                let test = this.emit(OPC_GROUPEXISTS, g, 0);
+                this.genNode(yes, flags);
+                let jmp = this.emit(OPC_JMP, 0, 0);
+                this.patch(test, g, this.here());
+                this.genNode(no, flags);
+                this.patch(jmp, this.here(), 0);
+            },
+            RxNode.Flags(on, off, body) => {
+                this.genNode(body, (flags | on) & (bnot off));
+            },
+        }
+    }
+
+    ## A lookaround or atomic group: a LOOK instruction, a jump over the
+    ## sub-program, and the sub-program ending in MATCH.
+    modifier func genLook(body: RxNode, kind: int, flags: int): void {
+        var pg = this.prog;
+        var idx = 0;
+        safe { idx = pg.addLook(0, kind, rxWidth(body)); }
+        this.emit(OPC_LOOK, idx, 0);
+        let jmp = this.emit(OPC_JMP, 0, 0);
+        let start = this.here();
+        safe { pg.setLookStart(idx, start); }
+        this.genNode(body, flags);
+        this.emit(OPC_MATCH, 0, 0);
+        this.patch(jmp, this.here(), 0);
+    }
+
+    modifier func genStar(body: RxNode, greedy: bool, flags: int): void {
+        let nullable = rxNullable(body);
+        let loop = this.emit(OPC_SPLIT, 0, 0);
+        var reg = -1;
+        if (nullable) {
+            reg = this.nregs;
+            this.nregs += 1;
+            this.emit(OPC_SETMARK, reg, 0);
+        }
+        this.genNode(body, flags);
+        var check = -1;
+        if (nullable) {
+            check = this.emit(OPC_CHECKMARK, reg, -1);
+        }
+        this.emit(OPC_JMP, loop, 0);
+        let exit = this.here();
+        if (greedy) {
+            this.patch(loop, loop + 1, exit);
+        } else {
+            this.patch(loop, exit, loop + 1);
+        }
+        # Like CPython: a greedy iteration that consumed nothing ends the loop
+        # keeping its captures; a lazy one fails.
+        if (check >= 0 and greedy) {
+            this.patch(check, reg, exit);
+        }
+    }
+
+    modifier func genRepeat(body: RxNode, lo: int, hi: int, greedy: bool, flags: int): void {
+        var k = 0;
+        while (k < lo) {
+            this.genNode(body, flags);
+            k += 1;
+        }
+        if (hi < 0) {
+            this.genStar(body, greedy, flags);
+            return;
+        }
+        var splits: list[int] = [];
+        k = lo;
+        while (k < hi) {
+            splits.push(this.emit(OPC_SPLIT, 0, 0));
+            this.genNode(body, flags);
+            k += 1;
+        }
+        let exit = this.here();
+        for (s in splits) {
+            if (greedy) {
+                this.patch(s, s + 1, exit);
+            } else {
+                this.patch(s, exit, s + 1);
+            }
+        }
+    }
+}
+
+## The literal every match must start with, or -1.
+func firstLiteral(n: RxNode, flags: int): int {
+    match n {
+        RxNode.Lit(c) => {
+            if ((flags & RXF_IGNORECASE) != 0) {
+                return -1;
+            }
+            return c;
+        },
+        RxNode.Seq(items) => {
+            for (x in items) {
+                match x {
+                    RxNode.Empty => {},
+                    RxNode.Look(_, _) => { return -1; },
+                    RxNode.Assert(_) => {},
+                    _ => { return firstLiteral(x, flags); },
+                }
+            }
+            return -1;
+        },
+        RxNode.Group(_, body) => { return firstLiteral(body, flags); },
+        RxNode.Repeat(body, lo, _, _, _) => {
+            if (lo >= 1) {
+                return firstLiteral(body, flags);
+            }
+            return -1;
+        },
+        RxNode.Flags(on, off, body) => { return firstLiteral(body, (flags | on) & (bnot off)); },
+        _ => { return -1; },
+    }
+}
+
+func startsAnchored(n: RxNode, flags: int): bool {
+    match n {
+        RxNode.Assert(kind) => {
+            return kind == AS_BOS or (kind == AS_BOL and (flags & RXF_MULTILINE) == 0);
+        },
+        RxNode.Seq(items) => {
+            if (items.len() == 0) {
+                return false;
+            }
+            return startsAnchored(items[0], flags);
+        },
+        RxNode.Group(_, body) => { return startsAnchored(body, flags); },
+        RxNode.Flags(on, off, body) => { return startsAnchored(body, (flags | on) & (bnot off)); },
+        _ => { return false; },
+    }
+}
+
+## Compiles a pattern; throws RegexSyntaxError.
+pub func rxCompile(pattern: string, flags: int): RxProg {
+    let ps = RxParser(pattern, flags);
+    var node = RxNode.Empty;
+    safe { node = ps.parseAll(); }
+    var fl = ps.flags;
+    if ((fl & RXF_ASCII) != 0 and (fl & RXF_UNICODE) != 0) {
+        throw RegexSyntaxError("ASCII and UNICODE flags are incompatible", 0);
+    }
+    if ((fl & RXF_ASCII) == 0) {
+        fl = fl | RXF_UNICODE;
+    }
+    var prog = RxProg();
+    let comp = RxCompiler(prog);
+    safe {
+        for (cl in ps.classes) {
+            prog.addClass(cl);
+        }
+        comp.genNode(node, fl);
+        comp.emit(OPC_MATCH, 0, 0);
+        prog.setInfo(ps.ngroups, ps.names, fl, comp.regCount());
+        prog.setHints(firstLiteral(node, fl), startsAnchored(node, fl));
+    }
+    return prog;
+}
+
+# ---------------------------------------------------------------------- VM
+
+## The string being searched, as code points. Shared by reference so the
+## code points are computed once per string.
+pub class RxSubject {
+    pub var text: string = "";
+    pub var codes: list[int] = [];
+
+    pub modifier func load(t: string): void {
+        if (t == this.text and (this.codes.len() > 0 or t == "")) {
+            return;
+        }
+        var cs: list[int] = [];
+        for (ch in t.chars()) {
+            cs.push(codeOf(ch));
+        }
+        this.codes = cs;
+        this.text = t;
+    }
+}
+
+## Runs a compiled program over a subject.
+pub class RxVM {
+    pub let prog: RxProg;
+    pub let subj: RxSubject;
+    ## Group spans (start, end per group, group 0 first), then the number of
+    ## the group that closed last (-1 for none).
+    pub var caps: list[int] = [];
+    var regs: list[int] = [];
+    var stack: list[int] = [];
+
+    new(prog: RxProg, subj: RxSubject) {
+        this.prog = prog;
+        this.subj = subj;
+    }
+
+    modifier func reset(): void {
+        var c: list[int] = [];
+        var k = 0;
+        while (k < (this.prog.ngroups + 1) * 2 + 1) {
+            c.push(-1);
+            k += 1;
+        }
+        this.caps = c;
+        var r: list[int] = [];
+        k = 0;
+        while (k < this.prog.nregs) {
+            r.push(-1);
+            k += 1;
+        }
+        this.regs = r;
+        this.stack = [];
+    }
+
+    func isWordAt(i: int, end: int, ascii: bool): bool {
+        if (i < 0 or i >= end) {
+            return false;
+        }
+        return rxIsWord(this.subj.codes[i], ascii);
+    }
+
+    func assertOk(kind: int, ascii: bool, pos: int, end: int): bool {
+        if (kind == AS_BOS) { return pos == 0; }
+        if (kind == AS_EOS) { return pos == end; }
+        if (kind == AS_BOL) { return pos == 0; }
+        if (kind == AS_EOL) { return pos == end or (pos == end - 1 and this.subj.codes[pos] == 10); }
+        if (kind == AS_BOLM) { return pos == 0 or (pos <= end and this.subj.codes[pos - 1] == 10); }
+        if (kind == AS_EOLM) { return pos == end or this.subj.codes[pos] == 10; }
+        if (end == 0) {
+            return false;
+        }
+        let before = this.isWordAt(pos - 1, end, ascii);
+        let after = this.isWordAt(pos, end, ascii);
+        if (kind == AS_WORDB) { return before != after; }
+        return before == after;
+    }
+
+    modifier func push3(kind: int, a: int, b: int): void {
+        this.stack.push(kind);
+        this.stack.push(a);
+        this.stack.push(b);
+    }
+
+    ## Runs from pc0 at pos0; returns the end of the match or -1. fullEnd >= 0
+    ## requires the match to end there; notEmptyAt forbids an empty match that
+    ## starts there.
+    modifier func run(pc0: int, pos0: int, end: int, fullEnd: int, notEmptyAt: int): int {
+        let base = this.stack.len();
+        var pc = pc0;
+        var pos = pos0;
+        while (true) {
+            let op = this.prog.code[pc * 3];
+            let a = this.prog.code[pc * 3 + 1];
+            var ok = false;
+            if (op == OPC_CHAR) {
+                if (pos < end) {
+                    let c = this.subj.codes[pos];
+                    if (c == a or (this.prog.code[pc * 3 + 2] == 1 and rxFold(c) == a)) {
+                        pos += 1;
+                        pc += 1;
+                        ok = true;
+                    }
+                }
+            } else if (op == OPC_SPLIT) {
+                this.push3(0, this.prog.code[pc * 3 + 2], pos);
+                pc = a;
+                ok = true;
+            } else if (op == OPC_JMP) {
+                pc = a;
+                ok = true;
+            } else if (op == OPC_CLASS) {
+                if (pos < end) {
+                    let c = this.subj.codes[pos];
+                    let cl = this.prog.classes[a];
+                    var hit = false;
+                    if (c < 128) {
+                        hit = cl.amap[c];
+                    } else {
+                        let b = this.prog.code[pc * 3 + 2];
+                        hit = rxClassMatch(cl, c, (b & 1) != 0, (b & 2) != 0);
+                    }
+                    if (hit) {
+                        pos += 1;
+                        pc += 1;
+                        ok = true;
+                    }
+                }
+            } else if (op == OPC_ANY) {
+                if (pos < end and (a == 1 or this.subj.codes[pos] != 10)) {
+                    pos += 1;
+                    pc += 1;
+                    ok = true;
+                }
+            } else if (op == OPC_SAVE) {
+                this.push3(1, a, this.caps[a]);
+                this.caps[a] = pos;
+                if ((a & 1) == 1) {
+                    let ls = this.caps.len() - 1;
+                    this.push3(1, ls, this.caps[ls]);
+                    this.caps[ls] = a / 2;
+                }
+                pc += 1;
+                ok = true;
+            } else if (op == OPC_MATCH) {
+                if ((fullEnd < 0 or pos == fullEnd) and !(pos == notEmptyAt and pos0 == notEmptyAt)) {
+                    while (this.stack.len() > base) {
+                        this.stack.pop();
+                    }
+                    return pos;
+                }
+            } else if (op == OPC_ASSERT) {
+                if (this.assertOk(a, this.prog.code[pc * 3 + 2] == 1, pos, end)) {
+                    pc += 1;
+                    ok = true;
+                }
+            } else if (op == OPC_SETMARK) {
+                this.push3(2, a, this.regs[a]);
+                this.regs[a] = pos;
+                pc += 1;
+                ok = true;
+            } else if (op == OPC_CHECKMARK) {
+                if (this.regs[a] != pos) {
+                    pc += 1;
+                    ok = true;
+                } else if (this.prog.code[pc * 3 + 2] >= 0) {
+                    pc = this.prog.code[pc * 3 + 2];
+                    ok = true;
+                }
+            } else if (op == OPC_BACKREF) {
+                let gs = this.caps[a * 2];
+                let ge = this.caps[a * 2 + 1];
+                if (gs >= 0 and ge >= 0) {
+                    let len = ge - gs;
+                    if (pos + len <= end) {
+                        let ci = this.prog.code[pc * 3 + 2] == 1;
+                        var same = true;
+                        var k = 0;
+                        while (k < len) {
+                            let x = this.subj.codes[gs + k];
+                            let y = this.subj.codes[pos + k];
+                            if (x != y and !(ci and rxFold(x) == rxFold(y))) {
+                                same = false;
+                                break;
+                            }
+                            k += 1;
+                        }
+                        if (same) {
+                            pos += len;
+                            pc += 1;
+                            ok = true;
+                        }
+                    }
+                }
+            } else if (op == OPC_GROUPEXISTS) {
+                if (this.caps[a * 2] >= 0 and this.caps[a * 2 + 1] >= 0) {
+                    pc += 1;
+                } else {
+                    pc = this.prog.code[pc * 3 + 2];
+                }
+                ok = true;
+            } else if (op == OPC_LOOK) {
+                let lstart = this.prog.looks[a * 3];
+                let kind = this.prog.looks[a * 3 + 1];
+                let width = this.prog.looks[a * 3 + 2];
+                let snapshot = this.caps;
+                var at = pos;
+                var fe = -1;
+                var r = -1;
+                if ((kind & LK_BEHIND) != 0) {
+                    at = pos - width;
+                    fe = pos;
+                }
+                if (at >= 0) {
+                    r = this.run(lstart, at, end, fe, -1);
+                }
+                let neg = (kind & LK_NEG) != 0;
+                if (neg) {
+                    if (r < 0) {
+                        pc += 1;
+                        ok = true;
+                    } else {
+                        this.caps = snapshot;
+                    }
+                } else if (r >= 0) {
+                    var k = 0;
+                    while (k < snapshot.len()) {
+                        if (snapshot[k] != this.caps[k]) {
+                            this.push3(1, k, snapshot[k]);
+                        }
+                        k += 1;
+                    }
+                    if ((kind & LK_ATOMIC) != 0) {
+                        pos = r;
+                    }
+                    pc += 1;
+                    ok = true;
+                }
+            }
+            if (!ok) {
+                var resumed = false;
+                while (this.stack.len() > base) {
+                    let vb = this.stack.pop();
+                    let va = this.stack.pop();
+                    let kind = this.stack.pop();
+                    if (kind == 0) {
+                        pc = va;
+                        pos = vb;
+                        resumed = true;
+                        break;
+                    }
+                    if (kind == 1) {
+                        this.caps[va] = vb;
+                    } else {
+                        this.regs[va] = vb;
+                    }
+                }
+                if (!resumed) {
+                    return -1;
+                }
+            }
+        }
+        return -1;
+    }
+
+    ## Index of the first instruction that consumes a character when every
+    ## match must start with it (only SAVE and ASSERT come before), or -1.
+    func firstConsumer(): int {
+        var pc = 0;
+        while (true) {
+            let op = this.prog.code[pc * 3];
+            if (op == OPC_SAVE or op == OPC_ASSERT) {
+                pc += 1;
+                continue;
+            }
+            if (op == OPC_CHAR or op == OPC_CLASS or op == OPC_ANY) {
+                return pc;
+            }
+            return -1;
+        }
+        return -1;
+    }
+
+    ## True when the character at i can start a match (fc from firstConsumer).
+    func canStart(fc: int, i: int): bool {
+        let op = this.prog.code[fc * 3];
+        let a = this.prog.code[fc * 3 + 1];
+        let c = this.subj.codes[i];
+        if (op == OPC_CHAR) {
+            return c == a or (this.prog.code[fc * 3 + 2] == 1 and rxFold(c) == a);
+        }
+        if (op == OPC_ANY) {
+            return a == 1 or c != 10;
+        }
+        let cl = this.prog.classes[a];
+        if (c < 128) {
+            return cl.amap[c];
+        }
+        let b = this.prog.code[fc * 3 + 2];
+        return rxClassMatch(cl, c, (b & 1) != 0, (b & 2) != 0);
+    }
+
+    ## Searches the subject between pos and end. mode 0 = search, 1 = match
+    ## at pos, 2 = full match. On success caps holds the group spans. A failed
+    ## attempt unwinds the backtrack stack, which restores caps and registers,
+    ## so they are reset once per call.
+    pub modifier func exec(pos: int, end: int, mode: int, notEmptyAt: int): bool {
+        var start = pos;
+        let fc = if (mode == 0) { this.firstConsumer() } else { -1 };
+        let fcOp = if (fc >= 0) { this.prog.code[fc * 3] } else { -1 };
+        let fcChar = if (fcOp == OPC_CHAR and this.prog.code[fc * 3 + 2] == 0) { this.prog.code[fc * 3 + 1] } else { -1 };
+        this.reset();
+        let fe = if (mode == 2) { end } else { -1 };
+        while (start <= end) {
+            if (mode == 0 and this.prog.anchored and start > 0) {
+                return false;
+            }
+            if (fc >= 0) {
+                if (fcChar >= 0) {
+                    while (start < end and this.subj.codes[start] != fcChar) {
+                        start += 1;
+                    }
+                } else {
+                    while (start < end and !this.canStart(fc, start)) {
+                        start += 1;
+                    }
+                }
+                if (start >= end) {
+                    return false;
+                }
+            }
+            let r = this.run(0, start, end, fe, notEmptyAt);
+            if (r >= 0) {
+                this.caps[0] = start;
+                this.caps[1] = r;
+                return true;
+            }
+            if (mode != 0) {
+                return false;
+            }
+            start += 1;
+        }
+        return false;
+    }
+}

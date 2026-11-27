@@ -1,0 +1,244 @@
+# loup-python: supported Python subset
+
+This spec defines what loup-python implements. The reference is
+**CPython 3.15**: a program in the supported subset prints the same stdout,
+exits with the same status, and ends stderr with the same last line as
+CPython 3.15. Every known difference is listed under
+[Deviations](#deviations). An unlisted difference is a bug.
+
+Golden tests (`tests/cases/*.py`) and differential fuzzers
+(`tools/fuzz_regex.py`) check conformance against recorded CPython output.
+
+## 1. Running programs
+
+- **Invocation**: `bin/loup-python script.py [args...]`, which runs the
+  native build `build/loup-python` (`tools/build_native.sh`) or falls back to
+  `loup run src/main.loup script.py [args...]`.
+- **Paths and arguments**
+  - `sys.argv` is `[script, args...]`, with `sys.argv[0]` as typed.
+  - `__file__` of `__main__` is absolute, as are `sys.path[0]` and the
+    `__file__` of imported modules.
+- **Exit status**
+  - 0 on success and 1 for an uncaught exception.
+  - `sys.exit(n)` / `raise SystemExit(n)` gives `n & 255`. `SystemExit` is an
+    ordinary catchable exception: `finally` blocks run, and a non-integer code
+    is printed to stderr with status 1.
+- **Tracebacks**: printed in CPython's format (`Traceback (most recent call
+  last):`, `File "...", line N, in name`, the source line, then
+  `Type: message`), including chained exceptions.
+- **Standard streams**
+  - stdout and stderr are buffered and flushed at exit and on
+    `flush()`/`input()`.
+  - stdin is read in full on first use (`input()`, `sys.stdin`).
+
+## 2. Language
+
+### 2.1 Supported
+
+- **Expressions**
+  - All arithmetic, bitwise, comparison (chained), boolean and conditional
+    operators.
+  - Literals: f-strings with nested format specs, conversions and the `=`
+    specifier; `...`; `:=`.
+  - Lambdas; subscripts and slices (including extended slices and assignment
+    to slices).
+  - Starred unpacking in calls, assignments, list/tuple/set/dict displays and
+    `**` in dict displays.
+  - List, set and dict comprehensions and generator expressions.
+- **Statements**
+  - Assignment, augmented assignment and annotated assignment; `del`, `pass`,
+    `assert`.
+  - Control flow: `if`, `while` and `for` with `else`, `break`, `continue`,
+    `return`.
+  - Scopes: `global`, `nonlocal`.
+  - Exceptions: `try`/`except`/`else`/`finally`, `raise ... from ...`.
+  - `with` (multiple items), and `match` with every pattern kind (literal,
+    capture, wildcard, value, sequence, mapping, class with `__match_args__`,
+    OR, AS, guards).
+  - `import`, `from ... import`, `from ... import *`, relative imports, and
+    module-level `__getattr__` (PEP 562). An `AttributeError` raised by a
+    module `__getattr__` is reported with the standard message, not the
+    hook's own.
+- **Functions**
+  - Default values; positional-only (`/`) and keyword-only (`*`) parameters;
+    `*args`, `**kwargs`.
+  - Closures and decorators.
+  - Annotations, evaluated lazily on first access to `__annotations__`.
+  - `__name__`, `__qualname__`, `__module__`, `__doc__`, `__defaults__`,
+    `__kwdefaults__` and `__dict__` attributes.
+- **Classes**
+  - Multiple inheritance (C3 MRO), `super()` with and without arguments,
+    class decorators.
+  - `@property`, `@staticmethod`, `@classmethod`, and user descriptors
+    (`__get__`/`__set__`/`__delete__`, `__set_name__`).
+  - Attribute hooks: `__slots__`, `__getattr__`, `__getattribute__`,
+    `__setattr__`, `__delattr__`.
+  - Class creation hooks: `__init_subclass__`, `__class_getitem__`,
+    `__mro_entries__`.
+  - The rich comparison, arithmetic (with reflected and in-place forms),
+    container, iterator, context manager, `__call__`, `__hash__`, `__bool__`,
+    `__len__`, `__index__`, `__format__`, `__repr__` and `__str__` protocols.
+  - Subclasses of `int`, `float`, `str`, `list`, `tuple`, `dict`, `set` and
+    the exception classes.
+- **Generators** (paused bytecode frames, as in CPython)
+  - `yield` and `yield from`, as statements and as assignment, `return`,
+    call-argument, operand, tuple and list values.
+  - `send`, `throw` (forwarded through `yield from`), and `close`, which
+    raises `GeneratorExit` at the paused `yield` so `finally` blocks and
+    `__exit__` run.
+  - `yield` inside `try`/`except`/`finally`, `with`, loops and `match`.
+  - `return value` becomes `StopIteration.value`. A `StopIteration` that
+    escapes a generator becomes `RuntimeError` (PEP 479).
+- **Exceptions**: the builtin hierarchy (`BaseException` down to
+  `ZeroDivisionError`, `FileNotFoundError`, `RecursionError`,
+  `ModuleNotFoundError`, …), with `args`, `__cause__`, `__context__`,
+  `__traceback__` (opaque), `add_note`/`__notes__` and `with_traceback`.
+- **Dynamic code**
+  - `exec`/`eval` with optional globals and locals dicts.
+  - `compile(source, filename, mode)` for source strings: it checks the syntax
+    at once and returns a `code` object (with `co_filename`) that `exec` and
+    `eval` accept. There are no `flags`, `dont_inherit` or AST objects.
+  - `globals()`, `locals()`, `vars()`.
+
+### 2.2 Not supported
+
+These are reported as `SyntaxError` or `NameError`:
+
+- `async def`, `await`, `async for`, `async with`.
+- `except*` and `ExceptionGroup`.
+- `yield` in these places: a call with keyword or starred arguments, an
+  augmented assignment to an attribute or subscript, a chained comparison,
+  a slice, a starred display element, a dict or set display, an f-string,
+  a lambda, or another statement that is not an assignment, expression
+  statement or `return` (for example `raise (yield)`). Such a `yield`
+  raises `SyntaxError` when it runs.
+- Metaclasses: `metaclass=` is accepted and ignored, and `type(C)` is `type`.
+  For the cases enum and abc need, a class can define the loup-python hooks
+  `__class_iter__`, `__class_len__`, `__class_contains__`, `__class_repr__`
+  and `__class_reversed__` to act on the class object itself, and
+  `__class_instancecheck__`/`__class_subclasscheck__` (classmethods) that
+  `isinstance` and `issubclass` consult when real inheritance says no.
+- `__del__` is never called. There is no `gc` or `weakref` module.
+- The `bytes`, `bytearray`, `memoryview` and `complex` types. A `b"..."`
+  literal produces a `str`.
+
+## 3. Builtin types
+
+| Type | Notes |
+|---|---|
+| `int` | Arbitrary precision. Small values are native int64 and switch to big integers on overflow. All operators, `divmod`, `pow` with modulus, `bit_length`, `bit_count`, `as_integer_ratio`, `int(str, base)` with underscores and prefixes. Bitwise operators on negative big integers use two's complement like CPython. |
+| `float` | IEEE double. `repr` is the shortest round-trip form, as in CPython. `//`, `%` and `divmod` use CPython's algorithm (signed zeros and infinities included). Also `hex`/`fromhex`, `is_integer`, `as_integer_ratio`, `round` with half-even rounding. |
+| `bool` | A subclass of `int`. |
+| `str` | Unicode code points. All methods except `encode` (no bytes). `%`-formatting, `format()` and the full format-spec mini-language. |
+| `list`, `tuple` | All methods. `sort` is stable and supports `key`/`reverse`. |
+| `dict` | Insertion-ordered. All methods; the `|` and `|=` operators. |
+| `set`, `frozenset` | All methods and operators. Iteration follows insertion order (see Deviations). |
+| `range`, `slice` | Complete. |
+| `NoneType`, `NotImplementedType`, `ellipsis`, `function`, `method`, `module`, `type`, `property`, `staticmethod`, `classmethod`, `super`, `generator` | |
+
+- **Hashes**
+  - `int`, `float`, `bool` and `tuple` hashes equal CPython's (numbers
+    modulo 2^61−1, tuples with xxHash). Equal numbers of different types hash
+    alike.
+  - `str` hashes are deterministic but differ from CPython, whose string
+    hashes are randomized per process anyway.
+- **Comparisons**: `int` against `float` is exact (`10**30 == 1e30` is
+  `False`).
+
+## 4. Builtin functions
+
+`abs aiter all anext any ascii bin bool breakpoint callable chr classmethod
+compile delattr dict dir divmod enumerate eval exec exit filter float format
+frozenset getattr globals hasattr hash hex id input int isinstance issubclass
+iter len list locals map max min next object oct open ord pow print property
+quit range repr reversed round set setattr slice sorted staticmethod str sum
+super tuple type vars zip __import__`
+
+- `open` supports text-mode files: read, write, append and `x`, iteration by
+  line, `with`.
+- `id()` returns a stable synthetic number, not a memory address.
+
+## 5. Modules
+
+### 5.1 Native (implemented in Loup)
+
+| Module | Contents |
+|---|---|
+| `math` | All functions and constants of CPython 3.15's `math`, with its 3.15 error messages. `erf`, `erfc`, `expm1`, `log1p`, `asinh`, `acosh` and `atanh` come from the C library natively (as in CPython); `gamma` and `lgamma` are CPython's own algorithm. |
+| `sys` | `argv`, `exit`, `path`, `modules` (live: injecting a module works), `stdin`/`stdout`/`stderr`, `version`, `version_info` (3.15.2), `get_int_max_str_digits`/`set_int_max_str_digits`, `platform`, `maxsize`, `float_info`, `getrecursionlimit`/`setrecursionlimit`. |
+| `time` | `time`, `perf_counter`, `monotonic`, `sleep`, `*_ns` variants. |
+| `_random`, `_os`, `_io`, `_regex` | Private helpers used by `random`, `os`, `io` and `re`. |
+
+### 5.1a Loup extension modules
+
+Modules written in Loup that Python code imports like any module
+([loup-extensions.md](loup-extensions.md)). They are listed in
+`src/ext/extensions.txt` and found before the script's directory. The test
+extensions `_loupext_demo` and `_loupext_api` are built in. Calls to
+extension functions bind their arguments with the error messages of a
+function defined in Python.
+
+### 5.2 Library (Python sources in `lib/`, embedded in `src/pylib.loup`)
+
+| Module | Supported | Deviations |
+|---|---|---|
+| `re` | `compile`, `search`, `match`, `fullmatch`, `findall`, `finditer`, `split`, `sub`, `subn`, `escape`, `purge`, flags (`I`, `M`, `S`, `X`, `A`, `U`), `Pattern`, `Match` (groups, spans, `expand`, `lastindex`, `lastgroup`, `regs`), `re.error` with CPython's messages and positions. Pattern syntax: classes, escapes, anchors, `\b \B \A \Z`, greedy, lazy and possessive quantifiers, capturing, named and non-capturing groups, backreferences, lookahead, fixed-width lookbehind, atomic groups, conditionals `(?(g)y\|n)`, global and scoped inline flags, comments, verbose mode. | `str` patterns only. No `\N{name}`. `re.LOCALE` and `re.DEBUG` have no effect. Unicode `\d` covers the main decimal-digit blocks and `\w` uses the host's letter test, so they can differ from CPython for rare characters. |
+| `collections` | `deque`, `defaultdict`, `OrderedDict`, `Counter`, `namedtuple`, `ChainMap`, `UserDict`, `UserList`, `UserString` (ported from CPython: they wrap `self.data`) | |
+| `collections.abc` | Every ABC of CPython 3.15 with its mixin methods, `register`, and the structural `__subclasshook__` checks (`isinstance([], Iterable)`, `isinstance(len, Callable)`, …). The builtin containers are registered as in CPython. | The structural checks use `getattr`, which also finds attributes a builtin class does not define itself. |
+| `dataclasses` | `dataclass` (`init`, `repr`, `eq`, `order`, `frozen`, `unsafe_hash`, `kw_only`, `match_args`), `field`, `InitVar`, `KW_ONLY`, `fields`, `asdict`, `astuple`, `replace`, `make_dataclass`, `is_dataclass` | `slots=True` is ignored. |
+| `enum` | `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `ReprEnum`, `auto`, `member`, `nonmember`, `unique`, `verify`, `EnumCheck`, `FlagBoundary` | `type(Color)` is `type`, not `EnumType`. |
+| `typing` | `Any`, `Union`, `Optional`, `Literal`, `Annotated`, `ClassVar`, `Final`, `Callable`, the generic aliases, `TypeVar`, `ParamSpec`, `Generic`, `Protocol`, `NamedTuple`, `TypedDict`, `NewType`, `cast`, `overload`, `final`, `get_origin`, `get_args`, `get_type_hints`, `TYPE_CHECKING` | |
+| `functools` | `reduce`, `partial`, `partialmethod`, `wraps`, `update_wrapper`, `lru_cache`, `cache`, `cached_property`, `total_ordering`, `cmp_to_key`, `singledispatch` | |
+| `itertools` | All functions of CPython 3.15 | The iterators are generator objects, so `type()` and `repr` differ. |
+| `operator` | All functions, `itemgetter`, `attrgetter`, `methodcaller` | |
+| `json` | `dumps`, `loads`, `dump`, `load`, `JSONEncoder`, `JSONDecoder`, `JSONDecodeError` | |
+| `random` | Mersenne Twister with CPython's algorithms: `seed`, `random`, `randint`, `randrange`, `choice`, `choices`, `shuffle`, `sample`, `uniform`, `gauss`, distributions, `getrandbits`, `Random` | With int seeds the sequences equal CPython's. With `str` seeds they differ. |
+| `heapq`, `bisect`, `copy`, `abc`, `types`, `string`, `textwrap`, `__future__` | Complete for normal use | `abc` features (abstract methods, `register`, `__subclasshook__`, virtual subclasses) work for subclasses of `abc.ABC`; `metaclass=ABCMeta` alone does nothing. `__future__.annotations` is accepted but annotations stay evaluated. |
+| `os`, `os.path` | Paths (`posixpath`), `getcwd`, `listdir`, `scandir`, `walk`, `mkdir`, `makedirs`, `remove`, `rmdir`, `rename`, `system`, `getenv`, `environ` | No `stat`, no process control. `os.environ` reads variables by name but cannot list the real environment. `getpid()` is 0, `cpu_count()` is `None`. `expanduser("~user")` is not expanded. |
+| `io` | `StringIO`, `TextIOWrapper` (from `open`), `UnsupportedOperation` | No `BytesIO`. |
+
+Importing any other standard library module raises `ModuleNotFoundError`.
+
+## 6. Deviations
+
+The complete list of known differences from CPython 3.15. Sections 2.2 and 5.2
+give the details.
+
+1. No `async`/`await`, no `except*`, and no `bytes`/`bytearray`/`complex`.
+   `b"..."` literals are `str`.
+2. Metaclasses are ignored. Use the `__class_*__` hooks.
+3. `yield` is not supported in some expression positions (2.2).
+4. `__del__` is never called, and an unfinished generator is never closed
+   when it becomes garbage, so its `finally` blocks run only on `close()`
+   or `throw()`.
+5. `set`/`frozenset` iterate in insertion order, not hash order.
+6. `str` hashes differ. Numeric and tuple hashes match.
+7. Tracebacks have no `~~^~~` caret lines.
+8. stdin is read entirely on first use.
+9. `random` with `str` seeds gives different sequences.
+10. Function annotations are evaluated lazily but never stringified (no
+    PEP 563).
+11. `str.isprintable()` differs for 41 rare Unicode format characters
+    (category Cf, such as U+0600–U+0605). Regex `\d`/`\w` can differ for
+    rare scripts.
+12. Library deviations listed in 5.2.
+13. Speed: the native build is about 3 to 10 times slower than CPython 3.12
+    on compute-bound code, and starts faster (2.6 ms for `print(1)`). Under
+    `loup run` it is 100 to 300 times slower again (Loup 1.35.0). Long loops
+    also use far more memory than CPython, because of a Loup bug that leaks
+    values overwritten in a list (usersguide/loup-notes.md #18).
+14. No compile-time warnings: CPython 3.12+ prints a `SyntaxWarning` while
+    compiling code with an invalid escape sequence (`"\d"`) or a likely
+    missing comma (`(1)()`); loup-python compiles silently.
+15. `warnings` is loup-python's own port of CPython's `_py_warnings`. It
+    behaves the same for the default filters, `simplefilter`,
+    `filterwarnings`, `catch_warnings` and `@deprecated`, but finds the
+    caller through the private `sys._loup_frame_info`, keeps each module's
+    registry inside `warnings` rather than in `__warningregistry__`, and has
+    no `-W` option or `PYTHONWARNINGS`.
+16. `type(int | str)` is `typing._GenericAlias`; in CPython 3.14+ it is
+    `typing.Union`. The repr, equality, `get_args` and `isinstance` behave
+    as in CPython.
+17. Under `loup run` only, `math.erf`, `erfc`, `expm1`, `log1p`, `asinh`,
+    `acosh` and `atanh` can differ from CPython in the last digit, because
+    `loup run` cannot call the C library (usersguide/loup-notes.md #23).

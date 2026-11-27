@@ -1,0 +1,10 @@
+caught SystemExit 2 SystemExit(2)
+bare None
+cleanup
+message bye
+SystemExit False 0
+SystemExit False None
+SystemExit False 7
+SystemExit False text
+exiting
+--- exit 3

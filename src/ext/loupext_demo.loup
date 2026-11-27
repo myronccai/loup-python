@@ -1,0 +1,140 @@
+@mode(host.native)
+
+## `_loupext_demo`: the test extension module (the role of CPython's
+## `_testcapi`). It is written with the low-level registration interface
+## and exercises argument binding, the type conversions, callbacks into
+## Python, exceptions both ways and an extension type.
+## tests/cases/loup_extensions.py checks it against a pure-Python twin,
+## tests/cases/_loupext_demo.py, which CPython imports instead.
+
+from extapi import (ExtModule, ExtCall, ExtType);
+from values import (Value, ExtObject);
+from strutil import (intText);
+
+## The Loup object behind `_loupext_demo.Counter`.
+pub class Counter : ExtObject {
+    pub var value: int = 0;
+    pub var steps: int = 0;
+
+    new(start: int) {
+        this.value = start;
+    }
+
+    pub modifier func incr(by: int): int {
+        this.value = this.value + by;
+        this.steps = this.steps + 1;
+        return this.value;
+    }
+}
+
+func checkedSqrtFloor(n: int): int {
+    if (n < 0) {
+        throw ValueError("checked() needs a non-negative number, got " + intText(n));
+    }
+    var r = 0;
+    while ((r + 1) * (r + 1) <= n) {
+        r += 1;
+    }
+    return r;
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc("Test extension module written in Loup.");
+    mm.constant("VERSION", Value.VStr(s_ = "1.0"));
+    mm.constant("ANSWER", Value.VInt(i_ = 42));
+
+    mm.function("add", ["a", "b"], func(c: ExtCall): Value {
+        return Value.VInt(i_ = c.intArg(0) + c.intArg(1));
+    });
+    mm.function("scale", ["x", "factor=2.0"], func(c: ExtCall): Value {
+        return Value.VFloat(f_ = c.floatArg(0) * c.floatArg(1));
+    });
+    mm.function("greet", ["name", "/", "*", "punct='!'"], func(c: ExtCall): Value {
+        return Value.VStr(s_ = "Hello, " + c.strArg(0) + c.strArg(1));
+    });
+    mm.function("join", ["*parts", "sep=' '"], func(c: ExtCall): Value {
+        var out: list[string] = [];
+        for (p in c.extra) {
+            out.push(c.toStr(p, "'parts' item"));
+        }
+        return Value.VStr(s_ = out.join(c.strArg(0)));
+    });
+    mm.function("count_kwargs", ["**kw"], func(c: ExtCall): Value {
+        let r = c.rt;
+        return Value.VInt(i_ = r.toList(c.extraKwargs()).len());
+    });
+    mm.function("total", ["xs"], func(c: ExtCall): Value {
+        var t = 0;
+        for (x in c.intsArg(0)) {
+            t = t + x;
+        }
+        return Value.VInt(i_ = t);
+    });
+    mm.function("squares", ["n"], func(c: ExtCall): Value {
+        var out: list[int] = [];
+        var i = 0;
+        while (i < c.intArg(0)) {
+            out.push(i * i);
+            i += 1;
+        }
+        return c.intList(out);
+    });
+    mm.function("is_none", ["x=None"], func(c: ExtCall): Value {
+        return Value.VBool(b_ = c.isNone(0));
+    });
+    mm.function("passed", ["x=None"], func(c: ExtCall): Value {
+        return Value.VBool(b_ = c.has(0));
+    });
+    mm.function("truthy", ["x"], func(c: ExtCall): Value {
+        return Value.VBool(b_ = c.boolArg(0));
+    });
+    mm.function("apply", ["f", "x"], func(c: ExtCall): Value {
+        let r = c.rt;
+        return r.callValue(c.arg(0), [c.arg(1)], {});
+    });
+    mm.function("checked", ["n"], func(c: ExtCall): Value {
+        return Value.VInt(i_ = checkedSqrtFloor(c.intArg(0)));
+    });
+    mm.function("raise_key", ["key"], func(c: ExtCall): Value {
+        let r = c.rt;
+        return r.raiseErr("KeyError", c.strArg(0));
+    });
+    mm.function("item", ["xs", "i"], func(c: ExtCall): Value {
+        let xs = c.intsArg(0);
+        return Value.VInt(i_ = xs[c.intArg(1)]);
+    });
+    mm.function("make_counter", ["start"], func(c: ExtCall): Value {
+        return c.wrap("_loupext_demo.Counter", Counter(c.intArg(0)));
+    });
+    mm.function("counter_value", ["counter"], func(c: ExtCall): Value {
+        let k = c.objArg(0, "_loupext_demo.Counter") as Counter;
+        return Value.VInt(i_ = k.value);
+    });
+
+    let ct = mm.newType("Counter", ["start=0"], func(c: ExtCall): ExtObject {
+        return Counter(c.intArg(0));
+    });
+    let t = ct;
+    t.setDoc("A counter kept by a Loup object.");
+    t.attribute("value", func(c: ExtCall): Value {
+        let k = c.obj() as Counter;
+        return Value.VInt(i_ = k.value);
+    }, func(c: ExtCall): Value {
+        let k = c.obj() as Counter;
+        k.value = c.intArg(0);
+        return Value.VNone;
+    });
+    t.readonly("steps", func(c: ExtCall): Value {
+        let k = c.obj() as Counter;
+        return Value.VInt(i_ = k.steps);
+    });
+    t.method("incr", ["by=1"], func(c: ExtCall): Value {
+        let k = c.obj() as Counter;
+        return Value.VInt(i_ = k.incr(c.intArg(0)));
+    });
+    t.method("__repr__", [], func(c: ExtCall): Value {
+        let k = c.obj() as Counter;
+        return Value.VStr(s_ = "Counter(" + intText(k.value) + ")");
+    });
+}

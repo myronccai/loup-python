@@ -1,0 +1,70 @@
+finally 0
+finally 1
+finally 2
+[0, 1, 2, 'after']
+fin 0
+fin 1
+fin 2
+fin 3
+[1, 3]
+1
+cleanup on return
+stop value rv
+enter a
+enter b
+exit b None None
+exit a None None
+['a', 'b', 'done']
+enter s
+exit s ValueError inside with
+[1, 2]
+1
+closing finally
+closed []
+got GeneratorExit
+s1
+sub caught KeyError('k')
+s-recovered
+deleg got sub-ret
+d-end
+exhausted
+[('small', 1), ('big', 50), ('pair', 5), ('other', 'z')]
+RuntimeError: generator raised StopIteration | cause: StopIteration('bad')
+last
+total 7 final
+ge done
+in handler v1
+outside None
+exc info ValueError('v1')
+after handler None
+end
+inner finally
+outer caught IndexError('from handler') context KeyError('inner')
+[1, 2, 3]
+[0, 1, 2, 'else']
+[0, 1, 2, 'no-break']
+[(0, 'y'), (2, 'y')]
+165
+1 [2, 3]
+10 15
+go 42
+v 1
+finally before error propagates
+caught late
+generator g_close
+first
+second
+arg got A and B
+third
+return (yield) -> C
+need
+x
+y
+p
+flag
+neg
+(15, (1, 2), [9, 0], True, -4)
+want more [1, 2]
+subject? ('seq', 1, [2, 3])
+subject? ('dict', 9)
+--- exit 0

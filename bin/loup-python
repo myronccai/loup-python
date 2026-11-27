@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs a Python script with loup-python: bin/loup-python script.py [args...]
+#
+# Uses the native executable build/loup-python (tools/build_native.sh) when
+# it is newer than every source file, else `loup run` on the sources, with
+# the Loup driver from $LOUP or PATH. LOUP_PYTHON_NATIVE=0 forces `loup run`.
+root=$(cd "$(dirname "$0")/.." && pwd)
+native="$root/build/loup-python"
+if [ "${LOUP_PYTHON_NATIVE:-1}" != "0" ] && [ -x "$native" ] \
+    && [ -z "$(find "$root/src" -name '*.loup' -newer "$native" | head -n 1)" ]; then
+    exec "$native" "$@"
+fi
+loup="${LOUP:-}"
+if [ -z "$loup" ]; then
+    loup=$(command -v loup || true)
+fi
+if [ -z "$loup" ]; then
+    echo "loup-python: no native build and no loup: run tools/build_native.sh, or set \$LOUP to the self-hosted loup driver" >&2
+    exit 2
+fi
+exec "$loup" run "$root/src/main.loup" "$@"

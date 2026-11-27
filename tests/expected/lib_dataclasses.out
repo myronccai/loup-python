@@ -1,0 +1,24 @@
+Item(name='apple', price=1.5, tags=[]) Item(name='banana', price=0.5, tags=['yellow']) True True apple
+['name', 'price', 'tags'] {'name': 'banana', 'price': 0.5, 'tags': ['yellow']} ('apple', 1.5, []) Item(name='apple', price=2.0, tags=[])
+True True False ('name', 'price', 'tags') 0
+TypeError: Item.__init__() missing 1 required positional argument: 'name'
+ValueError: mutable default <class 'list'> for field xs is not allowed: use default_factory
+Point(x=3, y=-4) 7 True 1
+FrozenInstanceError: cannot assign to field 'x'
+Rect(w=4, h=6) 24 True
+Child(a=1, b=2, c=3, d=4) Child(a=1, b=5, c=6, d=7) ['a', 'b', 'c', 'd']
+Dyn(x=1, y=5) Dyn
+Node(val=1, children=[Node(val=2, children=[])]) True True False
+{'a': [1, [2, 3]], 'b': (4, [5])} {'a': [1, [2, 3, 9]], 'b': (4, [5])} False
+9 8 True
+TypeError: Can't instantiate abstract class Shape without an implementation for abstract methods 'area', 'perimeter'
+TypeError: Can't instantiate abstract class Half without an implementation for abstract method 'perimeter'
+5 __main__.Box[int] ~T typing.List[int] typing.Dict[str, int] int | None int | str <class 'int'>
+typing.Tuple[int, ...] typing.Callable[[int, str], bool] typing.Literal['a', 1] typing.List typing.Any typing.Annotated[int, 'meta']
+<class 'list'> (<class 'str'>, <class 'int'>) (<class 'str'>, <class 'NoneType'>) <class 'list'> (<class 'int'>,)
+x list[int] dict[str, list[int]] tuple[int, ...]
+Emp(name='bob', id=0) 0 hi bob {'name': 'bob', 'id': 0} ('name', 'id') True Emp(name='bob', id=3)
+{'title': 'X', 'year': 1999} 1999 True
+{'x': <class 'int'>, 'y': 'Undefined', 'return': typing.List[int]}
+[1] Closeable
+--- exit 0

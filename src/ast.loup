@@ -1,0 +1,217 @@
+@mode(host.native)
+
+## Syntax tree for the Python subset that loup-python runs.
+##
+## Expressions and statements are value enums; function and class definitions
+## are classes so the runtime can share them (closures keep a reference to
+## their FuncDef) without copying bodies.
+
+# Binary operators (Expr.BinOp and Stmt.AugAssign).
+pub const OP_ADD: int = 1;
+pub const OP_SUB: int = 2;
+pub const OP_MUL: int = 3;
+pub const OP_DIV: int = 4;
+pub const OP_FLOORDIV: int = 5;
+pub const OP_MOD: int = 6;
+pub const OP_POW: int = 7;
+pub const OP_LSHIFT: int = 8;
+pub const OP_RSHIFT: int = 9;
+pub const OP_BITOR: int = 10;
+pub const OP_BITXOR: int = 11;
+pub const OP_BITAND: int = 12;
+pub const OP_MATMUL: int = 13;
+
+# Unary operators (Expr.UnaryOp).
+pub const UOP_NEG: int = 1;
+pub const UOP_POS: int = 2;
+pub const UOP_NOT: int = 3;
+pub const UOP_INVERT: int = 4;
+
+# Comparison operators (Expr.Compare).
+pub const CMP_EQ: int = 1;
+pub const CMP_NE: int = 2;
+pub const CMP_LT: int = 3;
+pub const CMP_LE: int = 4;
+pub const CMP_GT: int = 5;
+pub const CMP_GE: int = 6;
+pub const CMP_IN: int = 7;
+pub const CMP_NOTIN: int = 8;
+pub const CMP_IS: int = 9;
+pub const CMP_ISNOT: int = 10;
+
+# Comprehension kinds (Expr.Comp).
+pub const COMP_LIST: int = 1;
+pub const COMP_SET: int = 2;
+pub const COMP_DICT: int = 3;
+pub const COMP_GEN: int = 4;
+
+# Parameter kinds (Param.P).
+pub const PARAM_NORMAL: int = 0;
+pub const PARAM_STAR: int = 1;
+pub const PARAM_KWONLY: int = 2;
+pub const PARAM_DSTAR: int = 3;
+
+pub enum Expr {
+    Name(id_: string, line_: int),
+    IntLit(v_: int),
+    BigLit(digits_: string),
+    FloatLit(f_: float),
+    StrLit(s_: string),
+    BytesLit(s_: string),
+    NoneLit,
+    TrueLit,
+    FalseLit,
+    EllipsisLit,
+    BinOp(op_: int, left_: Expr, right_: Expr, line_: int),
+    UnaryOp(op_: int, operand_: Expr, line_: int),
+    BoolOp(isAnd_: bool, values_: list[Expr]),
+    Compare(left_: Expr, ops_: list[int], rights_: list[Expr], line_: int),
+    Call(callee_: Expr, args_: list[Arg], line_: int),
+    Attribute(obj_: Expr, name_: string, line_: int),
+    Subscript(obj_: Expr, index_: Expr, line_: int),
+    Slice(lower_: Option[Expr], upper_: Option[Expr], step_: Option[Expr]),
+    ListLit(elts_: list[Expr]),
+    TupleLit(elts_: list[Expr]),
+    SetLit(elts_: list[Expr]),
+    DictLit(items_: list[DictItem]),
+    Starred(value_: Expr),
+    IfExp(test_: Expr, body_: Expr, orelse_: Expr),
+    Lambda(fd_: FuncDef),
+    Comp(kind_: int, elt_: Expr, value_: Option[Expr], gens_: list[CompFor], line_: int),
+    FString(parts_: list[Expr]),
+    Formatted(value_: Expr, conv_: string, spec_: Option[Expr]),
+    NamedExpr(name_: string, value_: Expr),
+    Yield(value_: Option[Expr], line_: int),
+    YieldFrom(value_: Expr, line_: int),
+}
+
+pub enum Arg {
+    Pos(e_: Expr),
+    Star(e_: Expr),
+    Kw(name_: string, e_: Expr),
+    DStar(e_: Expr),
+}
+
+pub enum DictItem {
+    Pair(k_: Expr, v_: Expr),
+    Splat(e_: Expr),
+}
+
+pub enum CompFor {
+    For(target_: Expr, iter_: Expr, ifs_: list[Expr]),
+}
+
+pub enum Param {
+    P(name_: string, dflt_: Option[Expr], kind_: int),
+}
+
+pub enum Handler {
+    H(typ_: Option[Expr], name_: string, body_: list[Stmt], line_: int),
+}
+
+pub enum WithItem {
+    W(ctx_: Expr, target_: Option[Expr]),
+}
+
+## Patterns of a `match` statement. PLit compares with == (or `is` when
+## ident_ is set: None, True, False); PStar appears only inside PSeq and has
+## the name "" for `*_`.
+pub enum Pattern {
+    PWild,
+    PCapture(name_: string),
+    PLit(e_: Expr, ident_: bool),
+    PSeq(items_: list[Pattern]),
+    PStar(name_: string),
+    PMap(keys_: list[Expr], vals_: list[Pattern], rest_: string),
+    PClass(cls_: Expr, args_: list[Pattern], kwNames_: list[string], kwPats_: list[Pattern]),
+    POr(alts_: list[Pattern]),
+    PAs(pat_: Pattern, name_: string),
+}
+
+pub enum MatchCase {
+    C(pat_: Pattern, guard_: Option[Expr], body_: list[Stmt], line_: int),
+}
+
+pub enum ImportName {
+    N(name_: string, asname_: string),
+}
+
+pub enum Stmt {
+    ExprS(e_: Expr, line_: int),
+    Assign(targets_: list[Expr], value_: Expr, line_: int),
+    AugAssign(target_: Expr, op_: int, value_: Expr, line_: int),
+    AnnAssign(target_: Expr, ann_: Expr, value_: Option[Expr], line_: int),
+    If(test_: Expr, body_: list[Stmt], orelse_: list[Stmt], line_: int),
+    While(test_: Expr, body_: list[Stmt], orelse_: list[Stmt], line_: int),
+    For(target_: Expr, iter_: Expr, body_: list[Stmt], orelse_: list[Stmt], line_: int),
+    Break(line_: int),
+    Continue(line_: int),
+    Pass(line_: int),
+    Return(value_: Option[Expr], line_: int),
+    FuncDefS(fd_: FuncDef, decorators_: list[Expr], line_: int),
+    ClassDefS(cd_: ClassDef, decorators_: list[Expr], line_: int),
+    Try(body_: list[Stmt], handlers_: list[Handler], orelse_: list[Stmt], finalbody_: list[Stmt], line_: int),
+    Raise(exc_: Option[Expr], cause_: Option[Expr], line_: int),
+    Global(names_: list[string], line_: int),
+    Nonlocal(names_: list[string], line_: int),
+    Import(names_: list[ImportName], line_: int),
+    ImportFrom(module_: string, names_: list[ImportName], level_: int, line_: int),
+    Assert(test_: Expr, msg_: Option[Expr], line_: int),
+    Delete(targets_: list[Expr], line_: int),
+    With(items_: list[WithItem], body_: list[Stmt], line_: int),
+    Match(subject_: Expr, cases_: list[MatchCase], line_: int),
+    ## Generator bodies only: a statement that contains `yield` somewhere in it
+    ## (compound statements have their own bodies marked the same way).
+    YieldStmt(s_: Stmt, line_: int),
+}
+
+## A `def` or `lambda`. The scope sets come from the parser's analysis pass:
+## `locals` holds every name the body binds (minus global/nonlocal ones) plus
+## the parameters.
+pub class FuncDef {
+    pub let name: string;
+    pub let params: list[Param];
+    pub let body: list[Stmt];
+    pub let isLambda: bool;
+    pub let isGen: bool;
+    pub let locals: set[string];
+    pub let globalsDecl: set[string];
+    pub let nonlocalsDecl: set[string];
+    pub let line: int;
+    ## Parameter and return annotations (`return` for the latter), in source
+    ## order; evaluated when __annotations__ is first read.
+    pub var annNames: list[string] = [];
+    pub var annExprs: list[Expr] = [];
+    ## Bytecode VM (prototype): 0 = not compiled yet, -1 = runs on the tree
+    ## walker, k > 0 = Interp.vmCodes[k - 1].
+    pub var vmIdx: int = 0;
+    ## Generator functions: 0 = not compiled yet, k > 0 = Interp.genCodes[k - 1].
+    pub var genIdx: int = 0;
+
+    pub modifier func setAnnotations(names: list[string], exprs: list[Expr]): void {
+        this.annNames = names;
+        this.annExprs = exprs;
+    }
+
+    pub modifier func setVmIdx(k: int): void {
+        this.vmIdx = k;
+    }
+
+    pub modifier func setGenIdx(k: int): void {
+        this.genIdx = k;
+    }
+}
+
+pub class ClassDef {
+    pub let name: string;
+    pub let bases: list[Expr];
+    pub let keywords: list[Arg];
+    pub let body: list[Stmt];
+    pub let line: int;
+}
+
+## The parsed program: its statements and the file name used in tracebacks.
+pub class Module {
+    pub let body: list[Stmt];
+    pub let filename: string;
+}

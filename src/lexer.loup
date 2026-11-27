@@ -1,0 +1,475 @@
+@mode(host.native)
+
+## Tokenizer for Python source: produces NAME, number, string, operator,
+## NEWLINE, INDENT and DEDENT tokens the way CPython's tokenizer does for the
+## subset loup-python supports.
+
+pub const TK_NAME: int = 1;
+pub const TK_INT: int = 2;
+pub const TK_FLOAT: int = 3;
+pub const TK_STRING: int = 4;
+pub const TK_FSTRING: int = 5;
+pub const TK_RFSTRING: int = 6;
+pub const TK_BYTES: int = 7;
+pub const TK_OP: int = 8;
+pub const TK_NEWLINE: int = 9;
+pub const TK_INDENT: int = 10;
+pub const TK_DEDENT: int = 11;
+pub const TK_EOF: int = 12;
+
+pub struct Token {
+    pub kind: int;
+    pub text: string;
+    pub line: int;
+}
+
+## Raised by the lexer and the parser; the runtime turns it into a Python
+## SyntaxError.
+pub class SyntaxErr : Exception {
+    pub let line: int;
+    new(msg: string, line: int) {
+        super(msg);
+        this.line = line;
+    }
+}
+
+pub func isDigit(c: string): bool {
+    return c >= "0" and c <= "9";
+}
+
+pub func isIdentStart(c: string): bool {
+    if (c >= "a" and c <= "z") { return true; }
+    if (c >= "A" and c <= "Z") { return true; }
+    if (c == "_") { return true; }
+    return c > "\u{7f}";
+}
+
+pub func isIdentChar(c: string): bool {
+    return isIdentStart(c) or isDigit(c);
+}
+
+pub func isHexDigit(c: string): bool {
+    if (isDigit(c)) { return true; }
+    if (c >= "a" and c <= "f") { return true; }
+    return c >= "A" and c <= "F";
+}
+
+pub func hexValue(c: string): int {
+    if (isDigit(c)) { return (char.fromString(c) ?? c"0").toInt() - 48; }
+    if (c >= "a" and c <= "f") { return (char.fromString(c) ?? c"a").toInt() - 87; }
+    return (char.fromString(c) ?? c"A").toInt() - 55;
+}
+
+pub func codePointToString(n: int): string {
+    return (char.of(n) ?? c"?").toString();
+}
+
+## Decodes the backslash escapes of a non-raw string body.
+pub func decodeEscapes(body: string, line: int): string {
+    let cs = body.chars();
+    let n = cs.len();
+    var out: list[string] = [];
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        if (c != "\\" or i + 1 >= n) {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let e = cs[i + 1];
+        i += 2;
+        if (e == "n") { out.push("\n"); }
+        else if (e == "t") { out.push("\t"); }
+        else if (e == "r") { out.push("\r"); }
+        else if (e == "\\") { out.push("\\"); }
+        else if (e == "'") { out.push("'"); }
+        else if (e == "\"") { out.push("\""); }
+        else if (e == "\n") { }
+        else if (e == "a") { out.push(codePointToString(7)); }
+        else if (e == "b") { out.push(codePointToString(8)); }
+        else if (e == "f") { out.push(codePointToString(12)); }
+        else if (e == "v") { out.push(codePointToString(11)); }
+        else if (e >= "0" and e <= "7") {
+            var v = hexValue(e);
+            var k = 0;
+            while (k < 2 and i < n and cs[i] >= "0" and cs[i] <= "7") {
+                v = v * 8 + hexValue(cs[i]);
+                i += 1;
+                k += 1;
+            }
+            out.push(codePointToString(v));
+        } else if (e == "x" or e == "u" or e == "U") {
+            let want = if (e == "x") { 2 } else if (e == "u") { 4 } else { 8 };
+            var v = 0;
+            var k = 0;
+            while (k < want) {
+                if (i >= n or !isHexDigit(cs[i])) {
+                    throw SyntaxErr(i"truncated \\{$ e $} escape", line);
+                }
+                v = v * 16 + hexValue(cs[i]);
+                i += 1;
+                k += 1;
+            }
+            out.push(codePointToString(v));
+        } else {
+            out.push("\\");
+            out.push(e);
+        }
+    }
+    return out.join("");
+}
+
+pub class Lexer {
+    let src: list[string];
+    var pos: int = 0;
+    var line: int = 1;
+    var depth: int = 0;
+    var atLineStart: bool = true;
+    var indents: list[int] = [0];
+    var toks: list[Token] = [];
+
+    new(text: string) {
+        this.src = text.chars();
+    }
+
+    func peekc(off: int): string {
+        let i = this.pos + off;
+        if (i < this.src.len()) {
+            return this.src[i];
+        }
+        return "";
+    }
+
+    func emit(kind: int, text: string, line: int): void {
+        this.toks.push(Token(kind = kind, text = text, line = line));
+    }
+
+    func lastKind(): int {
+        if (this.toks.len() == 0) {
+            return TK_NEWLINE;
+        }
+        return this.toks[this.toks.len() - 1].kind;
+    }
+
+    pub modifier func tokenize(): list[Token] {
+        let n = this.src.len();
+        while (true) {
+            if (this.atLineStart and this.depth == 0) {
+                if (!this.readIndent()) {
+                    break;
+                }
+            }
+            if (this.pos >= n) {
+                break;
+            }
+            let c = this.src[this.pos];
+            if (c == " " or c == "\t" or c == "\r" or c == "\u{c}") {
+                this.pos += 1;
+            } else if (c == "#") {
+                while (this.pos < n and this.src[this.pos] != "\n") {
+                    this.pos += 1;
+                }
+            } else if (c == "\n") {
+                if (this.depth == 0) {
+                    if (this.lastKind() != TK_NEWLINE) {
+                        this.emit(TK_NEWLINE, "", this.line);
+                    }
+                    this.atLineStart = true;
+                }
+                this.pos += 1;
+                this.line += 1;
+            } else if (c == "\\" and this.peekc(1) == "\n") {
+                this.pos += 2;
+                this.line += 1;
+            } else if (c == "\\" and this.peekc(1) == "\r" and this.peekc(2) == "\n") {
+                this.pos += 3;
+                this.line += 1;
+            } else if (isDigit(c) or (c == "." and isDigit(this.peekc(1)))) {
+                this.readNumber();
+            } else if (isIdentStart(c)) {
+                this.readNameOrString();
+            } else if (c == "'" or c == "\"") {
+                this.readString("");
+            } else {
+                this.readOp();
+            }
+        }
+        if (this.lastKind() != TK_NEWLINE) {
+            this.emit(TK_NEWLINE, "", this.line);
+        }
+        while (this.indents.len() > 1) {
+            this.indents.pop();
+            this.emit(TK_DEDENT, "", this.line);
+        }
+        this.emit(TK_EOF, "", this.line);
+        return this.toks;
+    }
+
+    ## Measures the indentation of a logical line and emits INDENT/DEDENT.
+    ## Returns false at end of input.
+    modifier func readIndent(): bool {
+        let n = this.src.len();
+        while (true) {
+            var col = 0;
+            while (this.pos < n) {
+                let c = this.src[this.pos];
+                if (c == " ") {
+                    col += 1;
+                } else if (c == "\t") {
+                    col = (col / 8 + 1) * 8;
+                } else if (c == "\u{c}") {
+                    col = 0;
+                } else {
+                    break;
+                }
+                this.pos += 1;
+            }
+            if (this.pos >= n) {
+                return false;
+            }
+            let c = this.src[this.pos];
+            if (c == "\n" or c == "\r" or c == "#") {
+                while (this.pos < n and this.src[this.pos] != "\n") {
+                    this.pos += 1;
+                }
+                if (this.pos < n) {
+                    this.pos += 1;
+                    this.line += 1;
+                }
+                continue;
+            }
+            let cur = this.indents[this.indents.len() - 1];
+            if (col > cur) {
+                this.indents.push(col);
+                this.emit(TK_INDENT, "", this.line);
+            } else if (col < cur) {
+                while (col < this.indents[this.indents.len() - 1]) {
+                    this.indents.pop();
+                    this.emit(TK_DEDENT, "", this.line);
+                }
+                if (col != this.indents[this.indents.len() - 1]) {
+                    throw SyntaxErr("unindent does not match any outer indentation level", this.line);
+                }
+            }
+            this.atLineStart = false;
+            return true;
+        }
+        return false;
+    }
+
+    modifier func readNumber(): void {
+        let n = this.src.len();
+        let c = this.src[this.pos];
+        let nx = this.peekc(1);
+        if (c == "0" and (nx == "x" or nx == "X" or nx == "o" or nx == "O" or nx == "b" or nx == "B")) {
+            let base = if (nx == "x" or nx == "X") { 16 } else if (nx == "o" or nx == "O") { 8 } else { 2 };
+            this.pos += 2;
+            var digits: list[string] = [];
+            while (this.pos < n) {
+                let d = this.src[this.pos];
+                if (d == "_") {
+                    this.pos += 1;
+                    continue;
+                }
+                if (!isHexDigit(d)) {
+                    break;
+                }
+                if (hexValue(d) >= base) {
+                    throw SyntaxErr(i"invalid digit '{$ d $}' in number literal", this.line);
+                }
+                digits.push(d);
+                this.pos += 1;
+            }
+            if (digits.len() == 0) {
+                throw SyntaxErr("invalid number literal", this.line);
+            }
+            # Encode as "0x..." so the parser can convert (including big values).
+            let prefix = if (base == 16) { "0x" } else if (base == 8) { "0o" } else { "0b" };
+            this.emit(TK_INT, prefix + digits.join(""), this.line);
+            return;
+        }
+        var text: list[string] = [];
+        var isFloat = false;
+        while (this.pos < n and (isDigit(this.src[this.pos]) or this.src[this.pos] == "_")) {
+            if (this.src[this.pos] != "_") {
+                text.push(this.src[this.pos]);
+            }
+            this.pos += 1;
+        }
+        if (this.pos < n and this.src[this.pos] == ".") {
+            isFloat = true;
+            text.push(".");
+            this.pos += 1;
+            while (this.pos < n and (isDigit(this.src[this.pos]) or this.src[this.pos] == "_")) {
+                if (this.src[this.pos] != "_") {
+                    text.push(this.src[this.pos]);
+                }
+                this.pos += 1;
+            }
+        }
+        if (this.pos < n and (this.src[this.pos] == "e" or this.src[this.pos] == "E")) {
+            let save = this.pos;
+            var exp: list[string] = ["e"];
+            this.pos += 1;
+            if (this.pos < n and (this.src[this.pos] == "+" or this.src[this.pos] == "-")) {
+                exp.push(this.src[this.pos]);
+                this.pos += 1;
+            }
+            if (this.pos < n and isDigit(this.src[this.pos])) {
+                while (this.pos < n and (isDigit(this.src[this.pos]) or this.src[this.pos] == "_")) {
+                    if (this.src[this.pos] != "_") {
+                        exp.push(this.src[this.pos]);
+                    }
+                    this.pos += 1;
+                }
+                isFloat = true;
+                text.push(exp.join(""));
+            } else {
+                this.pos = save;
+            }
+        }
+        if (this.pos < n and (this.src[this.pos] == "j" or this.src[this.pos] == "J")) {
+            throw SyntaxErr("complex numbers are not supported by loup-python", this.line);
+        }
+        let joined = text.join("");
+        if (isFloat) {
+            let t = if (joined.startsWith(".")) { "0" + joined } else { joined };
+            this.emit(TK_FLOAT, t, this.line);
+        } else {
+            if (joined.len() > 1 and joined.startsWith("0")) {
+                var allZero = true;
+                for (d in joined.chars()) {
+                    if (d != "0") { allZero = false; }
+                }
+                if (!allZero) {
+                    throw SyntaxErr("leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers", this.line);
+                }
+            }
+            this.emit(TK_INT, joined, this.line);
+        }
+    }
+
+    modifier func readNameOrString(): void {
+        let n = this.src.len();
+        let start = this.pos;
+        while (this.pos < n and isIdentChar(this.src[this.pos])) {
+            this.pos += 1;
+        }
+        let word: string = this.src.slice(start, this.pos).join("");
+        if (this.pos < n and (this.src[this.pos] == "'" or this.src[this.pos] == "\"")) {
+            let low = word.toLowerCase();
+            if (low == "r" or low == "b" or low == "f" or low == "u" or low == "rb" or low == "br" or low == "fr" or low == "rf") {
+                this.readString(low);
+                return;
+            }
+        }
+        this.emit(TK_NAME, word, this.line);
+    }
+
+    modifier func readString(prefix: string): void {
+        let n = this.src.len();
+        let startLine = this.line;
+        let q = this.src[this.pos];
+        let raw = prefix.contains("r");
+        let isF = prefix.contains("f");
+        let isB = prefix.contains("b");
+        var triple = false;
+        if (this.peekc(1) == q and this.peekc(2) == q) {
+            triple = true;
+            this.pos += 3;
+        } else {
+            this.pos += 1;
+        }
+        var body: list[string] = [];
+        while (true) {
+            if (this.pos >= n) {
+                throw SyntaxErr("unterminated string literal", startLine);
+            }
+            let c = this.src[this.pos];
+            if (c == "\\") {
+                if (this.pos + 1 >= n) {
+                    throw SyntaxErr("unterminated string literal", startLine);
+                }
+                let e = this.src[this.pos + 1];
+                body.push(c);
+                body.push(e);
+                if (e == "\n") {
+                    this.line += 1;
+                }
+                this.pos += 2;
+                continue;
+            }
+            if (c == q) {
+                if (!triple) {
+                    this.pos += 1;
+                    break;
+                }
+                if (this.peekc(1) == q and this.peekc(2) == q) {
+                    this.pos += 3;
+                    break;
+                }
+            }
+            if (c == "\n") {
+                if (!triple) {
+                    throw SyntaxErr("unterminated string literal", startLine);
+                }
+                this.line += 1;
+            }
+            body.push(c);
+            this.pos += 1;
+        }
+        var text = body.join("");
+        if (isF) {
+            let kind = if (raw) { TK_RFSTRING } else { TK_FSTRING };
+            this.emit(kind, text, startLine);
+            return;
+        }
+        if (!raw) {
+            text = decodeEscapes(text, startLine);
+        }
+        let kind = if (isB) { TK_BYTES } else { TK_STRING };
+        this.emit(kind, text, startLine);
+    }
+
+    modifier func readOp(): void {
+        let c = this.src[this.pos];
+        let c2 = c + this.peekc(1);
+        let c3 = c2 + this.peekc(2);
+        if (c3 == "**=" or c3 == "//=" or c3 == ">>=" or c3 == "<<=" or c3 == "...") {
+            this.emit(TK_OP, c3, this.line);
+            this.pos += 3;
+            return;
+        }
+        if (c2 == "**" or c2 == "//" or c2 == "<<" or c2 == ">>" or c2 == "<=" or c2 == ">="
+            or c2 == "==" or c2 == "!=" or c2 == "->" or c2 == "+=" or c2 == "-=" or c2 == "*="
+            or c2 == "/=" or c2 == "%=" or c2 == "&=" or c2 == "|=" or c2 == "^=" or c2 == ":="
+            or c2 == "@=") {
+            this.emit(TK_OP, c2, this.line);
+            this.pos += 2;
+            return;
+        }
+        if (c == "(" or c == "[" or c == "{") {
+            this.depth += 1;
+        } else if (c == ")" or c == "]" or c == "}") {
+            if (this.depth > 0) {
+                this.depth -= 1;
+            }
+        }
+        if ("+-*/%@&|^~<>()[]{},:.;=".contains(c)) {
+            this.emit(TK_OP, c, this.line);
+            this.pos += 1;
+            return;
+        }
+        throw SyntaxErr(i"invalid character '{$ c $}'", this.line);
+    }
+}
+
+pub func tokenize(text: string): list[Token] {
+    let lx = Lexer(text);
+    var toks: list[Token] = [];
+    safe {
+        toks = lx.tokenize();
+    }
+    return toks;
+}

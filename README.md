@@ -1,0 +1,157 @@
+# loup-python
+
+A Python 3 interpreter written in [Loup](https://code-craft.ai/references/loup).
+It runs a large subset of Python 3.15: the language, the builtin types, and
+part of the standard library. Output is checked line for line against CPython
+3.15.
+
+It compiles to bytecode after CPython's design and runs it on a VM, with a
+tree-walking evaluator for the parts the compiler does not cover yet.
+Generators are paused bytecode frames. CPython cannot be embedded in Loup,
+so everything is reimplemented: the lexer, parser, compiler, object model,
+big integers, string formatting, a regular expression engine and the
+library modules. loup-python is built as a native executable.
+
+## Quick start
+
+You need the self-hosted Loup 1.35.0 toolchain: the `loup` driver with
+`loup-build` and `loup-llvm`. Stage0 (`loup-bootstrap`) is not supported.
+
+```sh
+LOUP=/path/to/prefix/bin/loup tools/build_native.sh   # build build/loup-python
+bin/loup-python script.py arg1 arg2                   # run a script
+loup run src/main.loup script.py arg1 arg2            # interpret the sources instead
+```
+
+`bin/loup-python` runs `build/loup-python` when it is newer than every file
+in `src/`. Otherwise it falls back to `loup run`, using `$LOUP` or `loup` on
+PATH. `LOUP_PYTHON_VM=0` runs everything except generators on the tree
+walker.
+
+`sys.argv`, stdin and stdout, the exit status, uncaught tracebacks and
+`sys.exit` all behave as they do under CPython.
+
+## What works
+
+- **Language**
+  - Functions: closures, `nonlocal`/`global`, default, keyword-only and
+    positional-only parameters, `*args`/`**kwargs`, decorators, lambdas.
+  - Classes: multiple inheritance with C3 MRO, `super()`, properties,
+    descriptors, `__slots__`, `__init_subclass__`, `__class_getitem__`,
+    `__mro_entries__`, operator overloading.
+  - Generators (`send`, `throw`, `close`, `yield from`), comprehensions and
+    generator expressions.
+  - Exceptions with chaining (`from`, `__cause__`, `__context__`) and
+    CPython-style tracebacks.
+  - `with`, `match` (structural pattern matching), the walrus operator,
+    f-strings (including `=` and format specs), and `exec`/`eval`.
+  - Imports: local modules, packages and relative imports, plus a live
+    `sys.modules`.
+- **Types**
+  - `int` has arbitrary precision. CPython's `float` division, modulo, `repr`
+    and hash are reproduced, and int/float comparisons are exact.
+  - Also `str`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `slice`
+    and `bool`, plus the builtin exception hierarchy.
+- **Native modules** (written in Loup): `math`, `sys`, `time`, and the private
+  helpers `_random`, `_os`, `_io` and `_regex`.
+- **Loup extension modules**: Python code can import modules written in Loup
+  and call them like any Python module. Plain typed Loup functions and
+  classes get generated bindings, and a low-level interface covers the rest
+  ([specs/loup-extensions.md](specs/loup-extensions.md)). Extensions are
+  built into the binary; list them in `src/ext/extensions.txt`.
+- **Library modules** (written in Python, in `lib/` and embedded at build time):
+
+  | Module | Notes |
+  |---|---|
+  | `re` | Own backtracking engine: lookaround, backreferences, atomic groups, possessive quantifiers, conditionals, inline flags |
+  | `collections`, `collections.abc` | `deque`, `defaultdict`, `OrderedDict`, `Counter`, `namedtuple`, `ChainMap`, `UserDict`/`UserList`/`UserString`; every ABC with its mixins, `register` and structural checks |
+  | `dataclasses` | `field`, `InitVar`, `KW_ONLY`, `frozen`, `order`, `asdict`, `replace`, `make_dataclass` |
+  | `enum` | `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `auto`, `unique`, `verify` |
+  | `typing` | Aliases, `TypeVar`, `Generic`, `Protocol`, `NamedTuple`, `TypedDict`, `get_type_hints` |
+  | `functools`, `itertools`, `operator` | Most of each module |
+  | `json` | `dumps`/`loads`/`dump`/`load` with CPython's formatting and error messages |
+  | `random` | Mersenne Twister: same sequences as CPython for int seeds |
+  | `heapq`, `bisect`, `copy`, `abc`, `types`, `string`, `textwrap` | |
+  | `warnings` | Filters, `catch_warnings`, `@deprecated`; CPython's output format and default filters |
+  | `os`, `os.path` (`posixpath`), `io` | Files, directories and environment variables. No process control and no `stat` |
+  | `__future__` | |
+
+The full list of behaviors and known differences is in
+[specs/python-subset.md](specs/python-subset.md).
+
+## What does not work
+
+- `async`/`await` and `except*`.
+- `bytes`, `bytearray` and `complex`. A `b"..."` literal is read as `str`.
+- Metaclasses: `metaclass=` is accepted and ignored.
+- Modules not in the list above, such as `datetime`, `pathlib`, `argparse`,
+  `subprocess` and `threading`.
+- Speed. Native builds are about 3 to 10 times slower than CPython on
+  compute-bound code. `loup run` is 100 to 300 times slower than that. Library
+  modules are parsed from source on every run. See
+  [Performance](#performance).
+
+## Tests
+
+```sh
+tests/run.sh --bin build/loup-python                # golden tests on the native build
+tests/run.sh --loup /path/to/prefix/bin/loup        # the same under `loup run`
+tests/run.sh --regen                                # re-record expected output with CPython 3.15
+python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
+```
+
+All 22 golden tests pass on Loup 1.35.0 three ways: the native build,
+`loup run`, and with `LOUP_PYTHON_VM=0`. See
+[usersguide/testing.md](usersguide/testing.md).
+
+## Performance
+
+Native build, Loup 1.35.0, on an Apple Silicon Mac. Times are the best of
+three runs; execution rows time the workload inside the script.
+
+| Workload | CPython 3.12 | CPython 3.15 | loup-python | vs 3.12 |
+|---|---|---|---|---|
+| `fib(20)`, recursive | 0.58 ms | 0.43 ms | 3.2 ms | ~5.5x |
+| 100k-iteration arithmetic loop | 7.2 ms | 5.6 ms | 21 ms | ~3x |
+| The same loop inside a function | 4.1 ms | 3.0 ms | 15 ms | ~4x |
+| Counting 18k words in a dict | 2.1 ms | 1.8 ms | 11 ms | ~5.5x |
+| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 5.1 ms | 4.5 ms | 48 ms | ~9.5x |
+| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.18 ms | | 1.3 ms | ~7x |
+| Startup: `print(1)` | 15 ms | 12 ms | 2.6 ms | faster |
+| Startup with `import typing, dataclasses, enum, collections` | 26 ms | 17 ms | 37 ms | ~1.4x |
+
+Generators are slowest because their yield-free statements still run on
+the tree walker. Most of the remaining time is in Loup's runtime (an
+allocation for every int, atomic reference counts, an address registry)
+rather than in the interpreter's own code; see
+[usersguide/loup-notes.md](usersguide/loup-notes.md) #18 and #19. Under
+`loup run` (1.35.0), `fib(20)` takes 1.5 s and the arithmetic loop 6.6 s.
+
+## Layout
+
+```text
+src/        the interpreter (Loup); main.loup is the entry point
+src/ext/    Loup extension modules and their generated registry and glue
+lib/        library modules written in Python, embedded into src/pylib.loup
+tools/      build_native.sh, embed_pylib.py (regenerates src/pylib.loup), fuzz_regex.py
+tests/      golden tests: cases/*.py, expected/*.out, run.sh
+bin/        loup-python launcher (native build, else `loup run`)
+build/      the native executable (tools/build_native.sh; not checked in)
+specs/      the supported Python subset and its deviations from CPython
+usersguide/ architecture, Loup toolchain notes, testing, coding standards
+```
+
+After editing anything in `lib/`, run `python3 tools/embed_pylib.py`.
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md): orientation for contributors and agents.
+- [usersguide/architecture.md](usersguide/architecture.md): how the
+  interpreter is organized.
+- [usersguide/loup-notes.md](usersguide/loup-notes.md): Loup toolchain issues
+  this code works around.
+- [usersguide/testing.md](usersguide/testing.md): golden tests and fuzzing.
+- [usersguide/coding-standards.md](usersguide/coding-standards.md): the
+  standards for Loup and Python code in this repository.
+- [specs/python-subset.md](specs/python-subset.md): the supported language and
+  library, and every known deviation from CPython 3.15.

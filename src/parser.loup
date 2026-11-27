@@ -1,0 +1,2088 @@
+@mode(host.native)
+
+## Recursive-descent parser: tokens -> ast.Module. Follows the CPython 3
+## grammar for the supported subset, and runs a scope-analysis pass over every
+## function body so the runtime knows which names are local.
+
+from lexer import (Token, SyntaxErr, tokenize, decodeEscapes, hexValue,
+    TK_NAME, TK_INT, TK_FLOAT, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES,
+    TK_OP, TK_NEWLINE, TK_INDENT, TK_DEDENT, TK_EOF);
+from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
+    ImportName, FuncDef, ClassDef, Module,
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW, OP_LSHIFT,
+    OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
+    UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT,
+    CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
+    COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN,
+    PARAM_NORMAL, PARAM_STAR, PARAM_KWONLY, PARAM_DSTAR);
+
+const MAX_INT: int = 9223372036854775807;
+
+## Collects the names a function body binds, its global/nonlocal
+## declarations, and whether it contains `yield`.
+class Analyzer {
+    pub var assigned: set[string] = {};
+    pub var globalsDecl: set[string] = {};
+    pub var nonlocalsDecl: set[string] = {};
+    pub var flags: set[string] = {};
+
+    pub func stmts(body: list[Stmt]): void {
+        for (s in body) {
+            this.stmt(s);
+        }
+    }
+
+    pub func stmt(s: Stmt): void {
+        match s {
+            Stmt.ExprS(e, _) => { this.expr(e); },
+            Stmt.Assign(targets, value, _) => {
+                for (t in targets) {
+                    this.target(t);
+                }
+                this.expr(value);
+            },
+            Stmt.AugAssign(target, _, value, _) => {
+                this.target(target);
+                this.expr(value);
+            },
+            Stmt.AnnAssign(target, _, value, _) => {
+                match value {
+                    Some(v) => {
+                        this.target(target);
+                        this.expr(v);
+                    },
+                    None => {},
+                }
+            },
+            Stmt.If(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.While(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.For(target, iter, body, orelse, _) => {
+                this.target(target);
+                this.expr(iter);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.Return(value, _) => {
+                match value {
+                    Some(v) => { this.expr(v); },
+                    None => {},
+                }
+            },
+            Stmt.FuncDefS(fd, decorators, _) => {
+                this.assigned.add(fd.name);
+                for (d in decorators) {
+                    this.expr(d);
+                }
+                for (p in fd.params) {
+                    match p {
+                        Param.P(_, dflt, _) => {
+                            match dflt {
+                                Some(d) => { this.expr(d); },
+                                None => {},
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.ClassDefS(cd, decorators, _) => {
+                this.assigned.add(cd.name);
+                for (d in decorators) {
+                    this.expr(d);
+                }
+                for (b in cd.bases) {
+                    this.expr(b);
+                }
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.stmts(body);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(typ, name, hbody, _) => {
+                            match typ {
+                                Some(t) => { this.expr(t); },
+                                None => {},
+                            }
+                            if (name != "") {
+                                this.assigned.add(name);
+                            }
+                            this.stmts(hbody);
+                        },
+                    }
+                }
+                this.stmts(orelse);
+                this.stmts(finalbody);
+            },
+            Stmt.Raise(exc, cause, _) => {
+                match exc {
+                    Some(e) => { this.expr(e); },
+                    None => {},
+                }
+                match cause {
+                    Some(e) => { this.expr(e); },
+                    None => {},
+                }
+            },
+            Stmt.Match(subject, cases, _) => {
+                this.expr(subject);
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(pat, guard, body, _) => {
+                            this.pattern(pat);
+                            this.optExpr(guard);
+                            this.stmts(body);
+                        },
+                    }
+                }
+            },
+            Stmt.Global(names, _) => {
+                for (n in names) {
+                    this.globalsDecl.add(n);
+                }
+            },
+            Stmt.Nonlocal(names, _) => {
+                for (n in names) {
+                    this.nonlocalsDecl.add(n);
+                }
+            },
+            Stmt.Import(names, _) => {
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            if (asname != "") {
+                                this.assigned.add(asname);
+                            } else {
+                                this.assigned.add(name.split(".")[0]);
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.ImportFrom(_, names, _, _) => {
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            if (asname != "") {
+                                this.assigned.add(asname);
+                            } else {
+                                this.assigned.add(name);
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.Assert(test, msg, _) => {
+                this.expr(test);
+                match msg {
+                    Some(m) => { this.expr(m); },
+                    None => {},
+                }
+            },
+            Stmt.Delete(targets, _) => {
+                for (t in targets) {
+                    this.target(t);
+                }
+            },
+            Stmt.With(items, body, _) => {
+                for (it in items) {
+                    match it {
+                        WithItem.W(ctx, target) => {
+                            this.expr(ctx);
+                            match target {
+                                Some(t) => { this.target(t); },
+                                None => {},
+                            }
+                        },
+                    }
+                }
+                this.stmts(body);
+            },
+            _ => {},
+        }
+    }
+
+    pub func target(e: Expr): void {
+        match e {
+            Expr.Name(id, _) => { this.assigned.add(id); },
+            Expr.TupleLit(elts) => {
+                for (x in elts) {
+                    this.target(x);
+                }
+            },
+            Expr.ListLit(elts) => {
+                for (x in elts) {
+                    this.target(x);
+                }
+            },
+            Expr.Starred(v) => { this.target(v); },
+            Expr.Attribute(obj, _, _) => { this.expr(obj); },
+            Expr.Subscript(obj, index, _) => {
+                this.expr(obj);
+                this.expr(index);
+            },
+            _ => {},
+        }
+    }
+
+    pub func exprs(es: list[Expr]): void {
+        for (e in es) {
+            this.expr(e);
+        }
+    }
+
+    pub func optExpr(e: Option[Expr]): void {
+        match e {
+            Some(x) => { this.expr(x); },
+            None => {},
+        }
+    }
+
+    ## Walks an expression for `yield` and `:=` (which bind in this scope).
+    pub func expr(e: Expr): void {
+        match e {
+            Expr.BinOp(_, l, r, _) => {
+                this.expr(l);
+                this.expr(r);
+            },
+            Expr.UnaryOp(_, x, _) => { this.expr(x); },
+            Expr.BoolOp(_, values) => { this.exprs(values); },
+            Expr.Compare(l, _, rights, _) => {
+                this.expr(l);
+                this.exprs(rights);
+            },
+            Expr.Call(callee, args, _) => {
+                this.expr(callee);
+                for (a in args) {
+                    match a {
+                        Arg.Pos(x) => { this.expr(x); },
+                        Arg.Star(x) => { this.expr(x); },
+                        Arg.Kw(_, x) => { this.expr(x); },
+                        Arg.DStar(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Attribute(obj, _, _) => { this.expr(obj); },
+            Expr.Subscript(obj, index, _) => {
+                this.expr(obj);
+                this.expr(index);
+            },
+            Expr.Slice(lo, hi, st) => {
+                this.optExpr(lo);
+                this.optExpr(hi);
+                this.optExpr(st);
+            },
+            Expr.ListLit(elts) => { this.exprs(elts); },
+            Expr.TupleLit(elts) => { this.exprs(elts); },
+            Expr.SetLit(elts) => { this.exprs(elts); },
+            Expr.DictLit(items) => {
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            this.expr(k);
+                            this.expr(v);
+                        },
+                        DictItem.Splat(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Starred(v) => { this.expr(v); },
+            Expr.IfExp(t, b, o) => {
+                this.expr(t);
+                this.expr(b);
+                this.expr(o);
+            },
+            Expr.Comp(_, elt, value, gens, _) => {
+                this.expr(elt);
+                this.optExpr(value);
+                for (g in gens) {
+                    match g {
+                        CompFor.For(_, iter, ifs) => {
+                            this.expr(iter);
+                            this.exprs(ifs);
+                        },
+                    }
+                }
+            },
+            Expr.FString(parts) => { this.exprs(parts); },
+            Expr.Formatted(v, _, spec) => {
+                this.expr(v);
+                this.optExpr(spec);
+            },
+            Expr.NamedExpr(name, v) => {
+                this.assigned.add(name);
+                this.expr(v);
+            },
+            Expr.Yield(v, _) => {
+                this.flags.add("gen");
+                this.optExpr(v);
+            },
+            Expr.YieldFrom(v, _) => {
+                this.flags.add("gen");
+                this.expr(v);
+            },
+            _ => {},
+        }
+    }
+
+    pub func pattern(pat: Pattern): void {
+        match pat {
+            Pattern.PCapture(name) => { this.assigned.add(name); },
+            Pattern.PStar(name) => {
+                if (name != "") {
+                    this.assigned.add(name);
+                }
+            },
+            Pattern.PSeq(items) => {
+                for (x in items) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.PMap(_, vals, rest) => {
+                for (x in vals) {
+                    this.pattern(x);
+                }
+                if (rest != "") {
+                    this.assigned.add(rest);
+                }
+            },
+            Pattern.PClass(_, args, _, kwPats) => {
+                for (x in args) {
+                    this.pattern(x);
+                }
+                for (x in kwPats) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.POr(alts) => {
+                for (x in alts) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.PAs(inner, name) => {
+                this.pattern(inner);
+                this.assigned.add(name);
+            },
+            _ => {},
+        }
+    }
+}
+
+pub func stmtHasYield(s: Stmt): bool {
+    let an = Analyzer();
+    an.stmt(s);
+    return an.flags.contains("gen");
+}
+
+pub func exprHasYield(e: Expr): bool {
+    let an = Analyzer();
+    an.expr(e);
+    return an.flags.contains("gen");
+}
+
+## Wraps every statement of a generator body that contains `yield` in
+## Stmt.YieldStmt, recursing into the bodies of compound statements.
+pub func markYields(body: list[Stmt]): list[Stmt] {
+    var out: list[Stmt] = [];
+    for (s in body) {
+        if (!stmtHasYield(s)) {
+            out.push(s);
+            continue;
+        }
+        let inner = match s {
+            Stmt.If(test, b, o, ln) => Stmt.If(test_ = test, body_ = markYields(b), orelse_ = markYields(o), line_ = ln),
+            Stmt.While(test, b, o, ln) => Stmt.While(test_ = test, body_ = markYields(b), orelse_ = markYields(o), line_ = ln),
+            Stmt.For(t, it, b, o, ln) => Stmt.For(target_ = t, iter_ = it, body_ = markYields(b), orelse_ = markYields(o), line_ = ln),
+            Stmt.With(items, b, ln) => Stmt.With(items_ = items, body_ = markYields(b), line_ = ln),
+            Stmt.Match(subj, cases, ln) => {
+                var ncs: list[MatchCase] = [];
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(pat, guard, cb, cl) => {
+                            ncs.push(MatchCase.C(pat_ = pat, guard_ = guard, body_ = markYields(cb), line_ = cl));
+                        },
+                    }
+                }
+                Stmt.Match(subject_ = subj, cases_ = ncs, line_ = ln)
+            },
+            Stmt.Try(b, hs, o, f, ln) => {
+                var nhs: list[Handler] = [];
+                for (h in hs) {
+                    match h {
+                        Handler.H(typ, nm, hb, hl) => {
+                            nhs.push(Handler.H(typ_ = typ, name_ = nm, body_ = markYields(hb), line_ = hl));
+                        },
+                    }
+                }
+                Stmt.Try(body_ = markYields(b), handlers_ = nhs, orelse_ = markYields(o), finalbody_ = markYields(f), line_ = ln)
+            },
+            _ => s,
+        };
+        out.push(Stmt.YieldStmt(s_ = inner, line_ = 0));
+    }
+    return out;
+}
+
+pub func makeFuncDef(name: string, params: list[Param], rawBody: list[Stmt], isLambda: bool, line: int): FuncDef {
+    let an = Analyzer();
+    an.stmts(rawBody);
+    let body = if (an.flags.contains("gen")) { markYields(rawBody) } else { rawBody };
+    var locals: set[string] = {};
+    for (p in params) {
+        match p {
+            Param.P(pname, _, _) => { locals.add(pname); },
+        }
+    }
+    for (n in an.assigned) {
+        if (!an.globalsDecl.contains(n) and !an.nonlocalsDecl.contains(n)) {
+            locals.add(n);
+        }
+    }
+    let fd = FuncDef(
+        name = name,
+        params = params,
+        body = body,
+        isLambda = isLambda,
+        isGen = an.flags.contains("gen"),
+        locals = locals,
+        globalsDecl = an.globalsDecl,
+        nonlocalsDecl = an.nonlocalsDecl,
+        line = line
+    );
+    return fd;
+}
+
+pub class Parser {
+    let toks: list[Token];
+    var annNames: list[string] = [];
+    var annExprs: list[Expr] = [];
+    var p: int = 0;
+    let keywords: set[string];
+
+    new(toks: list[Token]) {
+        this.toks = toks;
+        this.keywords = {"False", "None", "True", "and", "as", "assert", "async", "await",
+            "break", "class", "continue", "def", "del", "elif", "else", "except",
+            "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+            "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with",
+            "yield"};
+    }
+
+    # ---------------------------------------------------------------- tokens
+
+    func tok(): Token {
+        return this.toks[this.p];
+    }
+
+    func line(): int {
+        return this.toks[this.p].line;
+    }
+
+    func kind(): int {
+        return this.toks[this.p].kind;
+    }
+
+    func at(op: string): bool {
+        let t = this.toks[this.p];
+        return t.kind == TK_OP and t.text == op;
+    }
+
+    func atNext(op: string): bool {
+        if (this.p + 1 >= this.toks.len()) {
+            return false;
+        }
+        let t = this.toks[this.p + 1];
+        return t.kind == TK_OP and t.text == op;
+    }
+
+    func atKw(kw: string): bool {
+        let t = this.toks[this.p];
+        return t.kind == TK_NAME and t.text == kw;
+    }
+
+    func describe(): string {
+        let t = this.tok();
+        if (t.kind == TK_NEWLINE) { return "newline"; }
+        if (t.kind == TK_EOF) { return "end of file"; }
+        if (t.kind == TK_INDENT) { return "indent"; }
+        if (t.kind == TK_DEDENT) { return "dedent"; }
+        return i"'{$ t.text $}'";
+    }
+
+    modifier func advance(): Token {
+        let t = this.toks[this.p];
+        if (this.p < this.toks.len() - 1) {
+            this.p += 1;
+        }
+        return t;
+    }
+
+    modifier func accept(op: string): bool {
+        if (this.at(op)) {
+            this.advance();
+            return true;
+        }
+        return false;
+    }
+
+    modifier func acceptKw(kw: string): bool {
+        if (this.atKw(kw)) {
+            this.advance();
+            return true;
+        }
+        return false;
+    }
+
+    modifier func expect(op: string): void {
+        if (!this.accept(op)) {
+            throw SyntaxErr(i"invalid syntax: expected '{$ op $}', found {$ this.describe() $}", this.line());
+        }
+    }
+
+    modifier func expectKw(kw: string): void {
+        if (!this.acceptKw(kw)) {
+            throw SyntaxErr(i"invalid syntax: expected '{$ kw $}', found {$ this.describe() $}", this.line());
+        }
+    }
+
+    modifier func expectName(): string {
+        let t = this.tok();
+        if (t.kind != TK_NAME or this.keywords.contains(t.text)) {
+            throw SyntaxErr(i"invalid syntax: expected a name, found {$ this.describe() $}", t.line);
+        }
+        this.advance();
+        return t.text;
+    }
+
+    modifier func expectNewline(): void {
+        if (this.kind() == TK_NEWLINE) {
+            this.advance();
+            return;
+        }
+        if (this.kind() == TK_EOF) {
+            return;
+        }
+        throw SyntaxErr(i"invalid syntax: unexpected {$ this.describe() $}", this.line());
+    }
+
+    # ------------------------------------------------------------ statements
+
+    pub modifier func parseModule(): list[Stmt] {
+        var body: list[Stmt] = [];
+        while (this.kind() != TK_EOF) {
+            if (this.kind() == TK_NEWLINE) {
+                this.advance();
+                continue;
+            }
+            if (this.kind() == TK_INDENT) {
+                throw SyntaxErr("unexpected indent", this.line());
+            }
+            for (s in this.parseStatement()) {
+                body.push(s);
+            }
+        }
+        return body;
+    }
+
+    modifier func parseStatement(): list[Stmt] {
+        let ln = this.line();
+        if (this.atKw("def")) { return [this.parseFuncDef([], ln)]; }
+        if (this.atKw("class")) { return [this.parseClassDef([], ln)]; }
+        if (this.atKw("if")) { return [this.parseIf()]; }
+        if (this.atKw("while")) { return [this.parseWhile()]; }
+        if (this.atKw("for")) { return [this.parseFor()]; }
+        if (this.atKw("try")) { return [this.parseTry()]; }
+        if (this.atKw("with")) { return [this.parseWith()]; }
+        if (this.at("@")) { return [this.parseDecorated()]; }
+        if (this.atKw("match") and this.isMatchStatement()) { return [this.parseMatch()]; }
+        if (this.atKw("async")) {
+            throw SyntaxErr("async functions are not supported by loup-python", this.line());
+        }
+        return this.parseSimpleLine();
+    }
+
+    modifier func parseSuite(): list[Stmt] {
+        if (this.kind() != TK_NEWLINE) {
+            return this.parseSimpleLine();
+        }
+        this.advance();
+        if (this.kind() != TK_INDENT) {
+            throw SyntaxErr("expected an indented block", this.line());
+        }
+        this.advance();
+        var body: list[Stmt] = [];
+        while (this.kind() != TK_DEDENT and this.kind() != TK_EOF) {
+            if (this.kind() == TK_NEWLINE) {
+                this.advance();
+                continue;
+            }
+            for (s in this.parseStatement()) {
+                body.push(s);
+            }
+        }
+        if (this.kind() == TK_DEDENT) {
+            this.advance();
+        }
+        return body;
+    }
+
+    modifier func parseSimpleLine(): list[Stmt] {
+        var out: list[Stmt] = [this.parseSmall()];
+        while (this.accept(";")) {
+            if (this.kind() == TK_NEWLINE or this.kind() == TK_EOF) {
+                break;
+            }
+            out.push(this.parseSmall());
+        }
+        this.expectNewline();
+        return out;
+    }
+
+    modifier func parseNameList(): list[string] {
+        var names: list[string] = [this.expectName()];
+        while (this.accept(",")) {
+            names.push(this.expectName());
+        }
+        return names;
+    }
+
+    modifier func parseDottedName(): string {
+        var parts: list[string] = [this.expectName()];
+        while (this.accept(".")) {
+            parts.push(this.expectName());
+        }
+        return parts.join(".");
+    }
+
+    modifier func parseSmall(): Stmt {
+        let ln = this.line();
+        if (this.acceptKw("pass")) { return Stmt.Pass(line_ = ln); }
+        if (this.acceptKw("break")) { return Stmt.Break(line_ = ln); }
+        if (this.acceptKw("continue")) { return Stmt.Continue(line_ = ln); }
+        if (this.acceptKw("return")) {
+            if (this.kind() == TK_NEWLINE or this.kind() == TK_EOF or this.at(";")) {
+                return Stmt.Return(value_ = None, line_ = ln);
+            }
+            return Stmt.Return(value_ = Some(this.parseTestlistStar()), line_ = ln);
+        }
+        if (this.acceptKw("raise")) {
+            if (this.kind() == TK_NEWLINE or this.kind() == TK_EOF or this.at(";")) {
+                return Stmt.Raise(exc_ = None, cause_ = None, line_ = ln);
+            }
+            let exc = this.parseTest();
+            if (this.acceptKw("from")) {
+                let cause = this.parseTest();
+                return Stmt.Raise(exc_ = Some(exc), cause_ = Some(cause), line_ = ln);
+            }
+            return Stmt.Raise(exc_ = Some(exc), cause_ = None, line_ = ln);
+        }
+        if (this.acceptKw("global")) {
+            return Stmt.Global(names_ = this.parseNameList(), line_ = ln);
+        }
+        if (this.acceptKw("nonlocal")) {
+            return Stmt.Nonlocal(names_ = this.parseNameList(), line_ = ln);
+        }
+        if (this.acceptKw("del")) {
+            var targets: list[Expr] = [this.parseExprOrStar()];
+            while (this.accept(",")) {
+                if (this.kind() == TK_NEWLINE or this.at(";")) {
+                    break;
+                }
+                targets.push(this.parseExprOrStar());
+            }
+            return Stmt.Delete(targets_ = targets, line_ = ln);
+        }
+        if (this.acceptKw("assert")) {
+            let test = this.parseTest();
+            if (this.accept(",")) {
+                let msg = this.parseTest();
+                return Stmt.Assert(test_ = test, msg_ = Some(msg), line_ = ln);
+            }
+            return Stmt.Assert(test_ = test, msg_ = None, line_ = ln);
+        }
+        if (this.acceptKw("import")) {
+            var names: list[ImportName] = [];
+            while (true) {
+                let name = this.parseDottedName();
+                var asname = "";
+                if (this.acceptKw("as")) {
+                    asname = this.expectName();
+                }
+                names.push(ImportName.N(name_ = name, asname_ = asname));
+                if (!this.accept(",")) {
+                    break;
+                }
+            }
+            return Stmt.Import(names_ = names, line_ = ln);
+        }
+        if (this.acceptKw("from")) {
+            var level = 0;
+            while (this.at(".") or this.at("...")) {
+                level += if (this.at("...")) { 3 } else { 1 };
+                this.advance();
+            }
+            var module = "";
+            if (!this.atKw("import")) {
+                module = this.parseDottedName();
+            }
+            this.expectKw("import");
+            var names: list[ImportName] = [];
+            if (this.accept("*")) {
+                names.push(ImportName.N(name_ = "*", asname_ = ""));
+                return Stmt.ImportFrom(module_ = module, names_ = names, level_ = level, line_ = ln);
+            }
+            let paren = this.accept("(");
+            while (true) {
+                if (paren and this.at(")")) {
+                    break;
+                }
+                let name = this.expectName();
+                var asname = "";
+                if (this.acceptKw("as")) {
+                    asname = this.expectName();
+                }
+                names.push(ImportName.N(name_ = name, asname_ = asname));
+                if (!this.accept(",")) {
+                    break;
+                }
+            }
+            if (paren) {
+                this.expect(")");
+            }
+            return Stmt.ImportFrom(module_ = module, names_ = names, level_ = level, line_ = ln);
+        }
+        return this.parseExprStatement();
+    }
+
+    modifier func parseExprStatement(): Stmt {
+        let ln = this.line();
+        let first = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
+        if (this.at(":")) {
+            this.advance();
+            let ann = this.parseTest();
+            this.checkTarget(first, ln);
+            if (this.accept("=")) {
+                let value = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
+                return Stmt.AnnAssign(target_ = first, ann_ = ann, value_ = Some(value), line_ = ln);
+            }
+            return Stmt.AnnAssign(target_ = first, ann_ = ann, value_ = None, line_ = ln);
+        }
+        let aug = this.augOp();
+        if (aug != 0) {
+            this.advance();
+            this.checkTarget(first, ln);
+            let value = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
+            return Stmt.AugAssign(target_ = first, op_ = aug, value_ = value, line_ = ln);
+        }
+        if (this.at("=")) {
+            var targets: list[Expr] = [first];
+            var value = first;
+            while (this.accept("=")) {
+                let next = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
+                if (this.at("=")) {
+                    targets.push(next);
+                } else {
+                    value = next;
+                }
+            }
+            for (t in targets) {
+                this.checkTarget(t, ln);
+            }
+            return Stmt.Assign(targets_ = targets, value_ = value, line_ = ln);
+        }
+        return Stmt.ExprS(e_ = first, line_ = ln);
+    }
+
+    func augOp(): int {
+        let t = this.tok();
+        if (t.kind != TK_OP) { return 0; }
+        return match t.text {
+            "+=" => OP_ADD,
+            "-=" => OP_SUB,
+            "*=" => OP_MUL,
+            "/=" => OP_DIV,
+            "//=" => OP_FLOORDIV,
+            "%=" => OP_MOD,
+            "**=" => OP_POW,
+            "<<=" => OP_LSHIFT,
+            ">>=" => OP_RSHIFT,
+            "|=" => OP_BITOR,
+            "^=" => OP_BITXOR,
+            "&=" => OP_BITAND,
+            "@=" => OP_MATMUL,
+            _ => 0,
+        };
+    }
+
+    func checkTarget(e: Expr, ln: int): void {
+        match e {
+            Expr.Name(_, _) => {},
+            Expr.Attribute(_, _, _) => {},
+            Expr.Subscript(_, _, _) => {},
+            Expr.TupleLit(elts) => {
+                for (x in elts) {
+                    this.checkTarget(x, ln);
+                }
+            },
+            Expr.ListLit(elts) => {
+                for (x in elts) {
+                    this.checkTarget(x, ln);
+                }
+            },
+            Expr.Starred(v) => { this.checkTarget(v, ln); },
+            Expr.Call(_, _, _) => { throw SyntaxErr("cannot assign to function call", ln); },
+            _ => { throw SyntaxErr("cannot assign to expression", ln); },
+        }
+    }
+
+    ## `match` is a soft keyword: a statement starting with it is a match
+    ## statement when its logical line ends with ':' and the next line is an
+    ## indented `case`.
+    func isMatchStatement(): bool {
+        let n = this.toks.len();
+        var i = this.p + 1;
+        if (i >= n) {
+            return false;
+        }
+        let nxt = this.toks[i];
+        if (nxt.kind == TK_OP and (nxt.text == "=" or nxt.text == ":" or nxt.text == ".")) {
+            return false;
+        }
+        var last = nxt;
+        while (i < n and this.toks[i].kind != TK_NEWLINE and this.toks[i].kind != TK_EOF) {
+            last = this.toks[i];
+            i += 1;
+        }
+        if (!(last.kind == TK_OP and last.text == ":")) {
+            return false;
+        }
+        if (i + 2 >= n) {
+            return false;
+        }
+        return this.toks[i + 1].kind == TK_INDENT and this.toks[i + 2].kind == TK_NAME and this.toks[i + 2].text == "case";
+    }
+
+    modifier func parseMatch(): Stmt {
+        let ln = this.line();
+        this.advance();
+        let subject = this.parseTestlistStar();
+        this.expect(":");
+        this.expectNewline();
+        if (this.kind() != TK_INDENT) {
+            throw SyntaxErr("expected an indented block", this.line());
+        }
+        this.advance();
+        var cases: list[MatchCase] = [];
+        while (this.kind() != TK_DEDENT and this.kind() != TK_EOF) {
+            if (this.kind() == TK_NEWLINE) {
+                this.advance();
+                continue;
+            }
+            if (!this.atKw("case")) {
+                throw SyntaxErr(i"invalid syntax: expected 'case', found {$ this.describe() $}", this.line());
+            }
+            let cl = this.line();
+            this.advance();
+            let pat = this.parsePatterns();
+            var guard: Option[Expr] = None;
+            if (this.acceptKw("if")) {
+                guard = Some(this.parseNamedTest());
+            }
+            this.expect(":");
+            let body = this.parseSuite();
+            cases.push(MatchCase.C(pat_ = pat, guard_ = guard, body_ = body, line_ = cl));
+        }
+        if (this.kind() == TK_DEDENT) {
+            this.advance();
+        }
+        return Stmt.Match(subject_ = subject, cases_ = cases, line_ = ln);
+    }
+
+    modifier func parsePatterns(): Pattern {
+        let first = this.parseStarOrPattern();
+        if (!this.at(",")) {
+            match first {
+                Pattern.PStar(_) => { return Pattern.PSeq(items_ = [first]); },
+                _ => { return first; },
+            }
+        }
+        var items: list[Pattern] = [first];
+        while (this.accept(",")) {
+            if (this.at(":") or this.atKw("if")) {
+                break;
+            }
+            items.push(this.parseStarOrPattern());
+        }
+        return Pattern.PSeq(items_ = items);
+    }
+
+    modifier func parseStarOrPattern(): Pattern {
+        if (this.accept("*")) {
+            let name = this.expectName();
+            return Pattern.PStar(name_ = if (name == "_") { "" } else { name });
+        }
+        return this.parsePattern();
+    }
+
+    modifier func parsePattern(): Pattern {
+        var alts: list[Pattern] = [this.parseClosedPattern()];
+        while (this.accept("|")) {
+            alts.push(this.parseClosedPattern());
+        }
+        var pat = if (alts.len() == 1) { alts[0] } else { Pattern.POr(alts_ = alts) };
+        if (this.acceptKw("as")) {
+            let name = this.expectName();
+            if (name == "_") {
+                throw SyntaxErr("cannot use '_' as a target", this.line());
+            }
+            pat = Pattern.PAs(pat_ = pat, name_ = name);
+        }
+        return pat;
+    }
+
+    modifier func parseDottedValue(): Expr {
+        let t = this.advance();
+        var e = Expr.Name(id_ = t.text, line_ = t.line);
+        while (this.accept(".")) {
+            let attr = this.expectName();
+            e = Expr.Attribute(obj_ = e, name_ = attr, line_ = t.line);
+        }
+        return e;
+    }
+
+    modifier func parseClosedPattern(): Pattern {
+        let t = this.tok();
+        if (this.accept("(")) {
+            if (this.accept(")")) {
+                return Pattern.PSeq(items_ = []);
+            }
+            let first = this.parseStarOrPattern();
+            if (this.accept(")")) {
+                match first {
+                    Pattern.PStar(_) => { return Pattern.PSeq(items_ = [first]); },
+                    _ => { return first; },
+                }
+            }
+            var items: list[Pattern] = [first];
+            while (this.accept(",")) {
+                if (this.at(")")) {
+                    break;
+                }
+                items.push(this.parseStarOrPattern());
+            }
+            this.expect(")");
+            return Pattern.PSeq(items_ = items);
+        }
+        if (this.accept("[")) {
+            var items: list[Pattern] = [];
+            while (!this.at("]")) {
+                items.push(this.parseStarOrPattern());
+                if (!this.accept(",")) {
+                    break;
+                }
+            }
+            this.expect("]");
+            return Pattern.PSeq(items_ = items);
+        }
+        if (this.accept("{")) {
+            var keys: list[Expr] = [];
+            var vals: list[Pattern] = [];
+            var rest = "";
+            while (!this.at("}")) {
+                if (this.accept("**")) {
+                    rest = this.expectName();
+                    this.accept(",");
+                    break;
+                }
+                let key = if (this.kind() == TK_NAME and !this.keywords.contains(this.tok().text)) { this.parseDottedValue() } else { this.parseArith() };
+                this.expect(":");
+                keys.push(key);
+                vals.push(this.parsePattern());
+                if (!this.accept(",")) {
+                    break;
+                }
+            }
+            this.expect("}");
+            return Pattern.PMap(keys_ = keys, vals_ = vals, rest_ = rest);
+        }
+        if (t.kind == TK_INT or t.kind == TK_FLOAT or t.kind == TK_STRING or this.at("-")) {
+            return Pattern.PLit(e_ = this.parseArith(), ident_ = false);
+        }
+        if (t.kind == TK_NAME) {
+            if (t.text == "None" or t.text == "True" or t.text == "False") {
+                return Pattern.PLit(e_ = this.parseAtom(), ident_ = true);
+            }
+            if (this.keywords.contains(t.text)) {
+                throw SyntaxErr(i"invalid syntax: unexpected {$ this.describe() $} in pattern", t.line);
+            }
+            if (t.text == "_" and !this.atNext(".") and !this.atNext("(")) {
+                this.advance();
+                return Pattern.PWild;
+            }
+            let dotted = this.atNext(".");
+            let e = this.parseDottedValue();
+            if (this.accept("(")) {
+                var args: list[Pattern] = [];
+                var kwNames: list[string] = [];
+                var kwPats: list[Pattern] = [];
+                while (!this.at(")")) {
+                    if (this.kind() == TK_NAME and this.atNext("=")) {
+                        let kw = this.advance().text;
+                        this.advance();
+                        kwNames.push(kw);
+                        kwPats.push(this.parsePattern());
+                    } else {
+                        if (kwNames.len() > 0) {
+                            throw SyntaxErr("positional patterns follow keyword patterns", this.line());
+                        }
+                        args.push(this.parsePattern());
+                    }
+                    if (!this.accept(",")) {
+                        break;
+                    }
+                }
+                this.expect(")");
+                return Pattern.PClass(cls_ = e, args_ = args, kwNames_ = kwNames, kwPats_ = kwPats);
+            }
+            if (dotted) {
+                return Pattern.PLit(e_ = e, ident_ = false);
+            }
+            return Pattern.PCapture(name_ = t.text);
+        }
+        throw SyntaxErr(i"invalid syntax: unexpected {$ this.describe() $} in pattern", t.line);
+    }
+
+    modifier func parseIf(): Stmt {
+        let ln = this.line();
+        this.advance();
+        let test = this.parseNamedTest();
+        this.expect(":");
+        let body = this.parseSuite();
+        var orelse: list[Stmt] = [];
+        if (this.atKw("elif")) {
+            orelse = [this.parseIf()];
+        } else if (this.acceptKw("else")) {
+            this.expect(":");
+            orelse = this.parseSuite();
+        }
+        return Stmt.If(test_ = test, body_ = body, orelse_ = orelse, line_ = ln);
+    }
+
+    modifier func parseWhile(): Stmt {
+        let ln = this.line();
+        this.advance();
+        let test = this.parseNamedTest();
+        this.expect(":");
+        let body = this.parseSuite();
+        var orelse: list[Stmt] = [];
+        if (this.acceptKw("else")) {
+            this.expect(":");
+            orelse = this.parseSuite();
+        }
+        return Stmt.While(test_ = test, body_ = body, orelse_ = orelse, line_ = ln);
+    }
+
+    modifier func parseFor(): Stmt {
+        let ln = this.line();
+        this.advance();
+        let target = this.parseTargetList();
+        this.checkTarget(target, ln);
+        this.expectKw("in");
+        let iter = this.parseTestlistStar();
+        this.expect(":");
+        let body = this.parseSuite();
+        var orelse: list[Stmt] = [];
+        if (this.acceptKw("else")) {
+            this.expect(":");
+            orelse = this.parseSuite();
+        }
+        return Stmt.For(target_ = target, iter_ = iter, body_ = body, orelse_ = orelse, line_ = ln);
+    }
+
+    modifier func parseTry(): Stmt {
+        let ln = this.line();
+        this.advance();
+        this.expect(":");
+        let body = this.parseSuite();
+        var handlers: list[Handler] = [];
+        while (this.atKw("except")) {
+            let hln = this.line();
+            this.advance();
+            var typ: Option[Expr] = None;
+            var name = "";
+            if (!this.at(":")) {
+                typ = Some(this.parseTest());
+                if (this.acceptKw("as")) {
+                    name = this.expectName();
+                } else if (this.accept(",")) {
+                    throw SyntaxErr("multiple exception types must be parenthesized", this.line());
+                }
+            }
+            this.expect(":");
+            let hbody = this.parseSuite();
+            handlers.push(Handler.H(typ_ = typ, name_ = name, body_ = hbody, line_ = hln));
+        }
+        var orelse: list[Stmt] = [];
+        if (this.acceptKw("else")) {
+            this.expect(":");
+            orelse = this.parseSuite();
+        }
+        var finalbody: list[Stmt] = [];
+        if (this.acceptKw("finally")) {
+            this.expect(":");
+            finalbody = this.parseSuite();
+        }
+        if (handlers.len() == 0 and finalbody.len() == 0) {
+            throw SyntaxErr("expected 'except' or 'finally' block", ln);
+        }
+        return Stmt.Try(body_ = body, handlers_ = handlers, orelse_ = orelse, finalbody_ = finalbody, line_ = ln);
+    }
+
+    modifier func parseWith(): Stmt {
+        let ln = this.line();
+        this.advance();
+        var items: list[WithItem] = [];
+        while (true) {
+            let ctx = this.parseTest();
+            var target: Option[Expr] = None;
+            if (this.acceptKw("as")) {
+                let t = this.parseTargetAtom();
+                this.checkTarget(t, ln);
+                target = Some(t);
+            }
+            items.push(WithItem.W(ctx_ = ctx, target_ = target));
+            if (!this.accept(",")) {
+                break;
+            }
+        }
+        this.expect(":");
+        let body = this.parseSuite();
+        return Stmt.With(items_ = items, body_ = body, line_ = ln);
+    }
+
+    modifier func parseDecorated(): Stmt {
+        let ln = this.line();
+        var decorators: list[Expr] = [];
+        while (this.accept("@")) {
+            decorators.push(this.parseNamedTest());
+            this.expectNewline();
+        }
+        if (this.atKw("def")) {
+            return this.parseFuncDef(decorators, ln);
+        }
+        if (this.atKw("class")) {
+            return this.parseClassDef(decorators, ln);
+        }
+        throw SyntaxErr("invalid syntax: expected 'def' or 'class' after decorator", this.line());
+    }
+
+    modifier func parseFuncDef(decorators: list[Expr], ln: int): Stmt {
+        this.advance();
+        let name = this.expectName();
+        this.expect("(");
+        this.annNames = [];
+        this.annExprs = [];
+        let params = this.parseParams(")", true);
+        this.expect(")");
+        if (this.accept("->")) {
+            let ret = this.parseTest();
+            this.annNames.push("return");
+            this.annExprs.push(ret);
+        }
+        let annNames = this.annNames;
+        let annExprs = this.annExprs;
+        this.expect(":");
+        let body = this.parseSuite();
+        var fd = makeFuncDef(name, params, body, false, ln);
+        if (annNames.len() > 0) {
+            safe { fd.setAnnotations(annNames, annExprs); }
+        }
+        return Stmt.FuncDefS(fd_ = fd, decorators_ = decorators, line_ = ln);
+    }
+
+    modifier func parseParams(closer: string, annotations: bool): list[Param] {
+        var params: list[Param] = [];
+        var seen: set[string] = {};
+        var kwonly = false;
+        var sawDefault = false;
+        while (!this.at(closer)) {
+            if (this.accept("/")) {
+                if (!this.accept(",")) {
+                    break;
+                }
+                continue;
+            }
+            if (this.accept("**")) {
+                let name = this.expectName();
+                if (annotations and this.accept(":")) {
+                    let annx = this.parseTest();
+                    this.annNames.push(name);
+                    this.annExprs.push(annx);
+                }
+                params.push(Param.P(name_ = name, dflt_ = None, kind_ = PARAM_DSTAR));
+                this.accept(",");
+                break;
+            }
+            if (this.accept("*")) {
+                kwonly = true;
+                if (this.at(",")) {
+                    this.advance();
+                    continue;
+                }
+                let name = this.expectName();
+                if (annotations and this.accept(":")) {
+                    let annx = this.parseTest();
+                    this.annNames.push(name);
+                    this.annExprs.push(annx);
+                }
+                params.push(Param.P(name_ = name, dflt_ = None, kind_ = PARAM_STAR));
+                if (!this.accept(",")) {
+                    break;
+                }
+                continue;
+            }
+            let name = this.expectName();
+            if (seen.contains(name)) {
+                throw SyntaxErr(i"duplicate argument '{$ name $}' in function definition", this.line());
+            }
+            seen.add(name);
+            if (annotations and this.accept(":")) {
+                let annx = this.parseTest();
+                this.annNames.push(name);
+                this.annExprs.push(annx);
+            }
+            var dflt: Option[Expr] = None;
+            if (this.accept("=")) {
+                dflt = Some(this.parseTest());
+                sawDefault = true;
+            } else if (sawDefault and !kwonly) {
+                throw SyntaxErr("non-default argument follows default argument", this.line());
+            }
+            let kind = if (kwonly) { PARAM_KWONLY } else { PARAM_NORMAL };
+            params.push(Param.P(name_ = name, dflt_ = dflt, kind_ = kind));
+            if (!this.accept(",")) {
+                break;
+            }
+        }
+        return params;
+    }
+
+    modifier func parseClassDef(decorators: list[Expr], ln: int): Stmt {
+        this.advance();
+        let name = this.expectName();
+        var bases: list[Expr] = [];
+        var keywords: list[Arg] = [];
+        if (this.accept("(")) {
+            for (a in this.parseArgList()) {
+                match a {
+                    Arg.Pos(e) => { bases.push(e); },
+                    Arg.Kw(_, _) => { keywords.push(a); },
+                    _ => { throw SyntaxErr("unsupported argument in class definition", this.line()); },
+                }
+            }
+            this.expect(")");
+        }
+        this.expect(":");
+        let body = this.parseSuite();
+        let cd = ClassDef(name = name, bases = bases, keywords = keywords, body = body, line = ln);
+        return Stmt.ClassDefS(cd_ = cd, decorators_ = decorators, line_ = ln);
+    }
+
+    # ----------------------------------------------------------- expressions
+
+    ## testlist_star_expr: one or more tests or starred exprs; a comma makes a tuple.
+    pub modifier func parseTestlistStar(): Expr {
+        let first = this.parseTestOrStar();
+        if (!this.at(",")) {
+            return first;
+        }
+        var elts: list[Expr] = [first];
+        while (this.accept(",")) {
+            if (this.endsList()) {
+                break;
+            }
+            elts.push(this.parseTestOrStar());
+        }
+        return Expr.TupleLit(elts_ = elts);
+    }
+
+    func endsList(): bool {
+        let k = this.kind();
+        if (k == TK_NEWLINE or k == TK_EOF) { return true; }
+        return this.at("=") or this.at(")") or this.at("]") or this.at("}") or this.at(":")
+            or this.at(";") or this.augOp() != 0 or this.atKw("in");
+    }
+
+    modifier func parseTestOrStar(): Expr {
+        if (this.accept("*")) {
+            return Expr.Starred(value_ = this.parseExpr());
+        }
+        return this.parseNamedTest();
+    }
+
+    modifier func parseExprOrStar(): Expr {
+        if (this.accept("*")) {
+            return Expr.Starred(value_ = this.parseExpr());
+        }
+        return this.parseExpr();
+    }
+
+    ## Assignment targets of `for`: exprs (not comparisons, so `in` ends them).
+    modifier func parseTargetList(): Expr {
+        let first = this.parseExprOrStar();
+        if (!this.at(",")) {
+            return first;
+        }
+        var elts: list[Expr] = [first];
+        while (this.accept(",")) {
+            if (this.atKw("in") or this.at("=")) {
+                break;
+            }
+            elts.push(this.parseExprOrStar());
+        }
+        return Expr.TupleLit(elts_ = elts);
+    }
+
+    modifier func parseTargetAtom(): Expr {
+        return this.parseExpr();
+    }
+
+    modifier func parseYield(): Expr {
+        let ln = this.line();
+        this.expectKw("yield");
+        if (this.acceptKw("from")) {
+            return Expr.YieldFrom(value_ = this.parseTest(), line_ = ln);
+        }
+        if (this.kind() == TK_NEWLINE or this.kind() == TK_EOF or this.at(")") or this.at("]")
+            or this.at("}") or this.at(";") or this.at("=")) {
+            return Expr.Yield(value_ = None, line_ = ln);
+        }
+        return Expr.Yield(value_ = Some(this.parseTestlistStar()), line_ = ln);
+    }
+
+    modifier func parseNamedTest(): Expr {
+        let t = this.tok();
+        if (t.kind == TK_NAME and this.atNext(":=") and !this.keywords.contains(t.text)) {
+            this.advance();
+            this.advance();
+            let value = this.parseTest();
+            return Expr.NamedExpr(name_ = t.text, value_ = value);
+        }
+        return this.parseTest();
+    }
+
+    pub modifier func parseTest(): Expr {
+        if (this.atKw("lambda")) {
+            return this.parseLambda(true);
+        }
+        let body = this.parseOr();
+        if (this.atKw("if")) {
+            this.advance();
+            let test = this.parseOr();
+            this.expectKw("else");
+            let orelse = this.parseTest();
+            return Expr.IfExp(test_ = test, body_ = body, orelse_ = orelse);
+        }
+        return body;
+    }
+
+    modifier func parseTestNoCond(): Expr {
+        if (this.atKw("lambda")) {
+            return this.parseLambda(false);
+        }
+        return this.parseOr();
+    }
+
+    modifier func parseLambda(allowCond: bool): Expr {
+        let ln = this.line();
+        this.advance();
+        let params = this.parseParams(":", false);
+        this.expect(":");
+        let body = if (allowCond) { this.parseTest() } else { this.parseTestNoCond() };
+        let fd = makeFuncDef("<lambda>", params, [Stmt.Return(value_ = Some(body), line_ = ln)], true, ln);
+        return Expr.Lambda(fd_ = fd);
+    }
+
+    modifier func parseOr(): Expr {
+        let first = this.parseAnd();
+        if (!this.atKw("or")) {
+            return first;
+        }
+        var values: list[Expr] = [first];
+        while (this.acceptKw("or")) {
+            values.push(this.parseAnd());
+        }
+        return Expr.BoolOp(isAnd_ = false, values_ = values);
+    }
+
+    modifier func parseAnd(): Expr {
+        let first = this.parseNot();
+        if (!this.atKw("and")) {
+            return first;
+        }
+        var values: list[Expr] = [first];
+        while (this.acceptKw("and")) {
+            values.push(this.parseNot());
+        }
+        return Expr.BoolOp(isAnd_ = true, values_ = values);
+    }
+
+    modifier func parseNot(): Expr {
+        if (this.atKw("not")) {
+            let ln = this.line();
+            this.advance();
+            return Expr.UnaryOp(op_ = UOP_NOT, operand_ = this.parseNot(), line_ = ln);
+        }
+        return this.parseComparison();
+    }
+
+    modifier func compOp(): int {
+        let t = this.tok();
+        if (t.kind == TK_OP) {
+            let op = match t.text {
+                "==" => CMP_EQ,
+                "!=" => CMP_NE,
+                "<" => CMP_LT,
+                "<=" => CMP_LE,
+                ">" => CMP_GT,
+                ">=" => CMP_GE,
+                _ => 0,
+            };
+            if (op != 0) {
+                this.advance();
+            }
+            return op;
+        }
+        if (t.kind == TK_NAME) {
+            if (t.text == "in") {
+                this.advance();
+                return CMP_IN;
+            }
+            if (t.text == "not" and this.p + 1 < this.toks.len()) {
+                let nx = this.toks[this.p + 1];
+                if (nx.kind == TK_NAME and nx.text == "in") {
+                    this.advance();
+                    this.advance();
+                    return CMP_NOTIN;
+                }
+            }
+            if (t.text == "is") {
+                this.advance();
+                if (this.acceptKw("not")) {
+                    return CMP_ISNOT;
+                }
+                return CMP_IS;
+            }
+        }
+        return 0;
+    }
+
+    modifier func parseComparison(): Expr {
+        let ln = this.line();
+        let left = this.parseExpr();
+        var ops: list[int] = [];
+        var rights: list[Expr] = [];
+        while (true) {
+            let op = this.compOp();
+            if (op == 0) {
+                break;
+            }
+            ops.push(op);
+            rights.push(this.parseExpr());
+        }
+        if (ops.len() == 0) {
+            return left;
+        }
+        return Expr.Compare(left_ = left, ops_ = ops, rights_ = rights, line_ = ln);
+    }
+
+    pub modifier func parseExpr(): Expr {
+        var left = this.parseXor();
+        while (this.at("|")) {
+            let ln = this.line();
+            this.advance();
+            let right = this.parseXor();
+            left = Expr.BinOp(op_ = OP_BITOR, left_ = left, right_ = right, line_ = ln);
+        }
+        return left;
+    }
+
+    modifier func parseXor(): Expr {
+        var left = this.parseBitAnd();
+        while (this.at("^")) {
+            let ln = this.line();
+            this.advance();
+            let right = this.parseBitAnd();
+            left = Expr.BinOp(op_ = OP_BITXOR, left_ = left, right_ = right, line_ = ln);
+        }
+        return left;
+    }
+
+    modifier func parseBitAnd(): Expr {
+        var left = this.parseShift();
+        while (this.at("&")) {
+            let ln = this.line();
+            this.advance();
+            let right = this.parseShift();
+            left = Expr.BinOp(op_ = OP_BITAND, left_ = left, right_ = right, line_ = ln);
+        }
+        return left;
+    }
+
+    modifier func parseShift(): Expr {
+        var left = this.parseArith();
+        while (this.at("<<") or this.at(">>")) {
+            let ln = this.line();
+            let op = if (this.at("<<")) { OP_LSHIFT } else { OP_RSHIFT };
+            this.advance();
+            let right = this.parseArith();
+            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = ln);
+        }
+        return left;
+    }
+
+    modifier func parseArith(): Expr {
+        var left = this.parseTerm();
+        while (this.at("+") or this.at("-")) {
+            let ln = this.line();
+            let op = if (this.at("+")) { OP_ADD } else { OP_SUB };
+            this.advance();
+            let right = this.parseTerm();
+            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = ln);
+        }
+        return left;
+    }
+
+    modifier func parseTerm(): Expr {
+        var left = this.parseFactor();
+        while (true) {
+            let op = if (this.at("*")) { OP_MUL } else if (this.at("/")) { OP_DIV }
+                else if (this.at("//")) { OP_FLOORDIV } else if (this.at("%")) { OP_MOD }
+                else if (this.at("@")) { OP_MATMUL } else { 0 };
+            if (op == 0) {
+                break;
+            }
+            let ln = this.line();
+            this.advance();
+            let right = this.parseFactor();
+            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = ln);
+        }
+        return left;
+    }
+
+    modifier func parseFactor(): Expr {
+        let ln = this.line();
+        if (this.accept("-")) {
+            let operand = this.parseFactor();
+            # Fold negative literals so -9223372036854775808 and -1 stay simple.
+            match operand {
+                Expr.IntLit(v) => { return Expr.IntLit(v_ = 0 - v); },
+                Expr.FloatLit(f) => { return Expr.FloatLit(f_ = -f); },
+                _ => { return Expr.UnaryOp(op_ = UOP_NEG, operand_ = operand, line_ = ln); },
+            }
+        }
+        if (this.accept("+")) {
+            return Expr.UnaryOp(op_ = UOP_POS, operand_ = this.parseFactor(), line_ = ln);
+        }
+        if (this.accept("~")) {
+            return Expr.UnaryOp(op_ = UOP_INVERT, operand_ = this.parseFactor(), line_ = ln);
+        }
+        return this.parsePower();
+    }
+
+    modifier func parsePower(): Expr {
+        let ln = this.line();
+        if (this.atKw("await")) {
+            throw SyntaxErr("await is not supported by loup-python", this.line());
+        }
+        let base = this.parseAtomExpr();
+        if (this.accept("**")) {
+            let exp = this.parseFactor();
+            return Expr.BinOp(op_ = OP_POW, left_ = base, right_ = exp, line_ = ln);
+        }
+        return base;
+    }
+
+    modifier func parseAtomExpr(): Expr {
+        var e = this.parseAtom();
+        while (true) {
+            let ln = this.line();
+            if (this.accept("(")) {
+                let args = this.parseArgList();
+                this.expect(")");
+                e = Expr.Call(callee_ = e, args_ = args, line_ = ln);
+            } else if (this.accept("[")) {
+                let index = this.parseSubscriptList();
+                this.expect("]");
+                e = Expr.Subscript(obj_ = e, index_ = index, line_ = ln);
+            } else if (this.accept(".")) {
+                let name = this.expectName();
+                e = Expr.Attribute(obj_ = e, name_ = name, line_ = ln);
+            } else {
+                break;
+            }
+        }
+        return e;
+    }
+
+    modifier func parseArgList(): list[Arg] {
+        var args: list[Arg] = [];
+        while (!this.at(")")) {
+            if (this.accept("**")) {
+                args.push(Arg.DStar(e_ = this.parseTest()));
+            } else if (this.accept("*")) {
+                args.push(Arg.Star(e_ = this.parseTest()));
+            } else {
+                let t = this.tok();
+                if (t.kind == TK_NAME and this.atNext("=") and !this.keywords.contains(t.text)) {
+                    this.advance();
+                    this.advance();
+                    args.push(Arg.Kw(name_ = t.text, e_ = this.parseTest()));
+                } else {
+                    let ln = this.line();
+                    let e = this.parseNamedTest();
+                    if (this.atKw("for")) {
+                        let gens = this.parseCompFor();
+                        args.push(Arg.Pos(e_ = Expr.Comp(kind_ = COMP_GEN, elt_ = e, value_ = None, gens_ = gens, line_ = ln)));
+                    } else {
+                        args.push(Arg.Pos(e_ = e));
+                    }
+                }
+            }
+            if (!this.accept(",")) {
+                break;
+            }
+        }
+        return args;
+    }
+
+    modifier func parseSubscriptList(): Expr {
+        let first = this.parseSubscript();
+        if (!this.at(",")) {
+            return first;
+        }
+        var elts: list[Expr] = [first];
+        while (this.accept(",")) {
+            if (this.at("]")) {
+                break;
+            }
+            elts.push(this.parseSubscript());
+        }
+        return Expr.TupleLit(elts_ = elts);
+    }
+
+    modifier func parseSubscript(): Expr {
+        var lower: Option[Expr] = None;
+        if (!this.at(":")) {
+            let e = this.parseTestOrStar();
+            if (!this.at(":")) {
+                return e;
+            }
+            lower = Some(e);
+        }
+        this.expect(":");
+        var upper: Option[Expr] = None;
+        if (!this.at(":") and !this.at("]") and !this.at(",")) {
+            upper = Some(this.parseTest());
+        }
+        var step: Option[Expr] = None;
+        if (this.accept(":")) {
+            if (!this.at("]") and !this.at(",")) {
+                step = Some(this.parseTest());
+            }
+        }
+        return Expr.Slice(lower_ = lower, upper_ = upper, step_ = step);
+    }
+
+    modifier func parseCompFor(): list[CompFor] {
+        var gens: list[CompFor] = [];
+        while (this.atKw("for")) {
+            this.advance();
+            let target = this.parseTargetList();
+            this.checkTarget(target, this.line());
+            this.expectKw("in");
+            let iter = this.parseOr();
+            var ifs: list[Expr] = [];
+            while (this.atKw("if")) {
+                this.advance();
+                ifs.push(this.parseTestNoCond());
+            }
+            gens.push(CompFor.For(target_ = target, iter_ = iter, ifs_ = ifs));
+        }
+        return gens;
+    }
+
+    modifier func parseAtom(): Expr {
+        let t = this.tok();
+        let ln = t.line;
+        if (t.kind == TK_NAME) {
+            if (t.text == "None") { this.advance(); return Expr.NoneLit; }
+            if (t.text == "True") { this.advance(); return Expr.TrueLit; }
+            if (t.text == "False") { this.advance(); return Expr.FalseLit; }
+            if (this.keywords.contains(t.text)) {
+                throw SyntaxErr(i"invalid syntax: unexpected keyword '{$ t.text $}'", ln);
+            }
+            this.advance();
+            return Expr.Name(id_ = t.text, line_ = ln);
+        }
+        if (t.kind == TK_INT) {
+            this.advance();
+            return parseIntLiteral(t.text);
+        }
+        if (t.kind == TK_FLOAT) {
+            this.advance();
+            return Expr.FloatLit(f_ = t.text.to_float());
+        }
+        if (t.kind == TK_STRING or t.kind == TK_FSTRING or t.kind == TK_RFSTRING or t.kind == TK_BYTES) {
+            return this.parseStrings();
+        }
+        if (this.accept("...")) {
+            return Expr.EllipsisLit;
+        }
+        if (this.accept("(")) {
+            if (this.accept(")")) {
+                return Expr.TupleLit(elts_ = []);
+            }
+            if (this.atKw("yield")) {
+                let y = this.parseYield();
+                this.expect(")");
+                return y;
+            }
+            let first = this.parseTestOrStar();
+            if (this.atKw("for")) {
+                let gens = this.parseCompFor();
+                this.expect(")");
+                return Expr.Comp(kind_ = COMP_GEN, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
+            }
+            if (!this.at(",")) {
+                this.expect(")");
+                match first {
+                    Expr.Starred(_) => { throw SyntaxErr("cannot use starred expression here", ln); },
+                    _ => {},
+                }
+                return first;
+            }
+            var elts: list[Expr] = [first];
+            while (this.accept(",")) {
+                if (this.at(")")) {
+                    break;
+                }
+                elts.push(this.parseTestOrStar());
+            }
+            this.expect(")");
+            return Expr.TupleLit(elts_ = elts);
+        }
+        if (this.accept("[")) {
+            if (this.accept("]")) {
+                return Expr.ListLit(elts_ = []);
+            }
+            let first = this.parseTestOrStar();
+            if (this.atKw("for")) {
+                let gens = this.parseCompFor();
+                this.expect("]");
+                return Expr.Comp(kind_ = COMP_LIST, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
+            }
+            var elts: list[Expr] = [first];
+            while (this.accept(",")) {
+                if (this.at("]")) {
+                    break;
+                }
+                elts.push(this.parseTestOrStar());
+            }
+            this.expect("]");
+            return Expr.ListLit(elts_ = elts);
+        }
+        if (this.accept("{")) {
+            return this.parseBraces(ln);
+        }
+        throw SyntaxErr(i"invalid syntax: unexpected {$ this.describe() $}", ln);
+    }
+
+    modifier func parseBraces(ln: int): Expr {
+        if (this.accept("}")) {
+            return Expr.DictLit(items_ = []);
+        }
+        if (this.accept("**")) {
+            let first = this.parseExpr();
+            return this.parseDictRest(DictItem.Splat(e_ = first));
+        }
+        let first = this.parseTestOrStar();
+        if (this.accept(":")) {
+            let value = this.parseTest();
+            if (this.atKw("for")) {
+                let gens = this.parseCompFor();
+                this.expect("}");
+                return Expr.Comp(kind_ = COMP_DICT, elt_ = first, value_ = Some(value), gens_ = gens, line_ = ln);
+            }
+            return this.parseDictRest(DictItem.Pair(k_ = first, v_ = value));
+        }
+        if (this.atKw("for")) {
+            let gens = this.parseCompFor();
+            this.expect("}");
+            return Expr.Comp(kind_ = COMP_SET, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
+        }
+        var elts: list[Expr] = [first];
+        while (this.accept(",")) {
+            if (this.at("}")) {
+                break;
+            }
+            elts.push(this.parseTestOrStar());
+        }
+        this.expect("}");
+        return Expr.SetLit(elts_ = elts);
+    }
+
+    modifier func parseDictRest(first: DictItem): Expr {
+        var items: list[DictItem] = [first];
+        while (this.accept(",")) {
+            if (this.at("}")) {
+                break;
+            }
+            if (this.accept("**")) {
+                items.push(DictItem.Splat(e_ = this.parseExpr()));
+            } else {
+                let k = this.parseTest();
+                this.expect(":");
+                let v = this.parseTest();
+                items.push(DictItem.Pair(k_ = k, v_ = v));
+            }
+        }
+        this.expect("}");
+        return Expr.DictLit(items_ = items);
+    }
+
+    ## Adjacent string literals concatenate; any f-string makes the whole
+    ## run an FString.
+    modifier func parseStrings(): Expr {
+        let ln = this.line();
+        var parts: list[Expr] = [];
+        var plain: list[string] = [];
+        var hasF = false;
+        var hasBytes = false;
+        var hasStr = false;
+        while (true) {
+            let t = this.tok();
+            if (t.kind == TK_STRING) {
+                hasStr = true;
+                plain.push(t.text);
+                parts.push(Expr.StrLit(s_ = t.text));
+            } else if (t.kind == TK_BYTES) {
+                hasBytes = true;
+                plain.push(t.text);
+            } else if (t.kind == TK_FSTRING or t.kind == TK_RFSTRING) {
+                hasF = true;
+                hasStr = true;
+                for (part in parseFString(t.text, t.kind == TK_RFSTRING, t.line)) {
+                    parts.push(part);
+                }
+            } else {
+                break;
+            }
+            this.advance();
+        }
+        if (hasBytes and hasStr) {
+            throw SyntaxErr("cannot mix bytes and nonbytes literals", ln);
+        }
+        if (hasBytes) {
+            return Expr.BytesLit(s_ = plain.join(""));
+        }
+        if (!hasF) {
+            return Expr.StrLit(s_ = plain.join(""));
+        }
+        return Expr.FString(parts_ = parts);
+    }
+}
+
+pub func parseIntLiteral(text: string): Expr {
+    var base = 10;
+    var digits = text;
+    if (text.startsWith("0x")) {
+        base = 16;
+        digits = text.slice(2);
+    } else if (text.startsWith("0o")) {
+        base = 8;
+        digits = text.slice(2);
+    } else if (text.startsWith("0b")) {
+        base = 2;
+        digits = text.slice(2);
+    }
+    var v = 0;
+    for (d in digits.chars()) {
+        let dv = hexValue(d);
+        if (v > (MAX_INT - dv) / base) {
+            return Expr.BigLit(digits_ = text);
+        }
+        v = v * base + dv;
+    }
+    return Expr.IntLit(v_ = v);
+}
+
+## Finds the end of a replacement field's expression inside an f-string:
+## the first top-level '!', ':', '=' (self-documenting) or '}'.
+func scanFieldExpr(cs: list[string], start: int): int {
+    var i = start;
+    var depth = 0;
+    var quote = "";
+    while (i < cs.len()) {
+        let c = cs[i];
+        if (quote != "") {
+            if (c == "\\") {
+                i += 2;
+                continue;
+            }
+            if (c == quote) {
+                quote = "";
+            }
+            i += 1;
+            continue;
+        }
+        if (c == "'" or c == "\"") {
+            quote = c;
+        } else if (c == "(" or c == "[" or c == "{") {
+            depth += 1;
+        } else if (c == ")" or c == "]") {
+            depth -= 1;
+        } else if (c == "}") {
+            if (depth == 0) {
+                return i;
+            }
+            depth -= 1;
+        } else if (depth == 0 and c == "!" and i + 1 < cs.len() and cs[i + 1] != "=") {
+            return i;
+        } else if (depth == 0 and c == ":") {
+            return i;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+func literalPart(text: list[string], raw: bool, line: int): Expr {
+    let s = text.join("");
+    if (raw) {
+        return Expr.StrLit(s_ = s);
+    }
+    return Expr.StrLit(s_ = decodeEscapes(s, line));
+}
+
+pub func parseFieldExpression(src: string, line: int): Expr {
+    let toks = tokenize("(" + src + "\n)");
+    let ps = Parser(toks);
+    var e = Expr.NoneLit;
+    safe {
+        e = ps.parseTestlistStar();
+    }
+    return e;
+}
+
+## Splits an f-string body into literal and Formatted parts.
+pub func parseFString(body: string, raw: bool, line: int): list[Expr] {
+    let cs = body.chars();
+    var parts: list[Expr] = [];
+    var lit: list[string] = [];
+    var i = 0;
+    while (i < cs.len()) {
+        let c = cs[i];
+        if (c == "{" and i + 1 < cs.len() and cs[i + 1] == "{") {
+            lit.push("{");
+            i += 2;
+            continue;
+        }
+        if (c == "}" and i + 1 < cs.len() and cs[i + 1] == "}") {
+            lit.push("}");
+            i += 2;
+            continue;
+        }
+        if (c == "}") {
+            throw SyntaxErr("f-string: single '}' is not allowed", line);
+        }
+        if (c != "{") {
+            lit.push(c);
+            i += 1;
+            continue;
+        }
+        if (lit.len() > 0) {
+            parts.push(literalPart(lit, raw, line));
+            lit = [];
+        }
+        let exprStart = i + 1;
+        var exprEnd = scanFieldExpr(cs, exprStart);
+        if (exprEnd >= cs.len()) {
+            throw SyntaxErr("f-string: expecting '}'", line);
+        }
+        var exprText: string = cs.slice(exprStart, exprEnd).join("");
+        var conv = "";
+        var selfDoc = false;
+        let trimmed = exprText.trim_end();
+        if (trimmed.ends_with("=") and !trimmed.ends_with("==") and !trimmed.ends_with("!=")
+            and !trimmed.ends_with("<=") and !trimmed.ends_with(">=")) {
+            selfDoc = true;
+            parts.push(Expr.StrLit(s_ = exprText));
+            exprText = trimmed.slice(0, trimmed.len() - 1);
+            conv = "r";
+        }
+        if (exprText.trim().len() == 0) {
+            throw SyntaxErr("f-string: empty expression not allowed", line);
+        }
+        let value = parseFieldExpression(exprText, line);
+        var j = exprEnd;
+        if (cs[j] == "!") {
+            if (j + 1 >= cs.len()) {
+                throw SyntaxErr("f-string: expecting '}'", line);
+            }
+            conv = cs[j + 1];
+            if (conv != "r" and conv != "s" and conv != "a") {
+                throw SyntaxErr("f-string: invalid conversion character: expected 's', 'r', or 'a'", line);
+            }
+            j += 2;
+        }
+        var spec: Option[Expr] = None;
+        if (j < cs.len() and cs[j] == ":") {
+            # The format spec runs to the matching '}', and may hold nested fields.
+            var k = j + 1;
+            var depth = 0;
+            while (k < cs.len()) {
+                if (cs[k] == "{") {
+                    depth += 1;
+                } else if (cs[k] == "}") {
+                    if (depth == 0) {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                k += 1;
+            }
+            let specBody = cs.slice(j + 1, k).join("");
+            spec = Some(Expr.FString(parts_ = parseFString(specBody, raw, line)));
+            if (selfDoc) {
+                conv = "";
+            }
+            j = k;
+        }
+        if (j >= cs.len() or cs[j] != "}") {
+            throw SyntaxErr("f-string: expecting '}'", line);
+        }
+        parts.push(Expr.Formatted(value_ = value, conv_ = conv, spec_ = spec));
+        i = j + 1;
+    }
+    if (lit.len() > 0) {
+        parts.push(literalPart(lit, raw, line));
+    }
+    return parts;
+}
+
+pub func parseProgram(text: string, filename: string): Module {
+    let toks = tokenize(text);
+    let ps = Parser(toks);
+    var body: list[Stmt] = [];
+    safe {
+        body = ps.parseModule();
+    }
+    return Module(body = body, filename = filename);
+}

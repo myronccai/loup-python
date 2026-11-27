@@ -1,0 +1,353 @@
+@mode(host.native)
+
+## Math functions CPython takes from the C library (libm) or computes
+## itself, for the `math` module.
+##
+## Natively, the functions CPython takes from libm (erf, erfc, expm1, log1p,
+## asinh, acosh, atanh) are bound with `extern native`, so their results
+## are libm's, bit for bit, as in CPython. `loup run` cannot make foreign
+## calls: its interpreter raises a TypeError ("unsupported instruction
+## ffiboundarycheck"), and each wrapper then falls back to a formula in
+## Loup, which can differ from libm in the last digit.
+##
+## gamma and lgamma are ports of CPython's own Lanczos implementations
+## (m_tgamma and m_lgamma in Modules/mathmodule.c), so they match CPython
+## on both. Each returns the value and an error kind: 0 none, 1 a domain
+## error (EDOM), 2 a range error (ERANGE).
+
+from core.math import (sqrt, pow, floor, exp, log, sin, cos, round, trunc);
+
+extern native "m" func erf(x: float): float;
+extern native "m" func erfc(x: float): float;
+extern native "m" func expm1(x: float): float;
+extern native "m" func log1p(x: float): float;
+extern native "m" func asinh(x: float): float;
+extern native "m" func acosh(x: float): float;
+extern native "m" func atanh(x: float): float;
+
+pub const MATH_OK: int = 0;
+pub const MATH_EDOM: int = 1;
+pub const MATH_ERANGE: int = 2;
+
+const PI: float = 3.141592653589793238462643383279502884197;
+const LOGPI: float = 1.144729885849400174143427351353058711647;
+const LANCZOS_G: float = 6.024680040776729583740234375;
+const LANCZOS_G_MINUS_HALF: float = 5.524680040776729583740234375;
+
+func inf(): float {
+    return 1.0e308 * 10.0;
+}
+
+func fabs(x: float): float {
+    return if (x < 0.0) { -x } else { x };
+}
+
+func isFinite(x: float): bool {
+    return x - x == 0.0;
+}
+
+func isNan(x: float): bool {
+    return x != x;
+}
+
+func isNegative(x: float): bool {
+    return x < 0.0 or (x == 0.0 and 1.0 / x < 0.0);
+}
+
+func copysign(x: float, y: float): float {
+    let ax = fabs(x);
+    return if (isNegative(y)) { -ax } else { ax };
+}
+
+## C's fmod for finite x and y, y nonzero.
+func cfmod(x: float, y: float): float {
+    return x % y;
+}
+
+pub func mErf(x: float): float {
+    try {
+        return erf(x);
+    } catch (TypeError as e) {
+        return erfFallback(x);
+    }
+}
+
+pub func mErfc(x: float): float {
+    try {
+        return erfc(x);
+    } catch (TypeError as e) {
+        return erfcFallback(x);
+    }
+}
+
+pub func mExpm1(x: float): float {
+    try {
+        return expm1(x);
+    } catch (TypeError as e) {
+        if (fabs(x) < 1e-5) {
+            return x + x * x / 2.0 + x * x * x / 6.0;
+        }
+        return exp(x) - 1.0;
+    }
+}
+
+pub func mLog1p(x: float): float {
+    try {
+        return log1p(x);
+    } catch (TypeError as e) {
+        let u = 1.0 + x;
+        if (u == 1.0) {
+            return x;
+        }
+        return log(u) * x / (u - 1.0);
+    }
+}
+
+pub func mAsinh(x: float): float {
+    try {
+        return asinh(x);
+    } catch (TypeError as e) {
+        let a = fabs(x);
+        let r = if (a > 1e8) { log(a) + 0.6931471805599453 } else { log(a + sqrt(a * a + 1.0)) };
+        return copysign(r, x);
+    }
+}
+
+pub func mAcosh(x: float): float {
+    try {
+        return acosh(x);
+    } catch (TypeError as e) {
+        if (x > 1e8) {
+            return log(x) + 0.6931471805599453;
+        }
+        return log(x + sqrt(x * x - 1.0));
+    }
+}
+
+pub func mAtanh(x: float): float {
+    try {
+        return atanh(x);
+    } catch (TypeError as e) {
+        return 0.5 * mLog1p(2.0 * x / (1.0 - x));
+    }
+}
+
+## CPython 3.10's own erf (removed when it moved to libm): a series for
+## small |x|, a continued fraction for erfc otherwise.
+func erfSeries(x: float): float {
+    let x2 = x * x;
+    var acc = 0.0;
+    var fk = 25.5;
+    var i = 0;
+    while (i < 25) {
+        acc = 2.0 + x2 * acc / fk;
+        fk -= 1.0;
+        i += 1;
+    }
+    return acc * x * exp(-x2) / 1.772453850905516027298167483341;
+}
+
+func erfcContfrac(x: float): float {
+    if (x >= 30.0) {
+        return 0.0;
+    }
+    let x2 = x * x;
+    var a = 0.0;
+    var da = 0.5;
+    var p = 1.0;
+    var pLast = 0.0;
+    var q = da + x2;
+    var qLast = 1.0;
+    var i = 0;
+    while (i < 50) {
+        a += da;
+        da += 2.0;
+        let b = da + x2;
+        let t1 = p;
+        p = b * p - a * pLast;
+        pLast = t1;
+        let t2 = q;
+        q = b * q - a * qLast;
+        qLast = t2;
+        i += 1;
+    }
+    return p / q * x * exp(-x2) / 1.772453850905516027298167483341;
+}
+
+func erfFallback(x: float): float {
+    if (isNan(x)) {
+        return x;
+    }
+    let absx = fabs(x);
+    if (absx < 1.5) {
+        return erfSeries(x);
+    }
+    let cf = erfcContfrac(absx);
+    return if (x > 0.0) { 1.0 - cf } else { cf - 1.0 };
+}
+
+func erfcFallback(x: float): float {
+    if (isNan(x)) {
+        return x;
+    }
+    let absx = fabs(x);
+    if (absx < 1.5) {
+        return 1.0 - erfSeries(x);
+    }
+    let cf = erfcContfrac(absx);
+    return if (x > 0.0) { cf } else { 2.0 - cf };
+}
+
+## Lanczos' sum L_g(x), for positive x.
+func lanczosSum(x: float): float {
+    let num: list[float] = [
+        23531376880.410759688572007674451636754734846804940,
+        42919803642.649098768957899047001988850926355848959,
+        35711959237.355668049440185451547166705960488635843,
+        17921034426.037209699919755754458931112671403265390,
+        6039542586.3520280050642916443072979210699388420708,
+        1439720407.3117216736632230727949123939715485786772,
+        248874557.86205415651146038641322942321632125127801,
+        31426415.585400194380614231628318205362874684987640,
+        2876370.6289353724412254090516208496135991145378768,
+        186056.26539522349504029498971604569928220784236328,
+        8071.6720023658162106380029022722506138218516325024,
+        210.82427775157934587250973392071336271166969580291,
+        2.5066282746310002701649081771338373386264310793408];
+    let den: list[float] = [0.0, 39916800.0, 120543840.0, 150917976.0, 105258076.0, 45995730.0,
+        13339535.0, 2637558.0, 357423.0, 32670.0, 1925.0, 66.0, 1.0];
+    var n = 0.0;
+    var d = 0.0;
+    if (x < 5.0) {
+        var i = 12;
+        while (i >= 0) {
+            n = n * x + num[i];
+            d = d * x + den[i];
+            i -= 1;
+        }
+    } else {
+        var i = 0;
+        while (i < 13) {
+            n = n / x + num[i];
+            d = d / x + den[i];
+            i += 1;
+        }
+    }
+    return n / d;
+}
+
+## sin(pi * x), giving exact zeros at integers (CPython's m_sinpi).
+func sinpi(x: float): float {
+    let y = cfmod(fabs(x), 2.0);
+    let n = round(2.0 * y) as int;
+    var r = 0.0;
+    if (n == 0) {
+        r = sin(PI * y);
+    } else if (n == 1) {
+        r = cos(PI * (y - 0.5));
+    } else if (n == 2) {
+        r = sin(PI * (1.0 - y));
+    } else if (n == 3) {
+        r = -cos(PI * (y - 1.5));
+    } else {
+        r = sin(PI * (y - 2.0));
+    }
+    return copysign(1.0, x) * r;
+}
+
+## Gamma(x), as CPython's m_tgamma: (value, MATH_* error kind).
+pub func mGamma(x: float): (float, int) {
+    if (!isFinite(x)) {
+        if (isNan(x) or x > 0.0) {
+            return (x, MATH_OK);
+        }
+        return (x - x, MATH_EDOM);
+    }
+    if (x == 0.0) {
+        return (copysign(inf(), x), MATH_EDOM);
+    }
+    if (x == floor(x)) {
+        if (x < 0.0) {
+            return (inf() - inf(), MATH_EDOM);
+        }
+        if (x <= 23.0) {
+            let table: list[float] = [1.0, 1.0, 2.0, 6.0, 24.0, 120.0, 720.0, 5040.0, 40320.0, 362880.0,
+                3628800.0, 39916800.0, 479001600.0, 6227020800.0, 87178291200.0,
+                1307674368000.0, 20922789888000.0, 355687428096000.0,
+                6402373705728000.0, 121645100408832000.0, 2432902008176640000.0,
+                51090942171709440000.0, 1124000727777607680000.0];
+            let k = (x as int) - 1;
+            return (table[k], MATH_OK);
+        }
+    }
+    let absx = fabs(x);
+    if (absx < 1e-20) {
+        let r0 = 1.0 / x;
+        return (r0, if (isFinite(r0)) { MATH_OK } else { MATH_ERANGE });
+    }
+    if (absx > 200.0) {
+        if (x < 0.0) {
+            return (0.0 / sinpi(x), MATH_OK);
+        }
+        return (inf(), MATH_ERANGE);
+    }
+    let y = absx + LANCZOS_G_MINUS_HALF;
+    var z = 0.0;
+    if (absx > LANCZOS_G_MINUS_HALF) {
+        let q = y - absx;
+        z = q - LANCZOS_G_MINUS_HALF;
+    } else {
+        let q = y - LANCZOS_G_MINUS_HALF;
+        z = q - absx;
+    }
+    z = z * LANCZOS_G / y;
+    var r = 0.0;
+    if (x < 0.0) {
+        r = -PI / sinpi(absx) / absx * exp(y) / lanczosSum(absx);
+        r -= z * r;
+        if (absx < 140.0) {
+            r /= pow(y, absx - 0.5);
+        } else {
+            let sqrtpow = pow(y, absx / 2.0 - 0.25);
+            r /= sqrtpow;
+            r /= sqrtpow;
+        }
+    } else {
+        r = lanczosSum(absx) / exp(y);
+        r += z * r;
+        if (absx < 140.0) {
+            r *= pow(y, absx - 0.5);
+        } else {
+            let sqrtpow = pow(y, absx / 2.0 - 0.25);
+            r *= sqrtpow;
+            r *= sqrtpow;
+        }
+    }
+    return (r, if (isFinite(r)) { MATH_OK } else { MATH_ERANGE });
+}
+
+## log|Gamma(x)|, as CPython's m_lgamma: (value, MATH_* error kind).
+pub func mLgamma(x: float): (float, int) {
+    if (!isFinite(x)) {
+        if (isNan(x)) {
+            return (x, MATH_OK);
+        }
+        return (inf(), MATH_OK);
+    }
+    if (x == floor(x) and x <= 2.0) {
+        if (x <= 0.0) {
+            return (inf(), MATH_EDOM);
+        }
+        return (0.0, MATH_OK);
+    }
+    let absx = fabs(x);
+    if (absx < 1e-20) {
+        return (-log(absx), MATH_OK);
+    }
+    var r = log(lanczosSum(absx)) - LANCZOS_G;
+    r += (absx - 0.5) * (log(absx + LANCZOS_G - 0.5) - 1.0);
+    if (x < 0.0) {
+        r = LOGPI - log(fabs(sinpi(absx))) - log(absx) - r;
+    }
+    return (r, if (isFinite(r)) { MATH_OK } else { MATH_ERANGE });
+}

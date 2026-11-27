@@ -1,0 +1,14 @@
+# Loup extension modules built into loup-python (specs/loup-extensions.md).
+# One per line: <Python module name> <Loup module> [bindings]
+#
+# The Loup module is a dotted module name, found under src/ or on LOUPPATH.
+# A module without "bindings" registers itself: it exports
+# register(m: ExtModule) (src/extapi.loup). A "bindings" module is plain
+# Loup (public functions and classes); tools/gen_loup_bindings.py writes
+# its glue as src/ext/glue_<name>.loup.
+#
+# After editing this file, or the public API of a "bindings" module, run
+# python3 tools/gen_extensions.py.
+
+_loupext_demo ext.loupext_demo
+_loupext_api ext.loupext_api bindings

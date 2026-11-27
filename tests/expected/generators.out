@@ -1,0 +1,24 @@
+0 1 7 8 9
+stop finished
+1
+inner got hello
+2
+delegated result inner-result
+[10, 20, 0, 1, 2]
+cleanup
+['a', 'b']
+waiting
+caught inside boom
+recovered
+done
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377]
+generator [0, 9, 36, 81] []
+499500 5
+[(1, 0), (2, 0), (2, 1)]
+got 1
+outer caught KeyError('mid')
+[0, 1, 2]
+[(0, 0), (0, 1), (2, 0), (2, 1)]
+[(0, 'a'), (1, 'b'), (2, 'c')]
+{0: 'x', 1: 'y', 2: 'z'}
+--- exit 0

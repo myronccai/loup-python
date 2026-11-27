@@ -1,0 +1,91 @@
+@mode(host.native)
+
+## Plain Loup functions and classes, exposed to Python as `_loupext_api`
+## through generated bindings (tools/gen_loup_bindings.py). Nothing here
+## knows about Python.
+
+## Area of a w-by-h rectangle.
+pub func area(w: float, h: float): float {
+    return w * h;
+}
+
+## text repeated `times` times, joined by sep.
+pub func repeat(text: string, times: int = 2, sep: string = ""): string {
+    var parts: list[string] = [];
+    var i = 0;
+    while (i < times) {
+        parts.push(text);
+        i += 1;
+    }
+    let joined: string = parts.join(sep);
+    return joined;
+}
+
+pub func total(xs: list[int]): int {
+    var t = 0;
+    for (x in xs) {
+        t = t + x;
+    }
+    return t;
+}
+
+pub func evens(n: int): list[int] {
+    var out: list[int] = [];
+    var i = 0;
+    while (i < n) {
+        if (i % 2 == 0) {
+            out.push(i);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+## The first of xs, else fallback.
+pub func firstOr(xs: list[string], fallback: Option[string] = None): Option[string] {
+    if (xs.len() > 0) {
+        return Some(xs[0]);
+    }
+    return fallback;
+}
+
+pub func isPositive(x: float): bool {
+    return x > 0.0;
+}
+
+## A 2-D vector.
+pub class Vec {
+    pub var x: float = 0.0;
+    pub var y: float = 0.0;
+    pub let dims: int = 2;
+
+    new(x: float, y: float) {
+        this.x = x;
+        this.y = y;
+    }
+
+    pub func norm2(): float {
+        return this.x * this.x + this.y * this.y;
+    }
+
+    pub func scaled(k: float): Vec {
+        return Vec(this.x * k, this.y * k);
+    }
+
+    pub func plus(other: Vec): Vec {
+        return Vec(this.x + other.x, this.y + other.y);
+    }
+
+    pub modifier func shift(dx: float, dy: float = 0.0): void {
+        this.x = this.x + dx;
+        this.y = this.y + dy;
+    }
+}
+
+pub func origin(): Vec {
+    return Vec(0.0, 0.0);
+}
+
+pub func dot(a: Vec, b: Vec): float {
+    return a.x * b.x + a.y * b.y;
+}

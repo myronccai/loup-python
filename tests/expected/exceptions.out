@@ -1,0 +1,42 @@
+0 ValueError zero
+1 AppError DbError users: locked users ('users: locked',)
+2 arith/index ZeroDivisionError division by zero
+3 arith/index IndexError list index out of range
+4 KeyError 'k'
+5 ValueError invalid literal for int() with base 10: 'abc'
+6 NameError name 'undefined_name' is not defined
+7 TypeError can only concatenate str (not "int") to str
+8 AttributeError 'NoneType' object has no attribute 'attr'
+9 9
+['try', 'except', 'finally', 'outer inner']
+finally runs
+try
+ValueError('converted') KeyError('x')
+KeyError('second') TypeError('first')
+enter a
+enter b
+body a b
+exit b None
+exit a None
+enter suppress
+exit suppress KeyError
+after suppressed
+enter propagate
+exit propagate ValueError
+propagated visible
+assert: math is broken
+StopIteration StopIteration() True
+('a', 1) ('a', 1) ValueError('a', 1)
+True True
+True
+recursion: maximum recursion depth exceeded
+name 'x' is not defined
+cannot access local variable 'y' where it is not associated with a value
+too many values to unpack (expected 2, got 3)
+not enough values to unpack (expected 3, got 2)
+TypeError: kw() missing 1 required positional argument: 'b'
+TypeError: kw() takes 2 positional arguments but 3 were given
+TypeError: kw() got an unexpected keyword argument 'd'
+TypeError: kw() got multiple values for argument 'a'
+TypeError: kw() missing 1 required keyword-only argument: 'c'
+--- exit 0

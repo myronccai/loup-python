@@ -1,0 +1,33 @@
+'Hello, World!' 'Hello, World!  ' '  Hello, World!' hello, world!   HELLO, WORLD!  
+['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog'] ['the', 'quick', 'brown fox jumps over the lazy dog'] ['the quick brown fox jumps over the', 'lazy', 'dog'] The Quick Brown Fox Jumps Over The Lazy Dog The quick brown fox jumps over the lazy dog
+2 16 31 4 -1
+a quick brown fox jumps over a lazy dog the quick br0wn f0x jumps over the lazy dog True True
+('the', ' ', 'quick brown fox jumps over the lazy dog') ('the quick brown fox jumps over the lazy', ' ', 'dog') ['a', 'b', '', 'c'] ['a', 'b', 'c']
+x-y-z 0, 1, 2, 3
+***abc*** abc...    abc 00042 -0042
+hELLO True True True True
+True True True False True
+a   b ['line1', 'line2', 'line3'] ['line1\n', 'line2\n']
+ell olleh llo  hlo
+left      |     right| l         |         r|    c     |
++5  5 ff FF 10 101 0b101 1.234500e+03 1.234e+03 1.234e-05
+1,234,567 1_234_567 12.34% 0003.142    +2.50
+café alpha 1 enc
+{97: 120, 98: 121, 99: 122} xxyyzz
+he wrd
+8364 € True False
+True False True True ['A', 'B', 'a', 'b']
+issippi file 
+['APPLE', 'BANANA', 'CHERRY'] {'apple': 5, 'banana': 6, 'cherry': 6} banana
+ 'raw\\nstring' multiline
+triple
+quoted single 'escaped' unicode ☃
+aaa   3  apple   |3.14|00042|'x'
+     dyn|3.14|0x00ff
+Al is 30 Hi
+['a', 'b-c'] ['x', 'y  '] ['', '']
+ss straße FI True
+123 [1, 'a'] {'k': (1,)} {'a': [None, True]}
+abcabcd axbxc olleh
+abc|   xy| +1.2e+04 1e-05 1.23457e+08 0.1
+--- exit 0

@@ -1,0 +1,30 @@
+iterable [True, True, True, True, True, False, True, True, True]
+sized [True, False, True]
+hashable [True, False, False, True, True, False, True]
+sequence [True, True, True, True, False, False]
+mutable seq True False
+mapping [True, False, True, True, True]
+views True True True
+misc True True True
+callable True True True False
+iterator True False True
+hash attr None None None True
+{'a': 1, 'b': 2, 'c': 3} 1 True ['a', 'b', 'c'] [('a', 1), ('b', 2), ('c', 3)] [1, 2, 3]
+1 2 True True ('b', 2) {'c': 3}
+TypeError Can't instantiate abstract class Bad without an implementation for abstract methods '__getitem__', '__len__'
+[5, 6, 7] True [7, 6, 5] 2 1
+[2, 3, 4] [2, 4] [2, 3, 4, 7] True True True
+register True True False True
+TypeError Can only register classes
+hook True False
+{'hello': 1, 'world': 2} 1 True {'hello': 1, 'world': 2} 2 True {'hello': 1, 'world': 2, 'x': 3}
+[1, 2, 3, 4] [2, 3, 4] [1, 2, 3, 4, 9] 4 [1, 2, 3, 4] True UserList
+HELLO Hello! el True 5 Hello UserString
+collections.abc.Iterable[int] ['__getitem__', '__iter__', '__len__']
+eq only None
+TypeError unhashable type: 'Eq'
+code <expr> 41
+4 12
+SyntaxError for a statement in eval mode
+ValueError compile() mode must be 'exec', 'eval' or 'single'
+--- exit 0

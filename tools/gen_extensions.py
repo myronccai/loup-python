@@ -1,0 +1,193 @@
+"""
+    Generates src/ext/registry.loup, the table of Loup extension modules
+    built into loup-python (specs/loup-extensions.md), from
+    src/ext/extensions.txt.
+
+    Each line of extensions.txt is "<Python name> <Loup module> [bindings]".
+    For a "bindings" module, tools/gen_loup_bindings.py first writes its glue
+    as src/ext/glue_<name>.loup, and the registry calls the glue's register.
+    Every other module exports register(m: ExtModule) itself.
+
+    Loup modules are found under src/, then in each LOUPPATH directory, as
+    loup build finds them. Building an extension from outside the repository
+    needs the same LOUPPATH at build time.
+
+    Usage: python3 tools/gen_extensions.py
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "src")
+LIST_FILE = os.path.join(SRC, "ext", "extensions.txt")
+REGISTRY = os.path.join(SRC, "ext", "registry.loup")
+
+
+class ExtensionError(Exception):
+    """
+        A problem with an entry of extensions.txt.
+    """
+
+
+def read_entries(path: str) -> list:
+    """
+        Reads extensions.txt.
+
+        :param path: The list file.
+
+        :returns: A list of (Python name, Loup module, uses bindings) tuples.
+        :raises: ExtensionError
+    """
+    entries = []
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    for number, line in enumerate(lines, start=1):
+        text = line.split("#", 1)[0].strip()
+        if text == "":
+            continue
+        fields = text.split()
+        if len(fields) < 2 or len(fields) > 3 or (len(fields) == 3 and fields[2] != "bindings"):
+            err_lines = ["gen_extensions: bad line in " + path]
+            err_lines.append("    line " + str(number) + ": " + line)
+            err_lines.append("    expected: <Python name> <Loup module> [bindings]")
+            err_msg = os.linesep.join(err_lines)
+            raise ExtensionError(err_msg)
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*", fields[0]) is None:
+            err_msg = "gen_extensions: '" + fields[0] + "' is not a Python module name (line " + str(number) + ")"
+            raise ExtensionError(err_msg)
+        uses_bindings = len(fields) == 3
+        entries.append((fields[0], fields[1], uses_bindings))
+    return entries
+
+
+def module_file(module: str) -> str:
+    """
+        Finds the source file of a dotted Loup module name.
+
+        :param module: The Loup module name, such as ext.loupext_api.
+
+        :returns: The path of its .loup file.
+        :raises: ExtensionError
+    """
+    rel = module.replace(".", os.sep) + ".loup"
+    roots = [SRC] + [d for d in os.environ.get("LOUPPATH", "").split(os.pathsep) if d != ""]
+    for root in roots:
+        candidate = os.path.join(root, rel)
+        if os.path.isfile(candidate) is True:
+            return candidate
+    err_lines = ["gen_extensions: no source for the Loup module " + module]
+    err_lines.append("SEARCHED:")
+    for root in roots:
+        err_lines.append("    " + os.path.join(root, rel))
+    err_msg = os.linesep.join(err_lines)
+    raise ExtensionError(err_msg)
+
+
+def glue_module(python_name: str) -> str:
+    """
+        The Loup module name of the generated glue for a Python module.
+
+        :param python_name: The Python module name.
+
+        :returns: A name such as ext.glue_loupext_api.
+    """
+    stem = re.sub(r"[^A-Za-z0-9]", "_", python_name).strip("_")
+    name = "ext.glue_" + stem
+    return name
+
+
+def write_glue(python_name: str, module: str) -> str:
+    """
+        Runs gen_loup_bindings.py for a "bindings" module.
+
+        :param python_name: The Python module name.
+        :param module: The Loup module it binds.
+
+        :returns: The glue's Loup module name.
+        :raises: ExtensionError
+    """
+    glue = glue_module(python_name=python_name)
+    output = os.path.join(SRC, glue.replace(".", os.sep) + ".loup")
+    tool = os.path.join(ROOT, "tools", "gen_loup_bindings.py")
+    source = module_file(module=module)
+    proc = subprocess.run([sys.executable, tool, source, module, python_name, output], capture_output=True, text=True, cwd=ROOT)
+    if proc.returncode != 0:
+        err_lines = ["gen_extensions: the bindings for " + python_name + " failed"]
+        err_lines.append(proc.stderr.strip())
+        err_msg = os.linesep.join(err_lines)
+        raise ExtensionError(err_msg)
+    print("wrote " + os.path.relpath(output, ROOT))
+    return glue
+
+
+def registry_text(entries: list, register_modules: list) -> str:
+    """
+        The text of src/ext/registry.loup.
+
+        :param entries: The (Python name, Loup module, uses bindings) entries.
+        :param register_modules: Per entry, the Loup module whose register to call.
+
+        :returns: The registry module's text.
+    """
+    lines = [
+        "@mode(host.native)",
+        "",
+        "## Generated by tools/gen_extensions.py from src/ext/extensions.txt: the",
+        "## Loup extension modules built into loup-python",
+        "## (specs/loup-extensions.md). Do not edit.",
+        "",
+        "from extapi import (ExtModule);",
+    ]
+    for i, module in enumerate(register_modules):
+        lines.append("from " + module + " import (register as register" + str(i) + ");")
+    names = ", ".join('"' + python_name + '"' for python_name, _, _ in entries)
+    lines.extend([
+        "",
+        "pub func extensionNames(): list[string] {",
+        "    return [" + names + "];",
+        "}",
+        "",
+        "pub safe func registerExtension(name: string, m: ExtModule): void {",
+    ])
+    for i, (python_name, _, _) in enumerate(entries):
+        lines.append('    if (name == "' + python_name + '") {')
+        lines.append("        register" + str(i) + "(m);")
+        lines.append("        return;")
+        lines.append("    }")
+    lines.append("}")
+    text = os.linesep.join(lines) + os.linesep
+    return text
+
+
+def main() -> int:
+    """
+        Command-line entry point.
+
+        :returns: The process exit status.
+    """
+    try:
+        entries = read_entries(path=LIST_FILE)
+        register_modules = []
+        for python_name, module, uses_bindings in entries:
+            if uses_bindings is True:
+                register_modules.append(write_glue(python_name=python_name, module=module))
+            else:
+                module_file(module=module)
+                register_modules.append(module)
+    except ExtensionError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    text = registry_text(entries=entries, register_modules=register_modules)
+    with open(REGISTRY, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print("wrote " + os.path.relpath(REGISTRY, ROOT) + " (" + str(len(entries)) + " extension modules)")
+    return 0
+
+
+if __name__ == "__main__":
+    status = main()
+    sys.exit(status)

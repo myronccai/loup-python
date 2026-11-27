@@ -1,0 +1,13 @@
+Color.RED <Color.RED: 1> Color.GREEN Color.BLUE True
+[<Color.RED: 1>, <Color.GREEN: 2>, <Color.BLUE: 3>] 3 True True <enum 'Color'> [<Color.BLUE: 3>, <Color.GREEN: 2>, <Color.RED: 1>]
+RED is 1 True True True <enum 'Color'>
+r Color.BLUE Color.BLUE ['RED', 'GREEN', 'BLUE'] {'RED': <Color.RED: 1>, 'GREEN': <Color.GREEN: 2>, 'BLUE': <Color.BLUE: 3>, 'CRIMSON': <Color.RED: 1>}
+ValueError: 9 is not a valid Color
+1 <Num.TWO: 2> 2 6 True True [<Num.ONE: 1>, <Num.TWO: 2>]   2 1
+[('A', 1), ('B', 2), ('C', 10), ('D', 11)]
+x <S.X: 'x'> WHY True why
+Perm.R|W <Perm.R|W: 6> True False [<Perm.R: 4>, <Perm.W: 2>] False <Perm: 0>
+3 <IP.A|B: 3> 4
+ValueError: duplicate values found in <enum 'Dup'>: B -> A
+5.97e+24 (5.97e+24, 6370000.0)
+--- exit 0

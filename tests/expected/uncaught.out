@@ -1,0 +1,7 @@
+start
+caught: no setting 'b' KeyError 'b'
+1
+in try
+finally runs
+--- exit 1
+ConfigError: no setting 'zzz'

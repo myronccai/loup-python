@@ -1,0 +1,943 @@
+@mode(host.native)
+
+## Python runtime values.
+##
+## `Value` is a value enum: immediates (None, bool, int, float, str) are held
+## inline and every mutable or identity-bearing Python object is a class
+## instance (shared by ARC), so aliasing behaves like Python.
+##
+## Loup 1.25.1 workaround: every enum payload field name ends in `_`. Building
+## an enum variant whose payload field shares its name with a local binding
+## overwrites that local (see usersguide/loup-notes.md), so locals never end in `_`.
+
+from ast import (FuncDef, Stmt, Expr);
+
+pub enum Value {
+    VNone,
+    VBool(b_: bool),
+    VInt(i_: int),
+    VFloat(f_: float),
+    VStr(s_: string),
+    VList(o_: PyList),
+    VTuple(o_: PyTuple),
+    VDict(o_: PyDict),
+    VSet(o_: PySet),
+    VFunc(o_: PyFunction),
+    VBuiltin(o_: PyBuiltin),
+    VClass(o_: PyClass),
+    VInst(o_: PyInstance),
+    VMethod(o_: PyMethod),
+    VModule(o_: PyModule),
+    VRange(o_: PyRange),
+    VIter(o_: PyIter),
+    VSlice(o_: PySlice),
+    VWrap(o_: PyWrapper),
+    VSuper(o_: PySuper),
+    VGen(o_: PyGen),
+    VBig(o_: BigInt),
+    VNotImpl,
+    VEllipsis,
+}
+
+## PyBuiltin.ownerKind of global builtins that need the caller's scope
+## (locals, globals, vars, dir, eval, exec, __import__).
+pub const OK_SCOPED: int = 102;
+## PyBuiltin.ownerKind of functions and methods of Loup extension modules
+## (extapi.loup); the name is the key into Builtins.extFuncs.
+pub const OK_EXT: int = 103;
+
+# Scope kinds.
+pub const SC_MODULE: int = 1;
+pub const SC_FUNC: int = 2;
+pub const SC_CLASS: int = 3;
+pub const SC_COMP: int = 4;
+
+# Builtin class kinds (PyClass.kind); 0 is a user-defined class.
+pub const BK_USER: int = 0;
+pub const BK_OBJECT: int = 1;
+pub const BK_INT: int = 2;
+pub const BK_FLOAT: int = 3;
+pub const BK_STR: int = 4;
+pub const BK_BOOL: int = 5;
+pub const BK_LIST: int = 6;
+pub const BK_TUPLE: int = 7;
+pub const BK_DICT: int = 8;
+pub const BK_SET: int = 9;
+pub const BK_FROZENSET: int = 10;
+pub const BK_TYPE: int = 11;
+pub const BK_NONE: int = 12;
+pub const BK_RANGE: int = 13;
+pub const BK_FUNCTION: int = 14;
+pub const BK_BUILTIN: int = 15;
+pub const BK_METHOD: int = 16;
+pub const BK_MODULE: int = 17;
+pub const BK_SLICE: int = 18;
+pub const BK_ITER: int = 19;
+pub const BK_PROPERTY: int = 20;
+pub const BK_STATICMETHOD: int = 21;
+pub const BK_CLASSMETHOD: int = 22;
+pub const BK_SUPER: int = 23;
+pub const BK_GENERATOR: int = 24;
+pub const BK_EXCEPTION: int = 25;
+pub const BK_NOTIMPL: int = 26;
+pub const BK_ELLIPSIS: int = 27;
+pub const BK_ENUMERATE: int = 28;
+pub const BK_ZIP: int = 29;
+pub const BK_MAP: int = 30;
+pub const BK_FILTER: int = 31;
+pub const BK_REVERSED: int = 32;
+
+# Iterator kinds (PyIter.kind).
+pub const IT_LIST: int = 1;
+pub const IT_SEQ: int = 2;
+pub const IT_RANGE: int = 3;
+pub const IT_ENUM: int = 4;
+pub const IT_ZIP: int = 5;
+pub const IT_MAP: int = 6;
+pub const IT_FILTER: int = 7;
+pub const IT_CALLABLE: int = 8;
+pub const IT_COUNT: int = 9;
+pub const IT_DONE: int = 10;
+pub const IT_SENTINEL: int = 11;
+
+# Wrapper kinds (PyWrapper.kind).
+pub const WR_STATIC: int = 1;
+pub const WR_CLASS: int = 2;
+pub const WR_PROPERTY: int = 3;
+
+pub class PyList {
+    pub let id: int;
+    pub var items: list[Value];
+
+    new(id: int, items: list[Value]) {
+        this.id = id;
+        this.items = items;
+    }
+
+    pub func push(v: Value): void {
+        this.items.push(v);
+    }
+
+    pub func setAt(i: int, v: Value): void {
+        this.items[i] = v;
+    }
+
+    pub func removeAt(i: int): Value {
+        return this.items.remove(i);
+    }
+
+    pub func clearAll(): void {
+        this.items.clear();
+    }
+
+    pub modifier func replace(xs: list[Value]): void {
+        this.items = xs;
+    }
+}
+
+pub class PyTuple {
+    pub let id: int;
+    pub let items: list[Value];
+
+    new(id: int, items: list[Value]) {
+        this.id = id;
+        this.items = items;
+    }
+}
+
+## Insertion-ordered hash map keyed by a canonical "hash key" string that the
+## interpreter computes (see Interp.hashKey). Keys whose hash key starts with
+## "h" come from a user __hash__ and may collide, so a bucket can hold several
+## slots and the interpreter compares them with __eq__.
+## How a dict slot's key is indexed (PyDict.kinds); 0 is a dead slot.
+## A str key (or str-subclass instance) is indexed by its text, an int-like
+## key (int, bool, integral float, int-subclass instance) by its integer
+## value, so equal keys share a slot as in Python. Any other key is indexed
+## by its hash-key string (PyRuntime.hashKeySlow), which encodes equality
+## exactly, except that a user `__hash__` key ("h...") can be equal to some
+## keys with the same hash and not others, so those keep a chain of slots
+## compared with `__eq__`.
+pub const DK_DEAD: int = 0;
+pub const DK_STR: int = 1;
+pub const DK_INT: int = 2;
+pub const DK_GEN: int = 3;
+pub const DK_USER: int = 4;
+
+## A Python dict (and the table behind a set): keys and values in insertion
+## order, slot by slot, with removed slots left dead until a compaction.
+pub class PyDict {
+    pub let id: int;
+    pub var keys: list[Value] = [];
+    pub var vals: list[Value] = [];
+    ## Per slot: its DK_* kind, the text of a DK_STR key or the hash key of a
+    ## DK_GEN/DK_USER key ("" for DK_INT), and the value of a DK_INT key.
+    pub var kinds: list[int] = [];
+    pub var hks: list[string] = [];
+    pub var ints: list[int] = [];
+    pub var strIdx: dict[string, int] = {};
+    pub var intIdx: dict[int, int] = {};
+    pub var genIdx: dict[string, int] = {};
+    pub var userIdx: dict[string, list[int]] = {};
+    pub var size: int = 0;
+    pub var dead: int = 0;
+
+    new(id: int) {
+        this.id = id;
+    }
+
+    ## Slot of the str key `s`, or -1.
+    pub func findStr(s: string): int {
+        if (this.strIdx.containsKey(s)) {
+            return this.strIdx[s];
+        }
+        return -1;
+    }
+
+    ## Slot of the int-like key with value `n`, or -1.
+    pub func findInt(n: int): int {
+        if (this.intIdx.containsKey(n)) {
+            return this.intIdx[n];
+        }
+        return -1;
+    }
+
+    ## Slot of the key with hash key `hk` (not a user hash), or -1.
+    pub func findGen(hk: string): int {
+        if (this.genIdx.containsKey(hk)) {
+            return this.genIdx[hk];
+        }
+        return -1;
+    }
+
+    ## Slots whose user `__hash__` gave the hash key `hk`.
+    pub func userChain(hk: string): list[int] {
+        return this.userIdx.get(hk) ?? [];
+    }
+
+    modifier func pushSlot(kind: int, hk: string, n: int, k: Value, v: Value): int {
+        let slot = this.keys.len();
+        this.keys.push(k);
+        this.vals.push(v);
+        this.kinds.push(kind);
+        this.hks.push(hk);
+        this.ints.push(n);
+        this.size = this.size + 1;
+        return slot;
+    }
+
+    pub modifier func addStr(s: string, k: Value, v: Value): void {
+        let slot = this.pushSlot(DK_STR, s, 0, k, v);
+        this.strIdx[s] = slot;
+    }
+
+    pub modifier func addInt(n: int, k: Value, v: Value): void {
+        let slot = this.pushSlot(DK_INT, "", n, k, v);
+        this.intIdx[n] = slot;
+    }
+
+    pub modifier func addGen(hk: string, k: Value, v: Value): void {
+        let slot = this.pushSlot(DK_GEN, hk, 0, k, v);
+        this.genIdx[hk] = slot;
+    }
+
+    pub modifier func addUser(hk: string, k: Value, v: Value): void {
+        let slot = this.pushSlot(DK_USER, hk, 0, k, v);
+        var b = this.userIdx.get(hk) ?? [];
+        b.push(slot);
+        this.userIdx[hk] = b;
+    }
+
+    pub func setVal(slot: int, v: Value): void {
+        this.vals[slot] = v;
+    }
+
+    ## Takes slot out of its index (the slot itself is left as it is).
+    modifier func unindex(slot: int): void {
+        let kind = this.kinds[slot];
+        if (kind == DK_STR) {
+            this.strIdx.remove(this.hks[slot]);
+        } else if (kind == DK_INT) {
+            this.intIdx.remove(this.ints[slot]);
+        } else if (kind == DK_GEN) {
+            this.genIdx.remove(this.hks[slot]);
+        } else if (kind == DK_USER) {
+            let hk = this.hks[slot];
+            let b = this.userIdx.get(hk) ?? [];
+            var nb: list[int] = [];
+            for (s in b) {
+                if (s != slot) {
+                    nb.push(s);
+                }
+            }
+            if (nb.len() == 0) {
+                this.userIdx.remove(hk);
+            } else {
+                this.userIdx[hk] = nb;
+            }
+        }
+    }
+
+    ## Puts slot (now at index `slot`) back into its index.
+    modifier func reindex(slot: int): void {
+        let kind = this.kinds[slot];
+        if (kind == DK_STR) {
+            this.strIdx[this.hks[slot]] = slot;
+        } else if (kind == DK_INT) {
+            this.intIdx[this.ints[slot]] = slot;
+        } else if (kind == DK_GEN) {
+            this.genIdx[this.hks[slot]] = slot;
+        } else if (kind == DK_USER) {
+            let hk = this.hks[slot];
+            var b = this.userIdx.get(hk) ?? [];
+            b.push(slot);
+            this.userIdx[hk] = b;
+        }
+    }
+
+    pub modifier func removeSlot(slot: int): void {
+        this.unindex(slot);
+        this.kinds[slot] = DK_DEAD;
+        this.hks[slot] = "";
+        this.keys[slot] = Value.VNone;
+        this.vals[slot] = Value.VNone;
+        this.size = this.size - 1;
+        this.dead = this.dead + 1;
+        if (this.dead > 32 and this.dead > this.size) {
+            this.compact();
+        }
+    }
+
+    modifier func compact(): void {
+        var nk: list[Value] = [];
+        var nv: list[Value] = [];
+        var nkind: list[int] = [];
+        var nh: list[string] = [];
+        var ni: list[int] = [];
+        var i = 0;
+        while (i < this.keys.len()) {
+            if (this.kinds[i] != DK_DEAD) {
+                nk.push(this.keys[i]);
+                nv.push(this.vals[i]);
+                nkind.push(this.kinds[i]);
+                nh.push(this.hks[i]);
+                ni.push(this.ints[i]);
+            }
+            i += 1;
+        }
+        this.keys = nk;
+        this.vals = nv;
+        this.kinds = nkind;
+        this.hks = nh;
+        this.ints = ni;
+        this.strIdx = {};
+        this.intIdx = {};
+        this.genIdx = {};
+        this.userIdx = {};
+        var j = 0;
+        while (j < this.keys.len()) {
+            this.reindex(j);
+            j += 1;
+        }
+        this.dead = 0;
+    }
+
+    pub modifier func clearAll(): void {
+        this.keys = [];
+        this.vals = [];
+        this.kinds = [];
+        this.hks = [];
+        this.ints = [];
+        this.strIdx = {};
+        this.intIdx = {};
+        this.genIdx = {};
+        this.userIdx = {};
+        this.size = 0;
+        this.dead = 0;
+    }
+
+    ## Indices of live slots in insertion order.
+    pub func liveSlots(): list[int] {
+        var out: list[int] = [];
+        var i = 0;
+        while (i < this.kinds.len()) {
+            if (this.kinds[i] != DK_DEAD) {
+                out.push(i);
+            }
+            i += 1;
+        }
+        return out;
+    }
+
+    pub func liveKeys(): list[Value] {
+        var out: list[Value] = [];
+        var i = 0;
+        while (i < this.kinds.len()) {
+            if (this.kinds[i] != DK_DEAD) {
+                out.push(this.keys[i]);
+            }
+            i += 1;
+        }
+        return out;
+    }
+
+    pub func liveVals(): list[Value] {
+        var out: list[Value] = [];
+        var i = 0;
+        while (i < this.kinds.len()) {
+            if (this.kinds[i] != DK_DEAD) {
+                out.push(this.vals[i]);
+            }
+            i += 1;
+        }
+        return out;
+    }
+}
+
+pub class PySet {
+    pub let id: int;
+    pub let d: PyDict;
+    pub let frozen: bool;
+
+    new(id: int, d: PyDict, frozen: bool) {
+        this.id = id;
+        this.d = d;
+        this.frozen = frozen;
+    }
+}
+
+## A variable scope: a module, a function call, a class body or a
+## comprehension. `parent` is the lexically enclosing scope (class scopes are
+## skipped for functions, as in Python).
+pub class Scope {
+    pub let kind: int;
+    pub var vars: dict[string, Value] = {};
+    pub let parent: Option[Scope];
+    pub let fd: Option[FuncDef];
+    pub let moduleScope: Option[Scope];
+    pub let fnObj: Option[PyFunction];
+
+    new(kind: int, parent: Option[Scope], fd: Option[FuncDef], moduleScope: Option[Scope], fnObj: Option[PyFunction]) {
+        this.kind = kind;
+        this.parent = parent;
+        this.fd = fd;
+        this.moduleScope = moduleScope;
+        this.fnObj = fnObj;
+    }
+
+    pub func setVar(name: string, v: Value): void {
+        this.vars[name] = v;
+    }
+
+    pub func delVar(name: string): void {
+        this.vars.remove(name);
+    }
+}
+
+pub class PyFunction {
+    pub let id: int;
+    pub let fd: FuncDef;
+    pub let closure: Scope;
+    pub let globals: Scope;
+    pub let defaults: dict[string, Value];
+    pub let filename: string;
+    pub var owner: Option[PyClass] = None;
+    pub var name: string;
+    pub var qualname: string;
+    pub var attrs: dict[string, Value] = {};
+    ## True when every parameter is a plain positional-or-keyword parameter.
+    pub var simple: bool = false;
+
+    new(id: int, fd: FuncDef, closure: Scope, globals: Scope, defaults: dict[string, Value], filename: string, qualname: string) {
+        this.id = id;
+        this.fd = fd;
+        this.closure = closure;
+        this.globals = globals;
+        this.defaults = defaults;
+        this.filename = filename;
+        this.name = fd.name;
+        this.qualname = qualname;
+    }
+
+    pub modifier func setSimple(b: bool): void {
+        this.simple = b;
+    }
+
+    pub modifier func setOwner(c: PyClass): void {
+        this.owner = Some(c);
+    }
+
+    pub modifier func setQualname(n: string): void {
+        this.qualname = n;
+    }
+
+    pub modifier func setName(n: string): void {
+        this.name = n;
+    }
+
+    pub func setAttr(n: string, v: Value): void {
+        this.attrs[n] = v;
+    }
+}
+
+## A function implemented by the interpreter. `ownerKind` is the builtin class
+## it is a method of (0 for plain functions); `bound` says `selfv` is set.
+pub class PyBuiltin {
+    pub let id: int;
+    pub let name: string;
+    pub let selfv: Value;
+    pub let bound: bool;
+    pub let ownerKind: int;
+
+    new(id: int, name: string, selfv: Value, bound: bool, ownerKind: int) {
+        this.id = id;
+        this.name = name;
+        this.selfv = selfv;
+        this.bound = bound;
+        this.ownerKind = ownerKind;
+    }
+}
+
+pub class PyClass {
+    pub let id: int;
+    pub var name: string;
+    pub var bases: list[PyClass] = [];
+    pub var mro: list[PyClass] = [];
+    pub var attrs: dict[string, Value] = {};
+    pub let kind: int;
+    pub var isExc: bool = false;
+    pub var module: string = "builtins";
+    ## True when the class or a base defines __getattribute__ (checked on
+    ## every instance attribute access).
+    pub var customGA: bool = false;
+    ## True when the class or a base defines __class_instancecheck__ or
+    ## __class_subclasscheck__ (the metaclass-free isinstance hooks).
+    pub var checkHook: bool = false;
+
+    new(id: int, name: string, kind: int) {
+        this.id = id;
+        this.name = name;
+        this.kind = kind;
+    }
+
+    pub modifier func setBases(bs: list[PyClass]): void {
+        this.bases = bs;
+    }
+
+    pub modifier func setMro(m: list[PyClass]): void {
+        this.mro = m;
+    }
+
+    pub modifier func setExc(flag: bool): void {
+        this.isExc = flag;
+    }
+
+    pub modifier func setModule(m: string): void {
+        this.module = m;
+    }
+
+    pub modifier func setName(n: string): void {
+        this.name = n;
+    }
+
+    pub modifier func setAttr(n: string, v: Value): void {
+        this.attrs[n] = v;
+        if (n == "__getattribute__") {
+            this.customGA = true;
+        }
+        if (n == "__class_instancecheck__" or n == "__class_subclasscheck__") {
+            this.checkHook = true;
+        }
+        if (n == "__module__") {
+            match v {
+                VStr(s) => { this.module = s; },
+                _ => {},
+            }
+        }
+    }
+
+    pub modifier func setCustomGA(b: bool): void {
+        this.customGA = b;
+    }
+
+    pub modifier func setCheckHook(b: bool): void {
+        this.checkHook = b;
+    }
+
+    pub func delAttr(n: string): void {
+        this.attrs.remove(n);
+    }
+}
+
+## The marker interface of the Loup object behind an instance of a Loup
+## extension type (extapi.loup). An extension class implements it
+## (`pub class Counter : ExtObject`); generated bindings wrap any other class
+## in a holder class that does. `Any` would do, but `loup run` prints the
+## W_ANY_IN_AOT_MODE warning for every use.
+pub interface ExtObject {
+}
+
+## Holds an instance's Loup object: an `Option` of an interface type leaks
+## natively (usersguide/loup-notes.md #21), an `Option` of this class does
+## not.
+pub class ExtBox {
+    pub let obj: ExtObject;
+
+    new(obj: ExtObject) {
+        this.obj = obj;
+    }
+}
+
+pub class PyInstance {
+    pub let id: int;
+    pub let cls: PyClass;
+    pub var attrs: dict[string, Value] = {};
+    ## Builtin storage for instances of classes that subclass a builtin
+    ## (dict, list, ...): holds the underlying builtin value.
+    pub var native: Value = Value.VNone;
+    ## Set once Python code has asked for __dict__: from then on the
+    ## instance's attributes live in this Python dict (attrs stays empty), so
+    ## writes through obj.__dict__ are seen by attribute access.
+    pub var pyd: Option[PyDict] = None;
+    ## The Loup object of an instance of a Loup extension type (extapi.loup),
+    ## set by the type's constructor.
+    pub var ext: Option[ExtBox] = None;
+
+    new(id: int, cls: PyClass) {
+        this.id = id;
+        this.cls = cls;
+    }
+
+    pub modifier func setExt(o: ExtObject): void {
+        this.ext = Some(ExtBox(o));
+    }
+
+    pub modifier func setPyd(d: PyDict): void {
+        this.pyd = Some(d);
+        this.attrs = {};
+    }
+
+    pub func setAttr(n: string, v: Value): void {
+        this.attrs[n] = v;
+    }
+
+    pub func delAttr(n: string): void {
+        this.attrs.remove(n);
+    }
+
+    pub modifier func setNative(v: Value): void {
+        this.native = v;
+    }
+}
+
+pub class PyMethod {
+    pub let id: int;
+    pub let selfv: Value;
+    pub let fnv: Value;
+
+    new(id: int, selfv: Value, fnv: Value) {
+        this.id = id;
+        this.selfv = selfv;
+        this.fnv = fnv;
+    }
+}
+
+pub class PyModule {
+    pub let id: int;
+    pub let name: string;
+    pub let scope: Scope;
+
+    new(id: int, name: string, scope: Scope) {
+        this.id = id;
+        this.name = name;
+        this.scope = scope;
+    }
+}
+
+pub class PyRange {
+    pub let id: int;
+    pub let start: int;
+    pub let stop: int;
+    pub let step: int;
+
+    new(id: int, start: int, stop: int, step: int) {
+        this.id = id;
+        this.start = start;
+        this.stop = stop;
+        this.step = step;
+    }
+
+    pub func length(): int {
+        if (this.step > 0) {
+            if (this.stop <= this.start) {
+                return 0;
+            }
+            return (this.stop - this.start + this.step - 1) / this.step;
+        }
+        if (this.stop >= this.start) {
+            return 0;
+        }
+        return (this.start - this.stop - this.step - 1) / (0 - this.step);
+    }
+}
+
+pub class PyIter {
+    pub let id: int;
+    pub var kind: int;
+    pub var items: list[Value] = [];
+    pub var lst: Option[PyList] = None;
+    pub var pos: int = 0;
+    pub var stop: int = 0;
+    pub var step: int = 1;
+    pub var fnv: Value = Value.VNone;
+    pub var subs: list[Value] = [];
+    pub var typeName: string = "iterator";
+
+    new(id: int, kind: int) {
+        this.id = id;
+        this.kind = kind;
+    }
+
+    pub modifier func setItems(xs: list[Value]): void {
+        this.items = xs;
+    }
+
+    pub modifier func setList(l: PyList): void {
+        this.lst = Some(l);
+    }
+
+    pub modifier func setRange(start: int, stop: int, step: int): void {
+        this.pos = start;
+        this.stop = stop;
+        this.step = step;
+    }
+
+    pub modifier func setFn(f: Value): void {
+        this.fnv = f;
+    }
+
+    pub modifier func setSubs(xs: list[Value]): void {
+        this.subs = xs;
+    }
+
+    pub modifier func setPos(p: int): void {
+        this.pos = p;
+    }
+
+    pub modifier func setKind(k: int): void {
+        this.kind = k;
+    }
+
+    pub modifier func setTypeName(n: string): void {
+        this.typeName = n;
+    }
+}
+
+pub class PySlice {
+    pub let id: int;
+    pub let start: Value;
+    pub let stop: Value;
+    pub let step: Value;
+
+    new(id: int, start: Value, stop: Value, step: Value) {
+        this.id = id;
+        this.start = start;
+        this.stop = stop;
+        this.step = step;
+    }
+}
+
+## staticmethod, classmethod and property objects.
+pub class PyWrapper {
+    pub let id: int;
+    pub let kind: int;
+    pub let fnv: Value;
+    pub let fset: Value;
+    pub let fdel: Value;
+    pub let doc: Value;
+
+    new(id: int, kind: int, fnv: Value, fset: Value, fdel: Value, doc: Value) {
+        this.id = id;
+        this.kind = kind;
+        this.fnv = fnv;
+        this.fset = fset;
+        this.fdel = fdel;
+        this.doc = doc;
+    }
+}
+
+pub class PySuper {
+    pub let id: int;
+    pub let cls: PyClass;
+    pub let obj: Value;
+    pub let objCls: PyClass;
+
+    new(id: int, cls: PyClass, obj: Value, objCls: PyClass) {
+        this.id = id;
+        this.cls = cls;
+        this.obj = obj;
+        this.objCls = objCls;
+    }
+}
+
+## A compiled code object (compiler.loup builds them; Interp.vmRun and
+## Interp.genRun execute them), after CPython's PyCodeObject.
+pub class CodeObj {
+    pub let name: string;
+    pub let filename: string;
+    ## (opcode, argument) pairs; jump arguments are indexes into this list.
+    pub let ops: list[int];
+    pub let consts: list[Value];
+    pub let names: list[string];
+    pub let varnames: list[string];
+    pub let nlocals: int;
+    ## Statements run by the tree walker (EXEC_STMT, G_EXEC, MATCH_JUMP).
+    pub let stmts: list[Stmt];
+    ## Expressions evaluated or assigned by the tree walker (G_EVAL,
+    ## G_STORE).
+    pub let exprs: list[Expr];
+    ## Line table: the source line of the instruction at each ops index (-1
+    ## for EXEC_STMT, whose tree walker tracks its own lines). As in CPython,
+    ## lines are looked up only when needed: for a call, and when an
+    ## exception passes through the frame.
+    pub let lines: list[int];
+    ## Exception table, as in CPython 3.11+: eh[i] is the handler covering the
+    ## instruction at ops index i (-1 for none). Handler h jumps to
+    ## ehTarget[h] after cutting the value stack to ehDepth[h] entries and
+    ## the frame's exception stack to ehExcDepth[h].
+    pub let eh: list[int];
+    pub let ehTarget: list[int];
+    pub let ehDepth: list[int];
+    pub let ehExcDepth: list[int];
+}
+
+## A generator: a paused bytecode frame, as in CPython. `code` runs in
+## `scope` (the function's local scope, or a comprehension scope for a
+## generator expression); the value stack, the instruction index and the
+## exceptions being handled are saved here each time the frame yields.
+pub class PyGen {
+    pub let id: int;
+    pub let name: string;
+    pub var started: bool = false;
+    pub var finished: bool = false;
+    pub var running: bool = false;
+    pub var retval: Value = Value.VNone;
+    pub var code: Option[CodeObj] = None;
+    pub var scope: Option[Scope] = None;
+    pub var ip: int = 0;
+    ## Line of the instruction the frame is paused at (for tracebacks).
+    pub var line: int = 0;
+    pub var stack: list[Value] = [];
+    ## The Loup exceptions behind the exception values on the stack (handler
+    ## and finally blocks keep the one they handle until they finish).
+    pub var excs: list[Exception] = [];
+    ## The return value while finally blocks run on the way out.
+    pub var retreg: Value = Value.VNone;
+    ## True once the frame has paused at a yield (resuming pushes the sent
+    ## value).
+    pub var resumed: bool = false;
+    ## The frame's entries of the interpreter's `handling` stack (except
+    ## blocks it is inside), taken off while it is paused.
+    pub var savedHandling: list[Value] = [];
+    pub var savedHandlingTb: list[list[string]] = [];
+
+    new(id: int, name: string) {
+        this.id = id;
+        this.name = name;
+    }
+
+    pub modifier func setFrame(code: CodeObj, scope: Scope, stack: list[Value], line: int): void {
+        this.code = Some(code);
+        this.scope = Some(scope);
+        this.stack = stack;
+        this.line = line;
+    }
+
+    ## Saves the frame state when it pauses (Interp.genRun works on `stack`
+    ## and `excs` in place).
+    pub modifier func pause(ip: int, line: int, retreg: Value): void {
+        this.ip = ip;
+        this.line = line;
+        this.retreg = retreg;
+        this.resumed = true;
+    }
+
+    ## Keeps the frame's entries of the interpreter's handling stack while
+    ## it is paused.
+    pub modifier func saveHandling(handling: list[Value], handlingTb: list[list[string]]): void {
+        this.savedHandling = handling;
+        this.savedHandlingTb = handlingTb;
+    }
+
+    ## Drops the frame once the generator has finished.
+    pub modifier func clearFrame(): void {
+        this.finished = true;
+        this.stack = [];
+        this.excs = [];
+        this.savedHandling = [];
+        this.savedHandlingTb = [];
+        this.code = None;
+        this.scope = None;
+    }
+
+    pub modifier func setStarted(f: bool): void {
+        this.started = f;
+    }
+
+    pub modifier func setFinished(f: bool): void {
+        this.finished = f;
+    }
+
+    pub modifier func setRunning(f: bool): void {
+        this.running = f;
+    }
+
+    pub modifier func setRetval(v: Value): void {
+        this.retval = v;
+    }
+}
+
+## Arbitrary-precision integer: sign and magnitude in base 10^9 limbs, least
+## significant first. Normalized so the magnitude has no high zero limbs and
+## zero has sign 0.
+pub class BigInt {
+    pub let sign: int;
+    pub let limbs: list[int];
+
+    new(sign: int, limbs: list[int]) {
+        this.sign = sign;
+        this.limbs = limbs;
+    }
+}
+
+## `d.get(k)` for Value dicts. Loup 1.25.1's dict.get on a dict whose values
+## are enums returns an Option that `match Some(..)` and `??` do not
+## recognise, so every Value-dict lookup goes through this helper.
+pub func vget(d: dict[string, Value], k: string): Option[Value] {
+    if (d.containsKey(k)) {
+        return Some(d[k]);
+    }
+    return None;
+}
+
+## A reversed copy of a list. Used instead of list.reverse(), which the
+## self-hosted native backend (loup-llvm) does not lower.
+pub func reversedValues(xs: list[Value]): list[Value] {
+    var out: list[Value] = [];
+    var i = xs.len() - 1;
+    while (i >= 0) {
+        out.push(xs[i]);
+        i -= 1;
+    }
+    return out;
+}
+
+## A reversed copy of a list of strings (see reversedValues).
+pub func reversedStrings(xs: list[string]): list[string] {
+    var out: list[string] = [];
+    var i = xs.len() - 1;
+    while (i >= 0) {
+        out.push(xs[i]);
+        i -= 1;
+    }
+    return out;
+}

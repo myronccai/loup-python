@@ -1,0 +1,959 @@
+@mode(host.native)
+
+## Arbitrary-precision integers for Python's unbounded `int`. Small ints stay
+## native 64-bit values; arithmetic that overflows is redone here.
+## Magnitudes are base 10^9 limbs, least significant first.
+
+from values import (BigInt, reversedStrings);
+from core.math import (pow);
+
+pub const BASE: int = 1000000000;
+const MAX_INT: int = 9223372036854775807;
+
+pub func bigNorm(sign: int, limbs: list[int]): BigInt {
+    var n = limbs.len();
+    while (n > 0 and limbs[n - 1] == 0) {
+        n -= 1;
+    }
+    if (n == 0) {
+        return BigInt(0, []);
+    }
+    if (n == limbs.len()) {
+        return BigInt(sign, limbs);
+    }
+    return BigInt(sign, limbs.slice(0, n));
+}
+
+pub func bigFromInt(n: int): BigInt {
+    if (n == 0) {
+        return BigInt(0, []);
+    }
+    let sign = if (n < 0) { -1 } else { 1 };
+    var limbs: list[int] = [];
+    var v = n;
+    while (v != 0) {
+        var r = v % BASE;
+        if (r < 0) {
+            r = 0 - r;
+        }
+        limbs.push(r);
+        v = v / BASE;
+    }
+    return BigInt(sign, limbs);
+}
+
+## The value as a native int when it fits in 64 bits.
+pub func bigToIntOpt(b: BigInt): Option[int] {
+    if (b.sign == 0) {
+        return Some(0);
+    }
+    if (b.limbs.len() > 3) {
+        return None;
+    }
+    # Accumulate negatively so -2^63 fits.
+    var acc = 0;
+    var i = b.limbs.len() - 1;
+    while (i >= 0) {
+        let limb = b.limbs[i];
+        let minInt = 0 - MAX_INT - 1;
+        if (acc < (minInt + limb) / BASE) {
+            return None;
+        }
+        acc = acc * BASE - limb;
+        i -= 1;
+    }
+    if (b.sign > 0) {
+        if (acc == 0 - MAX_INT - 1) {
+            return None;
+        }
+        return Some(0 - acc);
+    }
+    return Some(acc);
+}
+
+pub func bigToFloat(b: BigInt): float {
+    var f = 0.0;
+    var i = b.limbs.len() - 1;
+    while (i >= 0) {
+        f = f * 1000000000.0 + (b.limbs[i] as float);
+        i -= 1;
+    }
+    return if (b.sign < 0) { -f } else { f };
+}
+
+pub func cmpMag(a: list[int], b: list[int]): int {
+    if (a.len() != b.len()) {
+        return if (a.len() < b.len()) { -1 } else { 1 };
+    }
+    var i = a.len() - 1;
+    while (i >= 0) {
+        if (a[i] != b[i]) {
+            return if (a[i] < b[i]) { -1 } else { 1 };
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+pub func bigCmp(a: BigInt, b: BigInt): int {
+    if (a.sign != b.sign) {
+        return if (a.sign < b.sign) { -1 } else { 1 };
+    }
+    let m = cmpMag(a.limbs, b.limbs);
+    return if (a.sign < 0) { 0 - m } else { m };
+}
+
+func addMag(a: list[int], b: list[int]): list[int] {
+    var out: list[int] = [];
+    var carry = 0;
+    var i = 0;
+    let n = if (a.len() > b.len()) { a.len() } else { b.len() };
+    while (i < n) {
+        var s = carry;
+        if (i < a.len()) { s += a[i]; }
+        if (i < b.len()) { s += b[i]; }
+        if (s >= BASE) {
+            out.push(s - BASE);
+            carry = 1;
+        } else {
+            out.push(s);
+            carry = 0;
+        }
+        i += 1;
+    }
+    if (carry > 0) {
+        out.push(carry);
+    }
+    return out;
+}
+
+## |a| - |b|, requires |a| >= |b|.
+func subMag(a: list[int], b: list[int]): list[int] {
+    var out: list[int] = [];
+    var brw = 0;
+    var i = 0;
+    while (i < a.len()) {
+        var d = a[i] - brw;
+        if (i < b.len()) { d -= b[i]; }
+        if (d < 0) {
+            out.push(d + BASE);
+            brw = 1;
+        } else {
+            out.push(d);
+            brw = 0;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+func mulMag(a: list[int], b: list[int]): list[int] {
+    if (a.len() == 0 or b.len() == 0) {
+        return [];
+    }
+    var res: list[int] = [];
+    var k = 0;
+    while (k < a.len() + b.len()) {
+        res.push(0);
+        k += 1;
+    }
+    var i = 0;
+    while (i < a.len()) {
+        var carry = 0;
+        let ai = a[i];
+        var j = 0;
+        while (j < b.len()) {
+            let cur = res[i + j] + ai * b[j] + carry;
+            res[i + j] = cur % BASE;
+            carry = cur / BASE;
+            j += 1;
+        }
+        var p = i + b.len();
+        while (carry > 0) {
+            let cur = res[p] + carry;
+            res[p] = cur % BASE;
+            carry = cur / BASE;
+            p += 1;
+        }
+        i += 1;
+    }
+    return res;
+}
+
+func mulSmall(a: list[int], m: int): list[int] {
+    var out: list[int] = [];
+    var carry = 0;
+    for (x in a) {
+        let cur = x * m + carry;
+        out.push(cur % BASE);
+        carry = cur / BASE;
+    }
+    while (carry > 0) {
+        out.push(carry % BASE);
+        carry = carry / BASE;
+    }
+    return out;
+}
+
+func trimMag(a: list[int]): list[int] {
+    var n = a.len();
+    while (n > 0 and a[n - 1] == 0) {
+        n -= 1;
+    }
+    return a.slice(0, n);
+}
+
+func topFloat(a: list[int]): float {
+    var f = 0.0;
+    var i = a.len() - 1;
+    var k = 0;
+    while (i >= 0 and k < 3) {
+        f = f * 1000000000.0 + (a[i] as float);
+        i -= 1;
+        k += 1;
+    }
+    return f;
+}
+
+## Magnitude division: (quotient, remainder) of |a| / |b|, b non-zero.
+func divmodMag(a: list[int], b: list[int]): (list[int], list[int]) {
+    if (cmpMag(a, b) < 0) {
+        return ([], a);
+    }
+    if (b.len() == 1) {
+        let d = b[0];
+        var q: list[int] = [];
+        var k = 0;
+        while (k < a.len()) {
+            q.push(0);
+            k += 1;
+        }
+        var rem = 0;
+        var i = a.len() - 1;
+        while (i >= 0) {
+            let cur = rem * BASE + a[i];
+            q[i] = cur / d;
+            rem = cur % d;
+            i -= 1;
+        }
+        let r = if (rem == 0) { [] } else { [rem] };
+        return (trimMag(q), r);
+    }
+    var q: list[int] = [];
+    var k = 0;
+    while (k < a.len()) {
+        q.push(0);
+        k += 1;
+    }
+    var rem: list[int] = [];
+    var i = a.len() - 1;
+    while (i >= 0) {
+        # rem = rem * BASE + a[i]
+        var shifted: list[int] = [a[i]];
+        for (x in rem) {
+            shifted.push(x);
+        }
+        rem = trimMag(shifted);
+        if (cmpMag(rem, b) < 0) {
+            i -= 1;
+            continue;
+        }
+        # Estimate the quotient limb from the leading limbs, then pin it down.
+        let shiftDiff = rem.len() - b.len();
+        var est = topFloat(rem) / topFloat(b);
+        let lenR = if (rem.len() < 3) { rem.len() } else { 3 };
+        let lenB = if (b.len() < 3) { b.len() } else { 3 };
+        var adj = shiftDiff + (lenB - lenR);
+        while (adj > 0) {
+            est = est * 1000000000.0;
+            adj -= 1;
+        }
+        while (adj < 0) {
+            est = est / 1000000000.0;
+            adj += 1;
+        }
+        var lo = (est as int) - 2;
+        var hi = (est as int) + 2;
+        if (lo < 0) { lo = 0; }
+        if (hi > BASE - 1) { hi = BASE - 1; }
+        if (cmpMag(trimMag(mulSmall(b, lo)), rem) > 0) {
+            lo = 0;
+        }
+        if (cmpMag(trimMag(mulSmall(b, hi)), rem) <= 0) {
+            hi = BASE - 1;
+        }
+        while (lo < hi) {
+            let mid = (lo + hi + 1) / 2;
+            if (cmpMag(trimMag(mulSmall(b, mid)), rem) <= 0) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        q[i] = lo;
+        rem = trimMag(subMag(rem, trimMag(mulSmall(b, lo))));
+        i -= 1;
+    }
+    return (trimMag(q), rem);
+}
+
+pub func bigNeg(a: BigInt): BigInt {
+    return BigInt(0 - a.sign, a.limbs);
+}
+
+pub func bigAbs(a: BigInt): BigInt {
+    return BigInt(if (a.sign < 0) { 1 } else { a.sign }, a.limbs);
+}
+
+pub func bigAdd(a: BigInt, b: BigInt): BigInt {
+    if (a.sign == 0) { return b; }
+    if (b.sign == 0) { return a; }
+    if (a.sign == b.sign) {
+        return bigNorm(a.sign, addMag(a.limbs, b.limbs));
+    }
+    let c = cmpMag(a.limbs, b.limbs);
+    if (c == 0) {
+        return BigInt(0, []);
+    }
+    if (c > 0) {
+        return bigNorm(a.sign, subMag(a.limbs, b.limbs));
+    }
+    return bigNorm(b.sign, subMag(b.limbs, a.limbs));
+}
+
+pub func bigSub(a: BigInt, b: BigInt): BigInt {
+    return bigAdd(a, bigNeg(b));
+}
+
+pub func bigMul(a: BigInt, b: BigInt): BigInt {
+    if (a.sign == 0 or b.sign == 0) {
+        return BigInt(0, []);
+    }
+    return bigNorm(a.sign * b.sign, mulMag(a.limbs, b.limbs));
+}
+
+## Floor division and modulo with Python semantics; b must be non-zero.
+pub func bigDivmod(a: BigInt, b: BigInt): (BigInt, BigInt) {
+    let (qm, rm) = divmodMag(a.limbs, b.limbs);
+    if (a.sign == 0) {
+        return (BigInt(0, []), BigInt(0, []));
+    }
+    if (a.sign == b.sign) {
+        return (bigNorm(1, qm), bigNorm(b.sign, rm));
+    }
+    if (trimMag(rm).len() == 0) {
+        return (bigNorm(-1, qm), BigInt(0, []));
+    }
+    let q = bigNorm(-1, addMag(qm, [1]));
+    let r = bigNorm(b.sign, subMag(b.limbs, rm));
+    return (q, r);
+}
+
+## Truncating division (toward zero), used for int(float)-style conversions.
+pub func bigDivTrunc(a: BigInt, b: BigInt): BigInt {
+    let (qm, _rm) = divmodMag(a.limbs, b.limbs);
+    return bigNorm(a.sign * b.sign, qm);
+}
+
+pub func bigPow(base: BigInt, exp: int): BigInt {
+    var result = bigFromInt(1);
+    var b = base;
+    var e = exp;
+    while (e > 0) {
+        if (e % 2 == 1) {
+            result = bigMul(result, b);
+        }
+        e = e / 2;
+        if (e > 0) {
+            b = bigMul(b, b);
+        }
+    }
+    return result;
+}
+
+pub func bigToString(a: BigInt): string {
+    if (a.sign == 0) {
+        return "0";
+    }
+    var parts: list[string] = [];
+    var i = a.limbs.len() - 1;
+    parts.push(str(a.limbs[i]));
+    i -= 1;
+    while (i >= 0) {
+        let s = str(a.limbs[i]);
+        parts.push("0".repeat(9 - s.len()) + s);
+        i -= 1;
+    }
+    let body = parts.join("");
+    return if (a.sign < 0) { "-" + body } else { body };
+}
+
+## Parses digits (no sign, no prefix, no underscores) in the given base.
+pub func bigFromDigits(digits: string, base: int): BigInt {
+    var mag: list[int] = [];
+    if (base == 10) {
+        let cs = digits.chars();
+        var end = cs.len();
+        while (end > 0) {
+            let start = if (end >= 9) { end - 9 } else { 0 };
+            mag.push(cs.slice(start, end).join("").toInt());
+            end = start;
+        }
+        return bigNorm(1, mag);
+    }
+    for (c in digits.chars()) {
+        let code = (char.fromString(c) ?? c"0").toInt();
+        var d = 0;
+        if (code >= 48 and code <= 57) {
+            d = code - 48;
+        } else if (code >= 97) {
+            d = code - 87;
+        } else {
+            d = code - 55;
+        }
+        mag = mulSmall(mag, base);
+        mag = addMag(mag, [d]);
+    }
+    return bigNorm(1, mag);
+}
+
+pub func bigIsOdd(a: BigInt): bool {
+    if (a.sign == 0) {
+        return false;
+    }
+    return a.limbs[0] % 2 == 1;
+}
+
+## Digits of |a| in base 2, 8 or 16.
+pub func bigToBase(a: BigInt, base: int): string {
+    if (a.sign == 0) {
+        return "0";
+    }
+    let alphabet = "0123456789abcdef";
+    var out: list[string] = [];
+    var mag = a.limbs;
+    while (mag.len() > 0) {
+        let (q, r) = divmodMag(mag, [base]);
+        let d = if (r.len() == 0) { 0 } else { r[0] };
+        out.push(alphabet.slice(d, d + 1));
+        mag = q;
+    }
+    let rev = reversedStrings(out);
+    return rev.join("");
+}
+
+## Splits a finite float f > 0 into (m, e) with f == m * 2^e exactly and m < 2^53.
+pub func floatParts(f: float): (int, int) {
+    let two53 = 9007199254740992.0;
+    let two52 = 4503599627370496.0;
+    let two64 = 18446744073709551616.0;
+    var x = f;
+    var e = 0;
+    while (x >= two53 * two64) {
+        x = x / two64;
+        e += 64;
+    }
+    while (x >= two53) {
+        x = x / 2.0;
+        e += 1;
+    }
+    while (x < two52 / two64) {
+        x = x * two64;
+        e -= 64;
+    }
+    while (x < two52) {
+        x = x * 2.0;
+        e -= 1;
+    }
+    return (x as int, e);
+}
+
+## The exact integer value of an integral float (any magnitude).
+pub func bigFromFloat(f: float): BigInt {
+    if (f == 0.0) {
+        return bigFromInt(0);
+    }
+    let neg = f < 0.0;
+    let a = if (neg) { -f } else { f };
+    let (m, e) = floatParts(a);
+    var r = bigFromInt(m);
+    if (e > 0) {
+        r = bigMul(r, bigPow(bigFromInt(2), e));
+    } else if (e < 0) {
+        let (q, _rem) = bigDivmod(r, bigPow(bigFromInt(2), 0 - e));
+        r = q;
+    }
+    return if (neg) { bigNeg(r) } else { r };
+}
+
+## The exact decimal expansion of a finite float a > 0: (digits, point) with
+## a == 0.DIGITS * 10^point and no trailing zeros in DIGITS.
+pub func exactDigits(a: float): (string, int) {
+    let (m, e) = floatParts(a);
+    var digits = "";
+    var point = 0;
+    if (e >= 0) {
+        digits = bigToString(bigMul(bigFromInt(m), bigPow(bigFromInt(2), e)));
+        point = digits.len();
+    } else {
+        digits = bigToString(bigMul(bigFromInt(m), bigPow(bigFromInt(5), 0 - e)));
+        point = digits.len() + e;
+    }
+    let cs = digits.chars();
+    var end = cs.len();
+    while (end > 1 and cs[end - 1] == "0") {
+        end -= 1;
+    }
+    if (end < cs.len()) {
+        digits = cs.slice(0, end).join("");
+    }
+    return (digits, point);
+}
+
+# ------------------------------------------------------- bitwise operations
+
+const CHUNK_BITS: int = 30;
+const CHUNK: int = 1073741824;
+const CHUNK_MASK: int = 1073741823;
+
+## Magnitude limbs divided by a small d: (quotient limbs, remainder).
+func limbsDivSmall(limbs: list[int], d: int): (list[int], int) {
+    var q: list[int] = [];
+    for (_x in limbs) {
+        q.push(0);
+    }
+    var rem = 0;
+    var k = limbs.len() - 1;
+    while (k >= 0) {
+        let cur = rem * BASE + limbs[k];
+        q[k] = cur / d;
+        rem = cur % d;
+        k -= 1;
+    }
+    return (q, rem);
+}
+
+## Magnitude limbs times a small m plus a small add.
+func limbsMulAdd(limbs: list[int], m: int, add: int): list[int] {
+    var out: list[int] = [];
+    var carry = add;
+    for (x in limbs) {
+        let cur = x * m + carry;
+        out.push(cur % BASE);
+        carry = cur / BASE;
+    }
+    while (carry > 0) {
+        out.push(carry % BASE);
+        carry = carry / BASE;
+    }
+    return out;
+}
+
+## The magnitude of a as 30-bit chunks, least significant first.
+func magChunks(a: BigInt): list[int] {
+    var out: list[int] = [];
+    var limbs = a.limbs;
+    var nonzero = limbs.len() > 0;
+    while (nonzero) {
+        let (q, r) = limbsDivSmall(limbs, CHUNK);
+        out.push(r);
+        var n = q.len();
+        while (n > 0 and q[n - 1] == 0) {
+            n -= 1;
+        }
+        limbs = q.slice(0, n);
+        nonzero = n > 0;
+    }
+    return out;
+}
+
+## a as n two's-complement 30-bit chunks (n must leave room for the sign).
+func twosChunks(a: BigInt, n: int): list[int] {
+    var mag = magChunks(a);
+    while (mag.len() < n) {
+        mag.push(0);
+    }
+    if (a.sign >= 0) {
+        return mag;
+    }
+    var out: list[int] = [];
+    var carry = 1;
+    for (c in mag) {
+        let v = (CHUNK_MASK - c) + carry;
+        out.push(v & CHUNK_MASK);
+        carry = v >> CHUNK_BITS;
+    }
+    return out;
+}
+
+## The integer whose two's-complement 30-bit chunks are given.
+func fromTwosChunks(chunks: list[int]): BigInt {
+    let n = chunks.len();
+    let negative = n > 0 and (chunks[n - 1] >> (CHUNK_BITS - 1)) == 1;
+    var mag = chunks;
+    if (negative) {
+        var inv: list[int] = [];
+        var carry = 1;
+        for (c in chunks) {
+            let v = (CHUNK_MASK - c) + carry;
+            inv.push(v & CHUNK_MASK);
+            carry = v >> CHUNK_BITS;
+        }
+        mag = inv;
+    }
+    var limbs: list[int] = [];
+    var k = n - 1;
+    while (k >= 0) {
+        limbs = limbsMulAdd(limbs, CHUNK, mag[k]);
+        k -= 1;
+    }
+    return bigNorm(if (negative) { -1 } else { 1 }, limbs);
+}
+
+## a & b (kind 0), a | b (kind 1) or a ^ b (kind 2) with Python's infinite
+## two's-complement semantics.
+pub func bigBitOp(kind: int, a: BigInt, b: BigInt): BigInt {
+    let na = magChunks(a).len();
+    let nb = magChunks(b).len();
+    let n = (if (na > nb) { na } else { nb }) + 1;
+    let ca = twosChunks(a, n);
+    let cb = twosChunks(b, n);
+    var out: list[int] = [];
+    var k = 0;
+    while (k < n) {
+        if (kind == 0) {
+            out.push(ca[k] & cb[k]);
+        } else if (kind == 1) {
+            out.push(ca[k] | cb[k]);
+        } else {
+            out.push(ca[k] ^ cb[k]);
+        }
+        k += 1;
+    }
+    return fromTwosChunks(out);
+}
+
+# ------------------------------------------------------ float.hex / fromhex
+
+func hexDigits(v: int, count: int): string {
+    let digits = "0123456789abcdef";
+    var out: list[string] = [];
+    var k = count - 1;
+    while (k >= 0) {
+        out.push(digits[(v >> (k * 4)) & 15]);
+        k -= 1;
+    }
+    return out.join("");
+}
+
+## float.hex(): "0x1.8000000000000p+0" style, like CPython.
+pub func floatToHex(f: float): string {
+    if (f != f) {
+        return "nan";
+    }
+    if (f - f != 0.0) {
+        return if (f > 0.0) { "inf" } else { "-inf" };
+    }
+    let neg = f < 0.0 or (f == 0.0 and str(f).startsWith("-"));
+    let sign = if (neg) { "-" } else { "" };
+    if (f == 0.0) {
+        return sign + "0x0.0p+0";
+    }
+    let a = if (f < 0.0) { -f } else { f };
+    let (m, e) = floatParts(a);
+    let top = e + 52;
+    if (top < -1022) {
+        let frac = m >> (-1074 - e);
+        return i"{$ sign $}0x0.{$ hexDigits(frac, 13) $}p-1022";
+    }
+    let frac = m - 4503599627370496;
+    let esign = if (top < 0) { "-" } else { "+" };
+    let eabs = if (top < 0) { -top } else { top };
+    return i"{$ sign $}0x1.{$ hexDigits(frac, 13) $}p{$ esign $}{$ eabs $}";
+}
+
+func hexVal(ch: string): int {
+    let digits = "0123456789abcdef";
+    let k = digits.indexOf(ch.toLowerCase());
+    return k;
+}
+
+func bitLen(v: int): int {
+    var n = 0;
+    var x = v;
+    while (x > 0) {
+        x = x >> 1;
+        n += 1;
+    }
+    return n;
+}
+
+## float.fromhex(): (value, status) with status 0 = ok, 1 = invalid
+## string, 2 = too large. Rounds half to even like CPython.
+pub func floatFromHex(text: string): (float, int) {
+    let s = text.trim();
+    var p = 0;
+    var neg = false;
+    if (s.startsWith("-")) {
+        neg = true;
+        p = 1;
+    } else if (s.startsWith("+")) {
+        p = 1;
+    }
+    let rest = s.slice(p, s.len()).toLowerCase();
+    let inf = 1.0e308 * 10.0;
+    if (rest == "inf" or rest == "infinity") {
+        return (if (neg) { -inf } else { inf }, 0);
+    }
+    if (rest == "nan") {
+        return (inf - inf, 0);
+    }
+    let cs = rest.chars();
+    var i = 0;
+    if (cs.len() >= 2 and cs[0] == "0" and cs[1] == "x") {
+        i = 2;
+    }
+    var m = 0;
+    var exp = 0;
+    var sticky = false;
+    var ndigits = 0;
+    var seenPoint = false;
+    let limit = 576460752303423488;
+    while (i < cs.len()) {
+        let ch = cs[i];
+        if (ch == "." and !seenPoint) {
+            seenPoint = true;
+            i += 1;
+            continue;
+        }
+        let d = hexVal(ch);
+        if (d < 0) {
+            break;
+        }
+        ndigits += 1;
+        if (m < limit) {
+            m = m * 16 + d;
+            if (seenPoint) {
+                exp -= 4;
+            }
+        } else {
+            if (d != 0) {
+                sticky = true;
+            }
+            if (!seenPoint) {
+                exp += 4;
+            }
+        }
+        i += 1;
+    }
+    if (ndigits == 0) {
+        return (0.0, 1);
+    }
+    if (i < cs.len() and cs[i] == "p") {
+        i += 1;
+        var eneg = false;
+        if (i < cs.len() and (cs[i] == "+" or cs[i] == "-")) {
+            eneg = cs[i] == "-";
+            i += 1;
+        }
+        var ev = 0;
+        var edigits = 0;
+        while (i < cs.len() and cs[i] >= "0" and cs[i] <= "9") {
+            if (ev < 100000000) {
+                ev = ev * 10 + (cs[i].toInt());
+            }
+            edigits += 1;
+            i += 1;
+        }
+        if (edigits == 0) {
+            return (0.0, 1);
+        }
+        exp += if (eneg) { -ev } else { ev };
+    }
+    if (i != cs.len()) {
+        return (0.0, 1);
+    }
+    if (m == 0) {
+        return (if (neg) { -0.0 } else { 0.0 }, 0);
+    }
+    var shift = bitLen(m) - 53;
+    if (-1074 - exp > shift) {
+        shift = -1074 - exp;
+    }
+    if (shift > 0) {
+        if (shift > 62) {
+            sticky = true;
+            m = 0;
+        } else {
+            let dropped = m & ((1 << shift) - 1);
+            let half = 1 << (shift - 1);
+            m = m >> shift;
+            let above = dropped > half or (dropped == half and (sticky or (m & 1) == 1));
+            if (above) {
+                m += 1;
+            }
+        }
+        exp += shift;
+    }
+    if (m == 0) {
+        return (if (neg) { -0.0 } else { 0.0 }, 0);
+    }
+    if (bitLen(m) + exp > 1024) {
+        return (0.0, 2);
+    }
+    var v = m as float;
+    var e = exp;
+    while (e > 0) {
+        let step = if (e > 1000) { 1000 } else { e };
+        v = v * pow(2.0, step as float);
+        e -= step;
+    }
+    while (e < 0) {
+        let step = if (e < -1000) { -1000 } else { e };
+        v = v * pow(2.0, step as float);
+        e -= step;
+    }
+    return (if (neg) { -v } else { v }, 0);
+}
+
+# ------------------------------------------------- CPython's numeric hashes
+
+const HASH_BITS: int = 61;
+const HASH_MOD: int = 2305843009213693951;
+
+## x * 2^k modulo 2^61 - 1, for 0 <= x < 2^61 (a 61-bit rotation).
+@overflowWrapping
+func hashRotate(x: int, k: int): int {
+    if (k == 0) {
+        return x;
+    }
+    return ((x << k) & HASH_MOD) | (x >> (HASH_BITS - k));
+}
+
+## hash(int) as CPython computes it: the value modulo 2^61 - 1, signed.
+pub func pyHashInt(i: int): int {
+    if (i == -1) {
+        return -2;
+    }
+    if (i > -HASH_MOD and i < HASH_MOD) {
+        return i;
+    }
+    var r = 0;
+    if (i < 0) {
+        # -(i % M) without negating int64's minimum.
+        r = 0 - ((0 - (i + HASH_MOD)) % HASH_MOD);
+    } else {
+        r = i % HASH_MOD;
+    }
+    return if (r == -1) { -2 } else { r };
+}
+
+## hash() of a big integer, as CPython computes it.
+pub func pyHashBig(b: BigInt): int {
+    let chunks = magChunks(b);
+    var r = 0;
+    var k = chunks.len() - 1;
+    while (k >= 0) {
+        r = hashRotate(r, 30) + chunks[k];
+        if (r >= HASH_MOD) {
+            r -= HASH_MOD;
+        }
+        k -= 1;
+    }
+    if (b.sign < 0) {
+        r = 0 - r;
+    }
+    return if (r == -1) { -2 } else { r };
+}
+
+## hash() of a finite float, as CPython's _Py_HashDouble computes it.
+pub func pyHashFloat(f: float): int {
+    if (f != f) {
+        return 0;
+    }
+    if (f - f != 0.0) {
+        return if (f > 0.0) { 314159 } else { -314159 };
+    }
+    if (f == 0.0) {
+        return 0;
+    }
+    let neg = f < 0.0;
+    let a = if (neg) { -f } else { f };
+    # a == m * 2^e0 with m a 53-bit integer, already below the modulus, so
+    # the hash is m times 2^e0 modulo 2^61 - 1: a rotation by e0 mod 61.
+    let (m, e0) = floatParts(a);
+    let e = if (e0 >= 0) { e0 % HASH_BITS } else { HASH_BITS - 1 - ((-1 - e0) % HASH_BITS) };
+    var x = hashRotate(m, e);
+    if (neg) {
+        x = 0 - x;
+    }
+    return if (x == -1) { -2 } else { x };
+}
+
+## CPython 3.12's tuple hash (xxHash-based) over the items' hashes.
+@overflowWrapping
+pub func pyHashTuple(hashes: list[int]): int {
+    let prime1 = -7046029288634856825;
+    let prime2 = -4417276706812531889;
+    let prime5 = 2870177450012600261;
+    var acc = prime5;
+    for (lane in hashes) {
+        acc = acc + lane * prime2;
+        acc = (acc << 31) | ((acc >> 33) & 2147483647);
+        acc = acc * prime1;
+    }
+    acc = acc + (hashes.len() ^ (prime5 ^ 3527539));
+    if (acc == -1) {
+        return 1546275796;
+    }
+    return acc;
+}
+
+# ------------------------------------------------------- neighbouring floats
+
+const MAX_FLOAT: float = 1.7976931348623157e308;
+
+func powerOfTwo(e: int): float {
+    return pow(2.0, e as float);
+}
+
+## The smallest float greater than x (math.nextafter(x, inf)).
+pub func floatNextUp(x: float): float {
+    let inf = 1.0e308 * 10.0;
+    if (x != x or x == inf) {
+        return x;
+    }
+    if (x == 0.0) {
+        return powerOfTwo(-1074);
+    }
+    if (x < 0.0) {
+        return -1.0 * floatNextDown(-1.0 * x);
+    }
+    let (_m, e) = floatParts(x);
+    let ue = if (e < -1074) { -1074 } else { e };
+    return x + powerOfTwo(ue);
+}
+
+## The largest float less than x (math.nextafter(x, -inf)).
+pub func floatNextDown(x: float): float {
+    let inf = 1.0e308 * 10.0;
+    if (x != x or x == -1.0 * inf) {
+        return x;
+    }
+    if (x == inf) {
+        return MAX_FLOAT;
+    }
+    if (x == 0.0) {
+        return -1.0 * powerOfTwo(-1074);
+    }
+    if (x < 0.0) {
+        return -1.0 * floatNextUp(-1.0 * x);
+    }
+    let (m, e) = floatParts(x);
+    var ue = if (e < -1074) { -1074 } else { e };
+    # Below a normal power of two the spacing halves.
+    if (m == 4503599627370496 and e > -1074) {
+        ue = e - 1;
+    }
+    return x - powerOfTwo(ue);
+}

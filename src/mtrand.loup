@@ -1,0 +1,121 @@
+@mode(host.native)
+
+## MT19937, bit-for-bit compatible with CPython's `_random` module, so
+## `random.seed(n)` reproduces CPython's sequences.
+
+const N: int = 624;
+const M: int = 397;
+const MATRIX_A: int = 0x9908b0df;
+const UPPER_MASK: int = 0x80000000;
+const LOWER_MASK: int = 0x7fffffff;
+const MASK32: int = 0xffffffff;
+
+pub class MTState {
+    pub var mt: list[int] = [];
+    pub var mti: int = 625;
+
+    pub modifier func initGenrand(s: int): void {
+        var st: list[int] = [s & MASK32];
+        var i = 1;
+        while (i < N) {
+            let prev = st[i - 1];
+            st.push((1812433253 * (prev ^ (prev >> 30)) + i) & MASK32);
+            i += 1;
+        }
+        this.mt = st;
+        this.mti = N;
+    }
+
+    ## CPython's init_by_array.
+    pub modifier func initByArray(key: list[int]): void {
+        this.initGenrand(19650218);
+        var st = this.mt;
+        let keyLen = key.len();
+        var i = 1;
+        var j = 0;
+        var k = if (N > keyLen) { N } else { keyLen };
+        while (k > 0) {
+            let prev = st[i - 1];
+            st[i] = ((st[i] ^ ((prev ^ (prev >> 30)) * 1664525)) + key[j] + j) & MASK32;
+            i += 1;
+            j += 1;
+            if (i >= N) {
+                st[0] = st[N - 1];
+                i = 1;
+            }
+            if (j >= keyLen) {
+                j = 0;
+            }
+            k -= 1;
+        }
+        k = N - 1;
+        while (k > 0) {
+            let prev = st[i - 1];
+            st[i] = ((st[i] ^ ((prev ^ (prev >> 30)) * 1566083941)) - i) & MASK32;
+            i += 1;
+            if (i >= N) {
+                st[0] = st[N - 1];
+                i = 1;
+            }
+            k -= 1;
+        }
+        st[0] = 0x80000000;
+        this.mt = st;
+        this.mti = N;
+    }
+
+    pub modifier func genrand(): int {
+        if (this.mti >= N) {
+            var st = this.mt;
+            var kk = 0;
+            while (kk < N - M) {
+                let y = (st[kk] & UPPER_MASK) | (st[kk + 1] & LOWER_MASK);
+                st[kk] = st[kk + M] ^ (y >> 1) ^ (if ((y & 1) == 1) { MATRIX_A } else { 0 });
+                kk += 1;
+            }
+            while (kk < N - 1) {
+                let y = (st[kk] & UPPER_MASK) | (st[kk + 1] & LOWER_MASK);
+                st[kk] = st[kk + (M - N)] ^ (y >> 1) ^ (if ((y & 1) == 1) { MATRIX_A } else { 0 });
+                kk += 1;
+            }
+            let y = (st[N - 1] & UPPER_MASK) | (st[0] & LOWER_MASK);
+            st[N - 1] = st[M - 1] ^ (y >> 1) ^ (if ((y & 1) == 1) { MATRIX_A } else { 0 });
+            this.mt = st;
+            this.mti = 0;
+        }
+        var y = this.mt[this.mti];
+        this.mti = this.mti + 1;
+        y = y ^ (y >> 11);
+        y = y ^ ((y << 7) & 0x9d2c5680);
+        y = y ^ ((y << 15) & 0xefc60000);
+        y = y ^ (y >> 18);
+        return y & MASK32;
+    }
+
+    ## random.random(): 53 random bits as a float in [0, 1).
+    pub modifier func random(): float {
+        let a = this.genrand() >> 5;
+        let b = this.genrand() >> 6;
+        return ((a as float) * 67108864.0 + (b as float)) * (1.0 / 9007199254740992.0);
+    }
+
+    ## getrandbits(k) as little-endian 32-bit words (k > 0).
+    pub modifier func randWords(k: int): list[int] {
+        var words: list[int] = [];
+        var left = k;
+        while (left > 0) {
+            var r = this.genrand();
+            if (left < 32) {
+                r = r >> (32 - left);
+            }
+            words.push(r);
+            left -= 32;
+        }
+        return words;
+    }
+
+    pub modifier func setState(words: list[int], idx: int): void {
+        this.mt = words;
+        this.mti = idx;
+    }
+}

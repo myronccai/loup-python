@@ -1,0 +1,388 @@
+# Architecture
+
+loup-python tokenizes a script, parses it into an AST, and runs it on two
+engines that work together:
+
+- a **bytecode VM**, after CPython's design. Module bodies and functions
+  compile to code objects (`src/compiler.loup`), and Python-to-Python calls
+  run in one interpreter loop on a shared value stack. Generators are paused
+  bytecode frames.
+- a **tree walker** that evaluates the AST directly. It runs everything the
+  compiler does not cover yet, and the yield-free statements and
+  expressions inside generators.
+
+loup-python is built as a native executable with the self-hosted Loup
+toolchain (`tools/build_native.sh`), and also runs under `loup run`. This
+guide explains how the pieces fit and how to extend them.
+
+## From command line to output
+
+1. `src/main.loup` reads the script and makes its directory absolute (this
+   becomes `sys.path[0]`). It then creates an `Interp` and calls `runMain`.
+2. `parseProgram` (`src/parser.loup`) calls `tokenize` (`src/lexer.loup`),
+   then parses the tokens with recursive descent into the AST types of
+   `src/ast.loup`. These are `Expr`, `Stmt`, `Pattern` and friends, all Loup
+   enums. An `Analyzer` pass then records, for each function body:
+   - the names it binds (its locals);
+   - its `global`/`nonlocal` declarations;
+   - whether it contains `yield`.
+3. `Interp.runMain` compiles the module body (`compileModule`) and runs it
+   with `vmRun`. With `LOUP_PYTHON_VM=0` it runs the body with the tree
+   walker's `execBlock` instead. An uncaught Python exception prints a
+   CPython-style traceback and exits with status 1. `SystemExit` sets the
+   exit status.
+
+## Source files
+
+| File | Lines | Contents |
+|---|---|---|
+| `main.loup` | 50 | Command-line entry point |
+| `lexer.loup` | 480 | Tokens, INDENT/DEDENT, string literal decoding |
+| `parser.loup` | 2,090 | Parser and scope analysis |
+| `ast.loup` | 220 | AST enums and constants (`OP_*`, `CMP_*`, …) |
+| `compiler.loup` | 1,430 | Bytecode compiler: opcodes, `compileFunction`, `compileModule`, `compileGenFunction`, `compileGenExp` |
+| `values.loup` | 800 | `Value`, the object classes (`PyList`, `PyDict`, `PyClass`, `PyInstance`, `PyGen`, …) and `CodeObj` |
+| `runtime.loup` | 4,440 | `PyRuntime`: object model, attribute lookup, hashing, equality, ordering, arithmetic, repr/str |
+| `typemethods.loup` | 2,030 | `TypeMethods`: methods of `str`, `list`, `dict`, `set`, `int`, `float`, … and `str.format` |
+| `builtins.loup` | 3,470 | `Builtins`: builtin functions and type constructors, files, the native modules, loading and calling Loup extension modules |
+| `extapi.loup` | 640 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding and conversions) |
+| `ext/registry.loup` | generated | The extension modules built in, from `ext/extensions.txt` by `tools/gen_extensions.py` |
+| `ext/*.loup` | | Extension modules: `loupext_demo` (low-level), `loupext_api` (plain Loup) and its generated glue `glue_loupext_api` |
+| `interp.loup` | 3,900 | `Interp`: statements, expressions, calls, classes, imports, tracebacks, the VM loops `vmRun` and `genRun` |
+| `bigint.loup` | 960 | Arbitrary-precision integers, float/int conversion, CPython's numeric hashes, `float.hex` |
+| `strutil.loup` | 910 | `repr` of strings, format specs, float formatting, Unicode tables |
+| `regex.loup` | 1,690 | The regular expression engine behind `re` |
+| `mtrand.loup` | 120 | Mersenne Twister for `random` |
+| `pylib.loup` | generated | The sources of `lib/`, embedded by `tools/embed_pylib.py` |
+
+## Values
+
+`Value` (in `values.loup`) is a Loup enum.
+
+- `None`, `bool`, `int`, `float` and `str` are held inline. Strings are
+  immutable in both languages, so sharing them is safe.
+- Every mutable or identity-bearing object is a Loup class instance held
+  through the enum. Examples are `VList(PyList)`, `VDict(PyDict)`,
+  `VInst(PyInstance)` and `VGen(PyGen)`.
+- Loup classes are shared references (ARC), so aliasing behaves as it does
+  in Python.
+- Large integers are `VBig(BigInt)`. Results that fit in 64 bits are
+  normalized back to `VInt`.
+
+Each object class carries an `id`, which `id()` and `is` use.
+
+A `PyDict` keeps its keys and values in insertion-ordered slot lists,
+with each slot's kind (`DK_*` in values.loup) and four indexes:
+
+- **str keys** are indexed by their text and **int keys** by their value,
+  so the common lookups build no key. `PyRuntime.canonKey` maps keys that
+  compare equal onto these (a bool, an integral float, a `BigInt` that fits,
+  a str or int subclass instance without its own `__hash__` or `__eq__`),
+  so `1`, `1.0` and `True` collide as they do in CPython.
+- **Other keys** (None, tuples, frozensets, non-integral floats, objects)
+  are indexed by a *hash key* string from `hashKeySlow`, which encodes
+  equality exactly.
+- **User `__hash__` keys** keep a chain of slots per hash, and Python
+  equality decides among them.
+- Unhashable values raise `TypeError` in `hashKeySlow`.
+
+Sets use a `PyDict` internally, which is why they iterate in insertion
+order.
+
+Scopes (`Scope`) are Loup dicts from name to `Value`, linked to their parent
+scope. Name resolution follows Python's LEGB rule using the Analyzer's
+results.
+
+## The class chain
+
+The interpreter is one object, built as four classes in a chain:
+
+```text
+PyRuntime  (runtime.loup)      object model, operators, attribute lookup
+  └─ TypeMethods  (typemethods.loup)  builtin type methods
+       └─ Builtins  (builtins.loup)    builtin functions and native modules
+            └─ Interp  (interp.loup)   evaluator, calls, imports, generators
+```
+
+A lower layer that needs a higher one declares a stub, and the higher layer
+overrides it. For example, `PyRuntime.callValue` must run Python functions,
+which only `Interp` can do. `Interp` also overrides the hot entry points
+(`getAttrOpt`, `callMethod`, `binop`, `intOp`, `truthy`, `getItem`,
+`iterNext`, `hashKey`, …) with small fast paths.
+
+A fast path handles the common cases in a few lines and falls back to a
+`*Slow` method (`getAttrOptSlow`, `execStmtSlow`, `evalExprSlow`, …) for
+everything else. This matters because in Loup a call costs time in
+proportion to the size of the callee's whole body (see
+[loup-notes.md](loup-notes.md)). `execStmt` and `evalExpr` follow the same
+pattern.
+
+## Dispatch chunks
+
+Builtins and type methods are dispatched by name. A single `if (name == ...)`
+chain with hundreds of branches would make every call pay for the whole
+chain. So long chains are split into numbered chunk methods, and a
+dictionary maps each name to its chunk:
+
+```loup
+pub var dspCallGlobal: dict[string, int] = {"print": 1, "len": 1, "min": 2, ...};
+
+pub safe modifier func callGlobal(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
+    let chunk = this.dspCallGlobal.get(name) ?? 1;
+    if (chunk == 2) {
+        return this.callGlobalC2(name, args, kwargs);
+    }
+    ...
+}
+```
+
+The tables include:
+
+- `dspCallGlobal`: builtin functions.
+- `dspStrMethod`, `dspListMethod`, `dspDictMethod`, `dspSetMethod`,
+  `dspIntMethod`: type methods.
+- `dspMathFunc`: the `math` module.
+- `dspCallSpecial`: `object.*` and `BaseException.*` slots.
+- `dspCallBuiltinType`: type constructors.
+- `dspFileMethod`: file objects.
+
+Keep each chunk at roughly 10 to 25 branches. Put a frequently used name in
+an early, small chunk.
+
+## Attribute lookup and classes
+
+`getAttrOpt` returns `Option[Value]`, so a missing attribute is not an
+exception until someone needs it to be. For instances it applies Python's
+order:
+
+1. data descriptors on the type;
+2. the instance's attributes;
+3. other class attributes (functions become bound `PyMethod`s);
+4. `__getattr__`.
+
+A class that defines `__getattribute__` sets `PyClass.customGA`, and lookups
+then go through it.
+
+Metaclasses are not supported. The cases that need them are covered by
+class-level hooks that a class defines as ordinary methods:
+
+- `__class_iter__`, `__class_len__`, `__class_contains__`, `__class_repr__`
+  and `__class_reversed__` act on the class object itself (enum uses these).
+- `__class_instancecheck__` and `__class_subclasscheck__` are consulted by
+  `isinstance` and `issubclass` when real inheritance gives no answer.
+  `abc.ABC` uses them to implement `register`, `__subclasshook__` and
+  virtual subclasses. `PyClass.checkHook` marks classes that have them, so
+  ordinary checks never look for the hooks.
+
+`newClass` (builtins.loup) builds a class from its namespace. It:
+
+- computes the C3 MRO;
+- inherits the `customGA`/`checkHook` flags;
+- sets `__hash__ = None` when the class defines `__eq__` without
+  `__hash__`;
+- calls `__set_name__` and `__init_subclass__`.
+
+## Exceptions and control flow
+
+- A Python exception travels as the Loup exception `PyExc`. It holds the
+  exception instance (`pyval`) and the traceback lines captured where it was
+  raised.
+- `raiseErr("TypeError", msg)` builds and throws one.
+- `break`, `continue` and `return` are not exceptions: `execStmt` returns a
+  `Flow` value (`Normal`, `Brk`, `Cont`, `Ret(v)`) that each enclosing
+  construct inspects.
+- Tracebacks come from a frame stack (`frameNames`, `frameFiles`,
+  `frameLines`) plus `curLine`, the innermost line. `pushFrame` saves
+  `curLine` into the top entry and `popFrame` restores it.
+
+## The bytecode VM
+
+`compiler.loup` turns a function or module body into a `CodeObj`. It holds
+(opcode, argument) pairs, constants, names, fast-local slot names, a line
+table and an exception table. `Interp.vmRun` executes it. A call from
+bytecode to a compiled Python function pushes a frame inside the same loop,
+as CPython 3.11+ does, so it doesn't pay Loup's per-call cost.
+
+The compiler covers a subset of the language and grows over time:
+
+- `compileFunction` returns `None` for a body it cannot compile. That
+  function keeps running on the tree walker (`FuncDef.vmIdx` is -1).
+- `compileModule` hands each top-level statement it cannot compile to the
+  tree walker through `EXEC_STMT`.
+
+Opcode names follow CPython where one exists, and the header of
+`compiler.loup` lists where the encoding differs. `LOUP_PYTHON_VM=0` turns
+the VM off for everything except generators.
+
+## Generators
+
+A generator is a paused bytecode frame, as in CPython. Calling a generator
+function binds its arguments in a new `Scope` and returns a `PyGen`. The
+`PyGen` holds the function's generator-mode code (`compileGenFunction`,
+compiled once per `FuncDef` and cached in `Interp.genCodes`) and the frame:
+
+- the scope;
+- the value stack;
+- the instruction index and line;
+- the exceptions its except and finally blocks are handling;
+- the return register.
+
+`genResume` (`next`, `send`, `throw`) calls `genRun`. It runs the frame
+until a yield, a return or an uncaught exception, working on the `PyGen`'s
+value and exception stacks in place (copying them in and out on every
+resume doubled the cost of a generator step), and saves the instruction
+index and return register when it pauses. A generator expression compiles the same way (`compileGenExp`), with
+its first iterator on the frame's initial stack.
+
+Generator-mode code runs in the frame's scope rather than in fast locals.
+Statements and expressions that contain no `yield` run on the tree walker
+(`G_EXEC`, `G_EVAL`, `G_STORE`). The compiler emits bytecode only for the
+control flow around each yield:
+
+- **Loops and branches:** `if`, `while`, `for` and `match` become jumps.
+  `match` uses `MATCH_JUMP` and a jump table.
+- **try/except/finally:** an exception table maps each instruction to its
+  handler, stack depth and exception depth (CPython 3.11+'s zero-cost
+  scheme). Except clauses push and pop the `handling` stack that
+  `sys.exception()` and bare `raise` read.
+- **with:** `WITH_ENTER`, `WITH_EXIT`, and `WITH_EXIT_EXC` for the
+  exception path.
+- **Leaving a block:** `break`, `continue` and `return` run each enclosing
+  block's cleanup inline (popping iterators, calling `__exit__`, running
+  finally bodies), as CPython's compiler does with its fblock stack. When a
+  yield-free statement run by `G_EXEC` returns a `Flow` (`Brk`, `Cont` or
+  `Ret`), the jump table after the instruction routes it to the same
+  compiled cleanup.
+- **yield from:** `YIELD_FROM` forwards `send` and `throw` to a
+  sub-generator and pauses on each value it yields.
+- **close():** throws `GeneratorExit` at the paused yield, so finally
+  blocks and `__exit__` run.
+- **PEP 479:** a `StopIteration` that escapes the frame becomes
+  `RuntimeError`.
+
+A `yield` that the generator-mode compiler does not support raises
+`SyntaxError` when it runs. Unsupported places include an augmented
+assignment to an attribute and a call with keyword arguments. Loup's own
+`gen func` is not used: `yield` has no native lowering, and the toolchains
+resume gen funcs differently ([loup-notes.md](loup-notes.md) #15 and #16).
+
+## Modules
+
+`importModule(name)` returns `sys.modules[name]` if present. Otherwise
+`loadModule` tries three places in order:
+
+1. a **native module** written in Loup (`Builtins.nativeModule`): first a
+   Loup extension module listed in `src/ext/extensions.txt` (see "Loup
+   extension modules" below), then `math`, `sys`, `time`, and the private
+   helpers `_random`, `_os`, `_io` and `_regex`;
+2. `<script dir>/name.py` or `<script dir>/name/__init__.py`;
+3. the **embedded library**: `libSource(name)` from `src/pylib.loup`, which
+   holds the text of `lib/name.py` or `lib/name/__init__.py`. Its
+   `__file__` is reported as `<lib>/...`.
+
+`execModuleSource` parses the source and runs it in a fresh module scope. It
+sets `__name__`, `__file__`, `__package__` and `__path__`, and registers the
+module before running it so circular imports work. Module-level `__getattr__`
+(PEP 562) is honored by attribute access and `from m import x`.
+
+Library modules are Python, so most of the standard library can be ported
+from CPython almost as is. Write the speed-critical cores natively instead,
+as private modules (`_regex`, `_random`), and keep the public API in Python.
+`re` is the model: `lib/re/__init__.py` holds `Pattern`, `Match` and the
+module functions, and `_regex.compile/exec/scan/subst` do the matching.
+
+## Loup extension modules
+
+Python code can import modules written in Loup
+([specs/loup-extensions.md](../specs/loup-extensions.md)).
+
+- **Defining a module.** An extension module's `register(m: ExtModule)`
+  fills in functions, constants and types as closures (`extapi.loup`).
+- **Building the Python module.** On first import, `Builtins.extModule`
+  turns that into a `PyModule`:
+  - each function becomes a builtin with owner kind `OK_EXT`, keyed by its
+    qualified name in `extFuncs`;
+  - each type becomes an ordinary `PyClass` (`extClass`), with
+    `__init__`, its methods and the getters and setters of its attributes
+    as `OK_EXT` builtins. The getters and setters sit inside `property`
+    wrappers, so binding and descriptor lookup are the usual ones.
+- **Calling.** `callBuiltinNamedSlow` sends `OK_EXT` calls to `callExt`.
+  It checks the receiver of a method, binds the arguments
+  (`ExtCall.bind`, with CPython's messages), runs the closure, and turns a
+  Loup exception escaping it into the matching Python exception.
+- **The Loup object.** An instance's Loup object is in `PyInstance.ext`
+  (an `ExtBox` holding an `ExtObject`, values.loup).
+- **Plain Loup modules.** They are bound by glue that
+  `tools/gen_loup_bindings.py` generates. It converts arguments and
+  results by declared type, and wraps each bound class in a holder that
+  implements `ExtObject`.
+
+## The regex engine
+
+`src/regex.loup` implements Python's `re` syntax as a backtracking VM:
+
+1. `RxParser` turns the pattern into an `RxNode` tree. It produces CPython's
+   error messages and positions.
+2. `RxCompiler` emits instructions (`CHAR`, `CLASS`, `SPLIT`, `JMP`, `SAVE`,
+   `ASSERT`, `BACKREF`, `LOOK`, …).
+3. `RxVM` runs them with an explicit backtrack stack.
+
+Some details:
+
+- Lookarounds and atomic groups run as sub-matches (`LOOK`); possessive
+  quantifiers compile to atomic groups.
+- Repetitions of a body that can match empty use `SETMARK`/`CHECKMARK` to
+  stop empty iterations the way CPython does.
+- A literal prefix or first-character set lets `search` skip impossible
+  start positions.
+- `RxSubject` caches the subject's code points between calls.
+
+## Extending the interpreter
+
+**A builtin function**
+
+1. Add the name to `globalFuncNames()` in builtins.loup.
+2. Add it to `dspCallGlobal` with a chunk number.
+3. Handle it in that chunk's `callGlobalCn`.
+
+If it needs the caller's scope (as `locals` does), also list it with the
+scoped builtins in `setupBuiltins` and handle it in `Interp.scopedBuiltin`.
+
+**A method of a builtin type**
+
+1. Add the name to the type's set in `setupMethodNames` (typemethods.loup),
+   so attribute lookup finds it.
+2. Add it to the type's `dsp*Method` table and handle it in that chunk.
+
+**A native module function**
+
+Register it with `addFuncs` in `nativeModule`, then handle it in the
+module's function dispatcher (for example `mathFuncC1`…`C6` through
+`dspMathFunc`).
+
+**A module written in Loup**
+
+1. Write it as plain Loup (public functions and classes) or against the
+   low-level interface (`register(m: ExtModule)`), under `src/ext/` or on
+   `LOUPPATH`.
+2. Add a line to `src/ext/extensions.txt` (`bindings` for plain Loup), and
+   run `python3 tools/gen_extensions.py`.
+3. Add a golden test with a pure-Python twin in `tests/cases/support/`, so
+   the expected output comes from CPython (see `loup_extensions`).
+
+**A library module**
+
+1. Write `lib/name.py`, or `lib/name/__init__.py` for a package, following
+   the CPython module.
+2. Run `python3 tools/embed_pylib.py`.
+3. Add a golden test, and add a row to the README table and the spec table.
+
+**Hot paths**
+
+Measure before and after. A good benchmark is a loop that runs the
+operation 100,000 times. Then:
+
+- Keep fast paths short, because the cost of a call grows with the callee's
+  size.
+- Avoid copying lists: a Loup list assigned to a variable is copied, but
+  indexing through a field path (`this.subj.codes[i]`) is not.

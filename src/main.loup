@@ -1,0 +1,50 @@
+@mode(host.native)
+
+## Command-line entry point: `loup run src/main.loup script.py [args...]`.
+
+from interp import (Interp);
+from io.path import (dirname, basename);
+
+func usage(): int {
+    printErr("usage: loup-python script.py [args...]");
+    return 2;
+}
+
+func main(): int {
+    let argv = runtime.args();
+    if (argv.len() == 0) {
+        return usage();
+    }
+    let path = argv[0];
+    var src = "";
+    try {
+        src = readText(path);
+    } catch (IoError as e) {
+        printErr(i"loup-python: can't open file '{$ path $}': {$ e.message $}");
+        return 2;
+    }
+    var it = Interp();
+    var dir = dirname(path);
+    if (dir == "") {
+        dir = ".";
+    }
+    # Like CPython (3.9+), sys.path[0] and the main module's __file__ are
+    # absolute; sys.argv[0] stays as given.
+    let pwd = env("PWD") ?? "";
+    var mainPath = path;
+    if (!dir.startsWith("/") and pwd != "") {
+        while (dir.startsWith("./")) {
+            dir = dir.slice(2, dir.len());
+        }
+        dir = if (dir == ".") { pwd } else { pwd + "/" + dir };
+        mainPath = dir + "/" + basename(path);
+    }
+    var code = 0;
+    safe {
+        it.argv = argv;
+        it.scriptDir = dir;
+        it.setupInterp();
+        code = it.runMain(mainPath, src);
+    }
+    return code;
+}

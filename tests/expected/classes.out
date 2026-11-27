@@ -1,0 +1,20 @@
+Vector(4, 6) Vector(2, 2) Vector(3, 6) Vector(2, 4) True True
+2 1 2 [1, 2] False a
+[Vector(0, 9), Vector(1, 2), Vector(3, 4)] Vector(3, 4) (3, 4)
+212.0
+0.0 temperature 32.0 C
+['Base', 'Right', 'Left', 'Diamond'] Left>Right>Base.hello
+['Diamond', 'Left', 'Right', 'Base', 'object']
+True True False
+2 10 20 True False Counter#1 ['Counter#2']
+True dflt Counter
+5 {'id': 1, 'extra': 5}
+False
+3 2 [1]
+error: pop from empty stack
+True
+[2, 4, 6]
+[1, 2, 4, 3]
+Vector Vector walk
+[Circle(area=3.14), Square(area=4.00)] [Square(area=9.00), Circle(area=12.57)]
+--- exit 0

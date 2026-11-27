@@ -1,0 +1,3913 @@
+@mode(host.native)
+
+## The tree-walking evaluator: statements, expressions, name resolution,
+## function calls, classes, exceptions, imports and generators.
+##
+## Layer 4 (the top) of the interpreter class chain PyRuntime -> TypeMethods
+## -> Builtins -> Interp.
+##
+## Generators are paused bytecode frames, as in CPython: their bodies
+## compile to generator-mode code (compiler.loup) that Interp.genRun runs
+## until the next yield, saving the frame in the PyGen.
+
+from values import (Value, vget, OK_SCOPED, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+    PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
+    PyWrapper, PySuper, PyGen, CodeObj, BigInt, SC_MODULE, SC_FUNC, SC_CLASS, SC_COMP,
+    BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
+    BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT);
+from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
+    ImportName, FuncDef, ClassDef, Module,
+    UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT, CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT,
+    CMP_GE, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN,
+    PARAM_NORMAL, PARAM_STAR, PARAM_KWONLY, PARAM_DSTAR, OP_ADD, OP_SUB, OP_MUL, OP_MOD,
+    OP_FLOORDIV);
+from lexer import (SyntaxErr);
+from parser import (parseProgram);
+from runtime import (PyExc, Flow);
+from builtins import (Builtins);
+from strutil import (strRepr, asciiRepr, asciiEscape, stripChars, intText);
+from pylib import (libSource, libPackages);
+from compiler import (compileFunction, compileModule, compileGenFunction, compileGenExp, BINOP_INPLACE,
+    OPC_YIELD_FROM);
+
+pub class Interp : Builtins {
+    pub var sources: dict[string, list[string]] = {};
+    pub var handlingTb: list[list[string]] = [];
+    ## Bytecode VM for ordinary functions and module bodies: on unless
+    ## LOUP_PYTHON_VM=0 (generators always run as bytecode).
+    pub var useVM: bool = false;
+    pub var vmCodes: list[CodeObj] = [];
+    pub var vmUnbound: Value = Value.VNone;
+    pub var vmUnboundId: int = -1;
+    ## Generator-mode code of generator functions (FuncDef.genIdx - 1).
+    pub var genCodes: list[CodeObj] = [];
+
+    # ----------------------------------------------------------- hot paths
+    # Under `loup run` a call costs time in proportion to the callee's whole
+    # body (even branches that do not run), and method lookup scans the
+    # class chain's methods in order. The most frequent operations are
+    # therefore small methods defined first in the most-derived class; they
+    # handle the common cases and defer to the *Slow / *Miss / *Full
+    # implementations.
+
+    pub safe modifier func execStmt(s: Stmt, scope: Scope): Flow {
+        match s {
+            Stmt.ExprS(e, line) => {
+                this.curLine = line;
+                this.evalExpr(e, scope);
+                return Flow.Normal;
+            },
+            Stmt.Assign(targets, value, line) => {
+                this.curLine = line;
+                let v = this.evalExpr(value, scope);
+                if (targets.len() == 1) {
+                    match targets[0] {
+                        Expr.Name(id, _) => {
+                            this.store(id, v, scope);
+                            return Flow.Normal;
+                        },
+                        _ => {},
+                    }
+                }
+                for (t in targets) {
+                    this.assignTarget(t, v, scope);
+                }
+                return Flow.Normal;
+            },
+            Stmt.If(test, body, orelse, line) => {
+                this.curLine = line;
+                if (this.truthy(this.evalExpr(test, scope))) {
+                    return this.execBlock(body, scope);
+                }
+                return this.execBlock(orelse, scope);
+            },
+            Stmt.AugAssign(target, op, value, line) => {
+                this.curLine = line;
+                match target {
+                    Expr.Name(id, _) => {
+                        let cur = this.lookup(id, scope);
+                        this.store(id, this.inplaceOp(op, cur, this.evalExpr(value, scope)), scope);
+                    },
+                    _ => { this.execAugAssign(target, op, value, scope); },
+                }
+                return Flow.Normal;
+            },
+            Stmt.Return(value, line) => {
+                this.curLine = line;
+                match value {
+                    Some(e) => { return Flow.Ret(v_ = this.evalExpr(e, scope)); },
+                    None => { return Flow.Ret(v_ = Value.VNone); },
+                }
+            },
+            Stmt.For(target, iterE, body, orelse, line) => {
+                this.curLine = line;
+                return this.execFor(target, iterE, body, orelse, scope);
+            },
+            _ => { return this.execStmtSlow(s, scope); },
+        }
+    }
+
+    pub safe modifier func evalExpr(e: Expr, scope: Scope): Value {
+        match e {
+            Expr.Name(id, _) => { return this.lookup(id, scope); },
+            Expr.IntLit(v) => { return Value.VInt(i_ = v); },
+            Expr.BinOp(op, l, r, _) => {
+                let a = this.evalExpr(l, scope);
+                let b = this.evalExpr(r, scope);
+                return this.binop(op, a, b);
+            },
+            Expr.Call(callee, args, _) => { return this.evalCall(callee, args, scope); },
+            Expr.Attribute(objE, name, _) => { return this.getAttr(this.evalExpr(objE, scope), name); },
+            Expr.Subscript(objE, idxE, _) => {
+                let o = this.evalExpr(objE, scope);
+                let i = this.evalExpr(idxE, scope);
+                return this.getItem(o, i);
+            },
+            Expr.Compare(left, ops, rights, _) => {
+                if (ops.len() == 1) {
+                    let a = this.evalExpr(left, scope);
+                    return this.fastCompare(ops[0], a, this.evalExpr(rights[0], scope));
+                }
+                return this.evalExprSlow(e, scope);
+            },
+            Expr.StrLit(s) => { return Value.VStr(s_ = s); },
+            _ => { return this.evalExprSlow(e, scope); },
+        }
+    }
+
+    ## A name bound in the scope's own variables is the answer for every
+    ## scope kind; anything else goes through the full resolution rules.
+    pub safe modifier func lookup(name: string, scope: Scope): Value {
+        if (scope.vars.containsKey(name)) {
+            return scope.vars[name];
+        }
+        return this.lookupMiss(name, scope);
+    }
+
+    pub safe modifier func execBlock(stmts: list[Stmt], scope: Scope): Flow {
+        for (s in stmts) {
+            let f = this.execStmt(s, scope);
+            match f {
+                Flow.Normal => {},
+                _ => { return f; },
+            }
+        }
+        return Flow.Normal;
+    }
+
+    pub safe modifier func store(name: string, v: Value, scope: Scope): void {
+        match scope.fd {
+            Some(fd) => {
+                if (fd.globalsDecl.len() > 0 or fd.nonlocalsDecl.len() > 0) {
+                    this.storeDecl(name, v, scope);
+                    return;
+                }
+            },
+            None => {},
+        }
+        scope.setVar(name, v);
+    }
+
+    pub safe modifier func bindArgs(pfn: PyFunction, scope: Scope, args: list[Value], kwargs: dict[string, Value]): void {
+        let params = pfn.fd.params;
+        if (pfn.simple and kwargs.len() == 0 and params.len() == args.len()) {
+            var i = 0;
+            for (p in params) {
+                match p {
+                    Param.P(name, _, _) => { scope.setVar(name, args[i]); },
+                }
+                i += 1;
+            }
+            return;
+        }
+        this.bindArgsFull(pfn, scope, args, kwargs);
+    }
+
+    pub safe modifier func execFor(target: Expr, iterE: Expr, body: list[Stmt], orelse: list[Stmt], scope: Scope): Flow {
+        let src = this.evalExpr(iterE, scope);
+        match target {
+            Expr.Name(id, _) => {
+                match src {
+                    Value.VRange(r) => { return this.execForRange(id, r.start, r.stop, r.step, body, orelse, scope); },
+                    Value.VList(_) => { return this.execForName(id, this.getIter(src), body, orelse, scope); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return this.execForSlow(target, src, body, orelse, scope);
+    }
+
+    pub safe modifier func execForRange(id: string, start: int, stop: int, step: int, body: list[Stmt], orelse: list[Stmt], scope: Scope): Flow {
+        var i = start;
+        while ((step > 0 and i < stop) or (step < 0 and i > stop)) {
+            this.store(id, Value.VInt(i_ = i), scope);
+            let f = this.execBlock(body, scope);
+            match f {
+                Flow.Normal => {},
+                Flow.Cont => {},
+                Flow.Brk => { return Flow.Normal; },
+                Flow.Ret(_) => { return f; },
+            }
+            i += step;
+        }
+        return this.execBlock(orelse, scope);
+    }
+
+    pub safe modifier func execForName(id: string, itv: Value, body: list[Stmt], orelse: list[Stmt], scope: Scope): Flow {
+        while (true) {
+            match this.iterNext(itv) {
+                Some(x) => {
+                    this.store(id, x, scope);
+                    let f = this.execBlock(body, scope);
+                    match f {
+                        Flow.Normal => {},
+                        Flow.Cont => {},
+                        Flow.Brk => { return Flow.Normal; },
+                        Flow.Ret(_) => { return f; },
+                    }
+                },
+                None => { break; },
+            }
+        }
+        return this.execBlock(orelse, scope);
+    }
+
+    # Under `loup run` a call costs time in proportion to the callee's whole
+    # body, so the most frequently called operations are small front
+    # functions for the common cases that defer to their *Slow versions.
+
+    pub safe modifier func evalCall(callee: Expr, args: list[Arg], scope: Scope): Value {
+        match callee {
+            Expr.Name(id, _) => {
+                let f = this.lookup(id, scope);
+                match f {
+                    Value.VFunc(_) => {
+                        let (pargs, kw) = this.evalArgs(args, scope);
+                        return this.callFunction(f, pargs, kw);
+                    },
+                    Value.VBuiltin(b) => {
+                        if (b.ownerKind != OK_SCOPED) {
+                            let (pargs, kw) = this.evalArgs(args, scope);
+                            return this.callBuiltinNamed(b.name, b.ownerKind, b.selfv, b.bound, pargs, kw);
+                        }
+                        return this.evalCallSlow(callee, args, scope);
+                    },
+                    _ => { return this.evalCallSlow(callee, args, scope); },
+                }
+            },
+            Expr.Attribute(objE, name, _) => {
+                let o = this.evalExpr(objE, scope);
+                let (pargs, kw) = this.evalArgs(args, scope);
+                return this.callMethod(o, name, pargs, kw);
+            },
+            _ => { return this.evalCallSlow(callee, args, scope); },
+        }
+    }
+
+    pub safe modifier func evalArgs(args: list[Arg], scope: Scope): (list[Value], dict[string, Value]) {
+        var pos: list[Value] = [];
+        var i = 0;
+        let n = args.len();
+        while (i < n) {
+            match args[i] {
+                Arg.Pos(e) => { pos.push(this.evalExpr(e, scope)); },
+                _ => { return this.evalArgsRest(args, i, pos, scope); },
+            }
+            i += 1;
+        }
+        return (pos, {});
+    }
+
+    pub safe modifier override func callFunction(fv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        let pfn = match fv {
+            Value.VFunc(f) => f,
+            _ => { return this.typeError("not a function"); },
+        };
+        let fd = pfn.fd;
+        if (this.useVM and fd.vmIdx >= 0 and kwargs.len() == 0) {
+            match this.vmTryCall(pfn, args) {
+                Some(v) => { return v; },
+                None => {},
+            }
+        }
+        let scope = Scope(SC_FUNC, Some(pfn.closure), Some(fd), Some(pfn.globals), Some(pfn));
+        this.bindArgs(pfn, scope, args, kwargs);
+        if (fd.isGen) {
+            return this.makeGenerator(pfn, scope);
+        }
+        this.pushFrame(pfn.name, pfn.filename, fd.line);
+        var result = Value.VNone;
+        try {
+            let f = this.execBlock(fd.body, scope);
+            match f {
+                Flow.Ret(v) => { result = v; },
+                _ => {},
+            }
+        } finally {
+            this.popFrame();
+        }
+        return result;
+    }
+
+    pub safe modifier override func callValue(f: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        match f {
+            Value.VFunc(_) => { return this.callFunction(f, args, kwargs); },
+            Value.VBuiltin(b) => { return this.callBuiltinNamed(b.name, b.ownerKind, b.selfv, b.bound, args, kwargs); },
+            _ => { return this.callValueSlow(f, args, kwargs); },
+        }
+    }
+
+    pub safe modifier override func callMethod(obj: Value, name: string, args: list[Value], kwargs: dict[string, Value]): Value {
+        match obj {
+            Value.VInst(o) => {
+                if (!o.cls.customGA and !o.attrs.containsKey(name) and o.pyd.is_none()) {
+                    match this.classLookup(o.cls, name) {
+                        Some(attr) => {
+                            match attr {
+                                Value.VFunc(_) => {
+                                    var full: list[Value] = [obj];
+                                    for (a in args) {
+                                        full.push(a);
+                                    }
+                                    return this.callFunction(attr, full, kwargs);
+                                },
+                                _ => {},
+                            }
+                        },
+                        None => {},
+                    }
+                }
+            },
+            Value.VList(_) => { return this.callBuiltinNamed(name, BK_LIST, obj, true, args, kwargs); },
+            Value.VStr(_) => { return this.callBuiltinNamed(name, BK_STR, obj, true, args, kwargs); },
+            Value.VDict(_) => { return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs); },
+            _ => {},
+        }
+        return this.callMethodSlow(obj, name, args, kwargs);
+    }
+
+    pub safe modifier override func classLookup(c: PyClass, name: string): Option[Value] {
+        for (k in c.mro) {
+            if (k.attrs.containsKey(name)) {
+                return Some(k.attrs[name]);
+            }
+        }
+        return None;
+    }
+
+    pub safe modifier override func pushFrame(name: string, file: string, line: int): void {
+        let n = this.frameLines.len();
+        if (n >= this.recursionLimit) {
+            this.raiseErr("RecursionError", "maximum recursion depth exceeded");
+        }
+        if (n > 0) {
+            this.frameLines[n - 1] = this.curLine;
+        }
+        this.frameNames.push(name);
+        this.frameFiles.push(file);
+        this.frameLines.push(line);
+        this.curLine = line;
+    }
+
+    pub safe modifier override func popFrame(): void {
+        let n = this.frameLines.len();
+        if (n > 0) {
+            this.frameNames.pop();
+            this.frameFiles.pop();
+            this.frameLines.pop();
+        }
+        if (n > 1) {
+            this.curLine = this.frameLines[n - 2];
+        }
+    }
+
+    pub safe modifier override func callBuiltinNamed(name: string, ownerKind: int, selfv: Value, bound: bool, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (ownerKind == 0) {
+            if (name == "len" and args.len() == 1) {
+                return Value.VInt(i_ = this.length(args[0]));
+            }
+            return this.callGlobal(name, args, kwargs);
+        }
+        if (bound and !name.contains(".") and name != "__new__") {
+            return this.typeMethod(name, ownerKind, selfv, args, kwargs);
+        }
+        return this.callBuiltinNamedSlow(name, ownerKind, selfv, bound, args, kwargs);
+    }
+
+    pub safe modifier override func typeMethod(name: string, ownerKind: int, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        match sv {
+            Value.VList(l) => {
+                if (ownerKind == BK_LIST) {
+                    if (name == "append" and args.len() == 1) {
+                        l.push(args[0]);
+                        return Value.VNone;
+                    }
+                    return this.listMethod(name, l, sv, args, kwargs);
+                }
+            },
+            Value.VStr(s) => {
+                if (ownerKind == BK_STR) {
+                    return this.strMethod(name, s, sv, args, kwargs);
+                }
+            },
+            Value.VDict(d) => {
+                if (ownerKind == BK_DICT) {
+                    return this.dictMethod(name, d, sv, args, kwargs);
+                }
+            },
+            _ => {},
+        }
+        return this.typeMethodSlow(name, ownerKind, sv, args, kwargs);
+    }
+
+    pub safe modifier override func binop(op: int, a: Value, b: Value): Value {
+        match a {
+            VInt(x) => {
+                match b {
+                    VInt(y) => { return this.intOp(op, x, y); },
+                    _ => {},
+                }
+            },
+            VStr(x) => {
+                if (op == OP_ADD) {
+                    match b {
+                        VStr(y) => { return Value.VStr(s_ = x + y); },
+                        _ => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        return this.binopSlow(op, a, b);
+    }
+
+    @overflowWrapping
+    pub safe modifier override func intOp(op: int, a: int, b: int): Value {
+        if (op == OP_ADD) {
+            let r = a + b;
+            if ((a >= 0) == (b >= 0) and (r >= 0) != (a >= 0)) {
+                return this.intOpSlow(op, a, b);
+            }
+            return Value.VInt(i_ = r);
+        }
+        if (op == OP_SUB) {
+            let r = a - b;
+            if ((a >= 0) != (b >= 0) and (r >= 0) != (a >= 0)) {
+                return this.intOpSlow(op, a, b);
+            }
+            return Value.VInt(i_ = r);
+        }
+        if (op == OP_MUL and a > -2147483648 and a < 2147483648 and b > -2147483648 and b < 2147483648) {
+            return Value.VInt(i_ = a * b);
+        }
+        if (b > 0 and a >= 0) {
+            if (op == OP_MOD) {
+                return Value.VInt(i_ = a % b);
+            }
+            if (op == OP_FLOORDIV) {
+                return Value.VInt(i_ = a / b);
+            }
+        }
+        return this.intOpSlow(op, a, b);
+    }
+
+    pub safe modifier override func inplaceOp(op: int, a: Value, b: Value): Value {
+        match a {
+            VInt(_) => { return this.binop(op, a, b); },
+            VStr(_) => { return this.binop(op, a, b); },
+            VFloat(_) => { return this.binop(op, a, b); },
+            _ => { return this.inplaceOpSlow(op, a, b); },
+        }
+    }
+
+    pub safe modifier override func truthy(v: Value): bool {
+        match v {
+            VBool(b) => { return b; },
+            VInt(i) => { return i != 0; },
+            VNone => { return false; },
+            VStr(s) => { return s.len() > 0; },
+            VList(l) => { return l.items.len() > 0; },
+            _ => { return this.truthySlow(v); },
+        }
+    }
+
+    pub safe modifier override func getItem(obj: Value, idx: Value): Value {
+        match obj {
+            VList(l) => {
+                match idx {
+                    VInt(i) => {
+                        let n = l.items.len();
+                        if (i >= 0 and i < n) {
+                            return l.items[i];
+                        }
+                        if (i < 0 and i + n >= 0) {
+                            return l.items[i + n];
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            VDict(d) => {
+                match this.dictGet(d, idx) {
+                    Some(v) => { return v; },
+                    None => {},
+                }
+            },
+            VTuple(t) => {
+                match idx {
+                    VInt(i) => {
+                        if (i >= 0 and i < t.items.len()) {
+                            return t.items[i];
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return this.getItemSlow(obj, idx);
+    }
+
+    pub safe modifier override func iterNext(itv: Value): Option[Value] {
+        match itv {
+            VIter(it) => {
+                if (it.kind == IT_LIST) {
+                    match it.lst {
+                        Some(l) => {
+                            if (it.pos < l.items.len()) {
+                                let v = l.items[it.pos];
+                                it.setPos(it.pos + 1);
+                                return Some(v);
+                            }
+                        },
+                        None => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        return this.iterNextSlow(itv);
+    }
+
+    pub safe modifier override func hashKey(v: Value): string {
+        match v {
+            VStr(s) => { return "s" + str(s.len()) + ":" + s; },
+            VInt(i) => { return "n" + intText(i) + ";"; },
+            _ => { return this.hashKeySlow(v); },
+        }
+    }
+
+    ## Instance attributes stored on the object are returned directly; a
+    ## same-named data descriptor on the class cannot coexist with them
+    ## because setAttr routes such assignments to the descriptor.
+    pub safe modifier override func getAttrOpt(v: Value, name: string): Option[Value] {
+        match v {
+            VInst(o) => {
+                if (o.cls.customGA) {
+                    return this.customGetAttr(v, o, name);
+                }
+                if (o.attrs.containsKey(name)) {
+                    return Some(o.attrs[name]);
+                }
+            },
+            _ => {},
+        }
+        return this.getAttrOptSlow(v, name);
+    }
+
+    ## Attribute access through a user __getattribute__; an AttributeError
+    ## from it falls back to __getattr__ when the class has one.
+    pub safe modifier func customGetAttr(v: Value, o: PyInstance, name: string): Option[Value] {
+        match this.userMethod(o.cls, "__getattribute__") {
+            Some(m) => {
+                try {
+                    return Some(this.callValueBound(m, v, [Value.VStr(s_ = name)]));
+                } catch (PyExc as e) {
+                    if (!this.excIs(e.pyval, "AttributeError")) {
+                        throw PyExc(e.pyval, e.tb);
+                    }
+                    match this.userMethod(o.cls, "__getattr__") {
+                        Some(g) => { return Some(this.callValueBound(g, v, [Value.VStr(s_ = name)])); },
+                        None => { throw PyExc(e.pyval, e.tb); },
+                    }
+                }
+            },
+            None => { return this.getAttrOptSlow(v, name); },
+        }
+    }
+
+    # -------------------------------------------------------------- setup
+
+    pub safe modifier func setupInterp(): void {
+        this.setupBuiltins();
+        let obj = this.types["object"];
+        let ub = PyInstance(this.newId(), obj);
+        this.vmUnboundId = ub.id;
+        this.vmUnbound = Value.VInst(o_ = ub);
+        this.useVM = (env("LOUP_PYTHON_VM") ?? "") != "0";
+    }
+
+    # ------------------------------------------------------------ generators
+
+    ## The generator-mode code of a generator function, compiled on first use.
+    pub safe modifier func genCodeFor(fd: FuncDef, filename: string): CodeObj {
+        if (fd.genIdx > 0) {
+            return this.genCodes[fd.genIdx - 1];
+        }
+        let code = compileGenFunction(fd, filename);
+        this.genCodes.push(code);
+        let f = fd;
+        f.setGenIdx(this.genCodes.len());
+        return code;
+    }
+
+    pub safe modifier func makeGenerator(pfn: PyFunction, scope: Scope): Value {
+        let g = PyGen(this.newId(), pfn.name);
+        g.setFrame(this.genCodeFor(pfn.fd, pfn.filename), scope, [], pfn.fd.line);
+        return Value.VGen(o_ = g);
+    }
+
+    ## Resumes a generator with a sent value, or with an exception raised at
+    ## the paused yield (throw). Returns the next yielded value, or None once
+    ## the generator has finished (its return value is in retval).
+    pub safe modifier func genResume(gv: Value, sent: Value, exc: Value, hasThrow: bool): Option[Value] {
+        let g = match gv {
+            Value.VGen(x) => x,
+            _ => {
+                this.typeError("not a generator");
+                return None;
+            },
+        };
+        if (g.finished) {
+            if (hasThrow) {
+                this.raiseValue(exc);
+            }
+            return None;
+        }
+        if (g.running) {
+            this.raiseErr("ValueError", "generator already executing");
+        }
+        if (!g.started) {
+            if (hasThrow) {
+                g.clearFrame();
+                this.raiseValue(exc);
+            }
+            match sent {
+                Value.VNone => {},
+                _ => { this.typeError("can't send non-None value to a just-started generator"); },
+            }
+        }
+        g.setStarted(true);
+        g.setRunning(true);
+        let file = match g.code {
+            Some(c) => c.filename,
+            None => this.mainFile,
+        };
+        this.pushFrame(g.name, file, g.line);
+        var r: Option[Value] = None;
+        try {
+            r = this.genRun(g, sent, exc, hasThrow);
+        } finally {
+            g.setRunning(false);
+            this.popFrame();
+        }
+        return r;
+    }
+
+    pub safe modifier override func genNext(gv: Value, sent: Value): Option[Value] {
+        return this.genResume(gv, sent, Value.VNone, false);
+    }
+
+    pub safe modifier override func genThrow(gv: Value, exc: Value): Value {
+        let ev = this.makeExceptionValue(exc);
+        match this.genResume(gv, Value.VNone, ev, true) {
+            Some(v) => { return v; },
+            None => { return this.stopIteration(gv); },
+        }
+    }
+
+    ## gen.close(): raises GeneratorExit at the paused yield so that finally
+    ## blocks and with-exits run.
+    pub safe modifier override func genClose(gv: Value): void {
+        let g = match gv {
+            Value.VGen(x) => x,
+            _ => { return; },
+        };
+        if (g.finished) {
+            return;
+        }
+        if (!g.started) {
+            g.clearFrame();
+            return;
+        }
+        let ge = this.makeExcArgs("GeneratorExit", []);
+        var ignored = false;
+        try {
+            match this.genResume(gv, Value.VNone, ge, true) {
+                Some(_) => { ignored = true; },
+                None => {},
+            }
+        } catch (PyExc as e) {
+            if (!this.excIs(e.pyval, "GeneratorExit")) {
+                throw e;
+            }
+        }
+        if (ignored) {
+            this.raiseErr("RuntimeError", "generator ignored GeneratorExit");
+        }
+    }
+
+    # ------------------------------------------------------------ scopes
+
+    pub safe modifier func moduleOf(scope: Scope): Scope {
+        match scope.moduleScope {
+            Some(m) => { return m; },
+            None => { return scope; },
+        }
+    }
+
+    pub safe modifier func moduleName(scope: Scope): string {
+        match vget(this.moduleOf(scope).vars, "__name__") {
+            Some(v) => {
+                match v {
+                    Value.VStr(s) => { return s; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return "__main__";
+    }
+
+    pub safe modifier func fileOf(scope: Scope): string {
+        match vget(this.moduleOf(scope).vars, "__file__") {
+            Some(v) => {
+                match v {
+                    Value.VStr(s) => { return s; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return this.mainFile;
+    }
+
+    pub safe modifier func qualPrefix(scope: Scope): string {
+        if (scope.kind == SC_CLASS) {
+            match vget(scope.vars, "__qualname__") {
+                Some(v) => {
+                    match v {
+                        Value.VStr(s) => { return s + "."; },
+                        _ => {},
+                    }
+                },
+                None => {},
+            }
+        }
+        if (scope.kind == SC_FUNC) {
+            match scope.fnObj {
+                Some(f) => { return f.qualname + ".<locals>."; },
+                None => {},
+            }
+        }
+        return "";
+    }
+
+    pub safe modifier func lookupGlobal(name: string, scope: Scope): Value {
+        let m = this.moduleOf(scope);
+        match vget(m.vars, name) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        match vget(this.builtinsDict, name) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        return this.raiseErr("NameError", i"name '{$ name $}' is not defined");
+    }
+
+    pub safe modifier func lookupMiss(name: string, scope: Scope): Value {
+        let k = scope.kind;
+        if (k == SC_FUNC) {
+            match scope.fd {
+                Some(fd) => {
+                    if (fd.locals.contains(name)) {
+                        match vget(scope.vars, name) {
+                            Some(v) => { return v; },
+                            None => {
+                                return this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ name $}' where it is not associated with a value");
+                            },
+                        }
+                    }
+                    if (fd.globalsDecl.contains(name)) {
+                        return this.lookupGlobal(name, scope);
+                    }
+                },
+                None => {},
+            }
+            return this.lookupFree(name, scope.parent, scope);
+        }
+        if (k == SC_MODULE) {
+            match vget(scope.vars, name) {
+                Some(v) => { return v; },
+                None => {},
+            }
+            match vget(this.builtinsDict, name) {
+                Some(v) => { return v; },
+                None => {},
+            }
+            return this.raiseErr("NameError", i"name '{$ name $}' is not defined");
+        }
+        match vget(scope.vars, name) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        return this.lookupFree(name, scope.parent, scope);
+    }
+
+    ## Resolves a free variable through the enclosing scopes (class bodies
+    ## are skipped, as in Python).
+    pub safe modifier func lookupFree(name: string, start: Option[Scope], origin: Scope): Value {
+        var cur = start;
+        while (true) {
+            match cur {
+                None => { return this.lookupGlobal(name, origin); },
+                Some(s) => {
+                    if (s.kind == SC_MODULE) {
+                        return this.lookup(name, s);
+                    }
+                    if (s.kind == SC_FUNC) {
+                        match s.fd {
+                            Some(fd) => {
+                                if (fd.locals.contains(name)) {
+                                    match vget(s.vars, name) {
+                                        Some(v) => { return v; },
+                                        None => {
+                                            return this.raiseErr("NameError", i"cannot access free variable '{$ name $}' where it is not associated with a value in enclosing scope");
+                                        },
+                                    }
+                                }
+                                if (fd.globalsDecl.contains(name)) {
+                                    return this.lookupGlobal(name, s);
+                                }
+                            },
+                            None => {},
+                        }
+                    } else if (s.kind == SC_COMP) {
+                        match vget(s.vars, name) {
+                            Some(v) => { return v; },
+                            None => {},
+                        }
+                    }
+                    cur = s.parent;
+                },
+            }
+        }
+        return Value.VNone;
+    }
+
+
+    pub safe modifier func storeDecl(name: string, v: Value, scope: Scope): void {
+        if (scope.kind == SC_FUNC) {
+            match scope.fd {
+                Some(fd) => {
+                    if (fd.globalsDecl.contains(name)) {
+                        this.moduleOf(scope).setVar(name, v);
+                        return;
+                    }
+                    if (fd.nonlocalsDecl.contains(name)) {
+                        this.storeNonlocal(name, v, scope.parent);
+                        return;
+                    }
+                },
+                None => {},
+            }
+        }
+        scope.setVar(name, v);
+    }
+
+    pub safe modifier func storeNonlocal(name: string, v: Value, start: Option[Scope]): void {
+        var cur = start;
+        while (true) {
+            match cur {
+                None => {
+                    this.raiseErr("SyntaxError", i"no binding for nonlocal '{$ name $}' found");
+                    return;
+                },
+                Some(s) => {
+                    if (s.kind == SC_FUNC) {
+                        match s.fd {
+                            Some(fd) => {
+                                if (fd.locals.contains(name)) {
+                                    s.setVar(name, v);
+                                    return;
+                                }
+                                if (fd.nonlocalsDecl.contains(name)) {
+                                    this.storeNonlocal(name, v, s.parent);
+                                    return;
+                                }
+                            },
+                            None => {},
+                        }
+                    }
+                    cur = s.parent;
+                },
+            }
+        }
+    }
+
+    ## `:=` binds in the nearest scope that is not a comprehension.
+    pub safe modifier func storeWalrus(name: string, v: Value, scope: Scope): void {
+        var cur = scope;
+        while (cur.kind == SC_COMP) {
+            match cur.parent {
+                Some(p) => { cur = p; },
+                None => { break; },
+            }
+        }
+        this.store(name, v, cur);
+    }
+
+    pub safe modifier func deleteName(name: string, scope: Scope): void {
+        var target = scope;
+        if (scope.kind == SC_FUNC) {
+            match scope.fd {
+                Some(fd) => {
+                    if (fd.globalsDecl.contains(name)) {
+                        target = this.moduleOf(scope);
+                    }
+                },
+                None => {},
+            }
+        }
+        if (!target.vars.containsKey(name)) {
+            if (target.kind == SC_FUNC) {
+                this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ name $}' where it is not associated with a value");
+            }
+            this.raiseErr("NameError", i"name '{$ name $}' is not defined");
+        }
+        target.delVar(name);
+    }
+
+    # --------------------------------------------------------- statements
+
+
+
+
+
+
+
+
+
+    pub safe modifier func execStmtSlow(s: Stmt, scope: Scope): Flow {
+        match s {
+            Stmt.ExprS(e, line) => {
+                this.curLine = line;
+                this.evalExpr(e, scope);
+                return Flow.Normal;
+            },
+            Stmt.Assign(targets, value, line) => {
+                this.curLine = line;
+                let v = this.evalExpr(value, scope);
+                for (t in targets) {
+                    this.assignTarget(t, v, scope);
+                }
+                return Flow.Normal;
+            },
+            Stmt.AugAssign(target, op, value, line) => {
+                this.curLine = line;
+                this.execAugAssign(target, op, value, scope);
+                return Flow.Normal;
+            },
+            Stmt.If(test, body, orelse, line) => {
+                this.curLine = line;
+                if (this.truthy(this.evalExpr(test, scope))) {
+                    return this.execBlock(body, scope);
+                }
+                return this.execBlock(orelse, scope);
+            },
+            Stmt.While(test, body, orelse, line) => {
+                this.curLine = line;
+                while (this.truthy(this.evalExpr(test, scope))) {
+                    let f = this.execBlock(body, scope);
+                    match f {
+                        Flow.Brk => { return Flow.Normal; },
+                        Flow.Ret(_) => { return f; },
+                        _ => {},
+                    }
+                }
+                return this.execBlock(orelse, scope);
+            },
+            Stmt.For(target, iterE, body, orelse, line) => {
+                this.curLine = line;
+                return this.execFor(target, iterE, body, orelse, scope);
+            },
+            Stmt.Return(value, line) => {
+                this.curLine = line;
+                match value {
+                    Some(e) => { return Flow.Ret(v_ = this.evalExpr(e, scope)); },
+                    None => { return Flow.Ret(v_ = Value.VNone); },
+                }
+            },
+            Stmt.Break(_) => { return Flow.Brk; },
+            Stmt.Continue(_) => { return Flow.Cont; },
+            Stmt.Pass(_) => { return Flow.Normal; },
+            Stmt.AnnAssign(target, ann, value, line) => {
+                this.curLine = line;
+                match value {
+                    Some(e) => { this.assignTarget(target, this.evalExpr(e, scope), scope); },
+                    None => {},
+                }
+                if (scope.kind == SC_CLASS or scope.kind == SC_MODULE) {
+                    match target {
+                        Expr.Name(id, _) => { this.recordAnnotation(id, this.evalAnnotation(ann, scope), scope); },
+                        _ => {},
+                    }
+                }
+                return Flow.Normal;
+            },
+            Stmt.FuncDefS(fd, decorators, line) => {
+                this.curLine = line;
+                var decos: list[Value] = [];
+                for (d in decorators) {
+                    decos.push(this.evalExpr(d, scope));
+                }
+                var f = this.makeFunction(fd, scope);
+                var i = decos.len() - 1;
+                while (i >= 0) {
+                    f = this.callValue(decos[i], [f], {});
+                    i -= 1;
+                }
+                this.store(fd.name, f, scope);
+                return Flow.Normal;
+            },
+            Stmt.ClassDefS(cd, decorators, line) => {
+                this.curLine = line;
+                this.execClassDef(cd, decorators, scope);
+                return Flow.Normal;
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, line) => {
+                this.curLine = line;
+                return this.execTry(body, handlers, orelse, finalbody, scope);
+            },
+            Stmt.Raise(exc, cause, line) => {
+                this.curLine = line;
+                this.execRaise(exc, cause, scope);
+                return Flow.Normal;
+            },
+            Stmt.Global(_, _) => { return Flow.Normal; },
+            Stmt.Nonlocal(_, _) => { return Flow.Normal; },
+            Stmt.Import(names, line) => {
+                this.curLine = line;
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            let m = this.importModule(name);
+                            if (asname != "") {
+                                this.store(asname, m, scope);
+                            } else if (name.contains(".")) {
+                                let top = name.split(".")[0];
+                                this.store(top, this.importModule(top), scope);
+                            } else {
+                                this.store(name, m, scope);
+                            }
+                        },
+                    }
+                }
+                return Flow.Normal;
+            },
+            Stmt.ImportFrom(module, names, level, line) => {
+                this.curLine = line;
+                this.execImportFrom(module, names, level, scope);
+                return Flow.Normal;
+            },
+            Stmt.Assert(test, msg, line) => {
+                this.curLine = line;
+                if (!this.truthy(this.evalExpr(test, scope))) {
+                    match msg {
+                        Some(m) => { this.raiseValue(this.makeExcArgs("AssertionError", [this.evalExpr(m, scope)])); },
+                        None => { this.raiseValue(this.makeExcArgs("AssertionError", [])); },
+                    }
+                }
+                return Flow.Normal;
+            },
+            Stmt.Delete(targets, line) => {
+                this.curLine = line;
+                for (t in targets) {
+                    this.deleteTarget(t, scope);
+                }
+                return Flow.Normal;
+            },
+            Stmt.With(items, body, line) => {
+                this.curLine = line;
+                return this.execWith(items, 0, body, scope);
+            },
+            Stmt.Match(subject, cases, line) => {
+                this.curLine = line;
+                let k = this.matchCases(cases, this.evalExpr(subject, scope), scope);
+                if (k < 0) {
+                    return Flow.Normal;
+                }
+                match cases[k] {
+                    MatchCase.C(_, _, body, _) => { return this.execBlock(body, scope); },
+                }
+            },
+            Stmt.YieldStmt(_, _) => {
+                this.raiseErr("SyntaxError", "'yield' outside function");
+                return Flow.Normal;
+            },
+        }
+    }
+
+    ## Evaluates an annotation; a forward reference that fails to resolve is
+    ## recorded as its name (CPython raises NameError unless
+    ## `from __future__ import annotations` is in effect).
+    pub safe modifier func evalAnnotation(ann: Expr, scope: Scope): Value {
+        try {
+            return this.evalExpr(ann, scope);
+        } catch (PyExc as e) {
+            match ann {
+                Expr.Name(id, _) => { return Value.VStr(s_ = id); },
+                _ => { return Value.VNone; },
+            }
+        }
+    }
+
+    ## list[int] and friends: a types.GenericAlias.
+    pub safe modifier override func makeGenericAlias(origin: Value, idx: Value): Value {
+        let mod = this.importModule("types");
+        match this.getAttrOpt(mod, "GenericAlias") {
+            Some(ga) => { return this.callValue(ga, [origin, idx], {}); },
+            None => { return origin; },
+        }
+    }
+
+    pub safe modifier override func funcAnnotations(f: PyFunction): Value {
+        var d = this.newDict();
+        var k = 0;
+        while (k < f.fd.annNames.len()) {
+            let annv = this.evalAnnotation(f.fd.annExprs[k], f.closure);
+            this.dictSet(edits: d, Value.VStr(s_ = f.fd.annNames[k]), annv);
+            k += 1;
+        }
+        return Value.VDict(o_ = d);
+    }
+
+    pub safe modifier func recordAnnotation(name: string, annv: Value, scope: Scope): void {
+        match vget(scope.vars, "__annotations__") {
+            Some(av) => {
+                match av {
+                    Value.VDict(d) => {
+                        var dd = d;
+                        this.dictSet(edits: dd, Value.VStr(s_ = name), annv);
+                        return;
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        var d = this.newDict();
+        this.dictSet(edits: d, Value.VStr(s_ = name), annv);
+        scope.setVar("__annotations__", Value.VDict(o_ = d));
+    }
+
+    pub safe modifier func execAugAssign(target: Expr, op: int, value: Expr, scope: Scope): void {
+        match target {
+            Expr.Name(id, _) => {
+                let cur = this.lookup(id, scope);
+                let r = this.inplaceOp(op, cur, this.evalExpr(value, scope));
+                this.store(id, r, scope);
+            },
+            Expr.Attribute(objE, name, _) => {
+                let o = this.evalExpr(objE, scope);
+                let cur = this.getAttr(o, name);
+                let r = this.inplaceOp(op, cur, this.evalExpr(value, scope));
+                this.setAttr(o, name, r);
+            },
+            Expr.Subscript(objE, idxE, _) => {
+                let o = this.evalExpr(objE, scope);
+                let i = this.evalExpr(idxE, scope);
+                let cur = this.getItem(o, i);
+                let r = this.inplaceOp(op, cur, this.evalExpr(value, scope));
+                this.setItem(o, i, r);
+            },
+            _ => { this.raiseErr("SyntaxError", "illegal expression for augmented assignment"); },
+        }
+    }
+
+    pub safe modifier func execForSlow(target: Expr, src: Value, body: list[Stmt], orelse: list[Stmt], scope: Scope): Flow {
+        let itv = this.getIter(src);
+        while (true) {
+            match this.iterNext(itv) {
+                Some(x) => {
+                    this.assignTarget(target, x, scope);
+                    let f = this.execBlock(body, scope);
+                    match f {
+                        Flow.Brk => { return Flow.Normal; },
+                        Flow.Ret(_) => { return f; },
+                        _ => {},
+                    }
+                },
+                None => { break; },
+            }
+        }
+        return this.execBlock(orelse, scope);
+    }
+
+    pub safe modifier func makeFunction(fd: FuncDef, scope: Scope): Value {
+        var defaults: dict[string, Value] = {};
+        for (p in fd.params) {
+            match p {
+                Param.P(name, dflt, _) => {
+                    match dflt {
+                        Some(e) => { defaults[name] = this.evalExpr(e, scope); },
+                        None => {},
+                    }
+                },
+            }
+        }
+        let pfn = PyFunction(this.newId(), fd, scope, this.moduleOf(scope), defaults, this.fileOf(scope),
+            this.qualPrefix(scope) + fd.name);
+        var simple = true;
+        for (p in fd.params) {
+            match p {
+                Param.P(_, _, kind) => {
+                    if (kind != PARAM_NORMAL) {
+                        simple = false;
+                    }
+                },
+            }
+        }
+        pfn.setSimple(simple);
+        if (!fd.isLambda and fd.body.len() > 0) {
+            match fd.body[0] {
+                Stmt.ExprS(e, _) => {
+                    match e {
+                        Expr.StrLit(doc) => { pfn.setAttr("__doc__", Value.VStr(s_ = doc)); },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        }
+        return Value.VFunc(o_ = pfn);
+    }
+
+    pub safe modifier func execClassDef(cd: ClassDef, decorators: list[Expr], scope: Scope): void {
+        var decos: list[Value] = [];
+        for (d in decorators) {
+            decos.push(this.evalExpr(d, scope));
+        }
+        var bases: list[Value] = [];
+        for (b in cd.bases) {
+            match b {
+                Expr.Starred(inner) => {
+                    for (x in this.toList(this.evalExpr(inner, scope))) {
+                        bases.push(x);
+                    }
+                },
+                _ => { bases.push(this.evalExpr(b, scope)); },
+            }
+        }
+        let origBases = bases;
+        var resolved: list[Value] = [];
+        var changed = false;
+        for (b in origBases) {
+            match b {
+                Value.VClass(_) => { resolved.push(b); },
+                _ => {
+                    match this.getAttrOpt(b, "__mro_entries__") {
+                        Some(me) => {
+                            let entries = this.callValue(me, [this.mkTuple(origBases)], {});
+                            for (x in this.toList(entries)) {
+                                resolved.push(x);
+                            }
+                            changed = true;
+                        },
+                        None => { resolved.push(b); },
+                    }
+                },
+            }
+        }
+        bases = resolved;
+        var kw: dict[string, Value] = {};
+        for (a in cd.keywords) {
+            match a {
+                Arg.Kw(name, e) => {
+                    let v = this.evalExpr(e, scope);
+                    if (name != "metaclass") {
+                        kw[name] = v;
+                    }
+                },
+                _ => {},
+            }
+        }
+        let modName = this.moduleName(scope);
+        let cscope = Scope(SC_CLASS, Some(scope), None, Some(this.moduleOf(scope)), None);
+        cscope.setVar("__module__", Value.VStr(s_ = modName));
+        cscope.setVar("__qualname__", Value.VStr(s_ = this.qualPrefix(scope) + cd.name));
+        if (changed) {
+            cscope.setVar("__orig_bases__", this.mkTuple(origBases));
+        }
+        if (cd.body.len() > 0) {
+            match cd.body[0] {
+                Stmt.ExprS(e, _) => {
+                    match e {
+                        Expr.StrLit(doc) => { cscope.setVar("__doc__", Value.VStr(s_ = doc)); },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        }
+        this.execBlock(cd.body, cscope);
+        var names: list[string] = [];
+        var vals: list[Value] = [];
+        for ((k, v) in cscope.vars.entries()) {
+            names.push(k);
+            vals.push(v);
+        }
+        var cls = this.newClass(cd.name, bases, names, vals, modName, kw);
+        var i = decos.len() - 1;
+        while (i >= 0) {
+            cls = this.callValue(decos[i], [cls], {});
+            i -= 1;
+        }
+        this.store(cd.name, cls, scope);
+    }
+
+    pub safe modifier func makeExceptionValue(v: Value): Value {
+        match v {
+            Value.VClass(c) => {
+                if (!c.isExc) {
+                    return this.typeError("exceptions must derive from BaseException");
+                }
+                return this.callValue(v, [], {});
+            },
+            Value.VInst(o) => {
+                if (!o.cls.isExc) {
+                    return this.typeError("exceptions must derive from BaseException");
+                }
+                return v;
+            },
+            _ => { return this.typeError("exceptions must derive from BaseException"); },
+        }
+    }
+
+    pub safe modifier func execRaise(exc: Option[Expr], cause: Option[Expr], scope: Scope): void {
+        match exc {
+            None => {
+                let n = this.handling.len();
+                if (n == 0) {
+                    this.raiseErr("RuntimeError", "No active exception to reraise");
+                }
+                throw PyExc(this.handling[n - 1], this.handlingTb[n - 1]);
+            },
+            Some(e) => {
+                let v = this.makeExceptionValue(this.evalExpr(e, scope));
+                match v {
+                    Value.VInst(o) => {
+                        match cause {
+                            Some(ce) => {
+                                let cv = this.evalExpr(ce, scope);
+                                match cv {
+                                    Value.VNone => { o.setAttr("__cause__", Value.VNone); },
+                                    _ => { o.setAttr("__cause__", this.makeExceptionValue(cv)); },
+                                }
+                                o.setAttr("__suppress_context__", Value.VBool(b_ = true));
+                            },
+                            None => {},
+                        }
+                        let n = this.handling.len();
+                        if (n > 0 and !this.identical(this.handling[n - 1], v)) {
+                            o.setAttr("__context__", this.handling[n - 1]);
+                        }
+                    },
+                    _ => {},
+                }
+                throw PyExc(v, this.traceback());
+            },
+        }
+    }
+
+    pub safe modifier func excMatches(v: Value, t: Value): bool {
+        match t {
+            Value.VClass(c) => {
+                if (!c.isExc and c.kind != BK_EXCEPTION) {
+                    this.typeError("catching classes that do not inherit from BaseException is not allowed");
+                }
+                return this.isInstanceOf(v, c);
+            },
+            Value.VTuple(tt) => {
+                for (x in tt.items) {
+                    if (this.excMatches(v, x)) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            _ => {
+                this.typeError("catching classes that do not inherit from BaseException is not allowed");
+                return false;
+            },
+        }
+    }
+
+    pub safe modifier func execTry(body: list[Stmt], handlers: list[Handler], orelse: list[Stmt], finalbody: list[Stmt], scope: Scope): Flow {
+        if (finalbody.len() == 0) {
+            return this.execTryInner(body, handlers, orelse, scope);
+        }
+        var pending: list[Exception] = [];
+        var result = Flow.Normal;
+        try {
+            result = this.execTryInner(body, handlers, orelse, scope);
+        } catch (Exception as e) {
+            pending.push(e);
+        }
+        let fr = this.execBlock(finalbody, scope);
+        match fr {
+            Flow.Normal => {},
+            _ => { return fr; },
+        }
+        if (pending.len() > 0) {
+            let e = pending[0];
+            throw e;
+        }
+        return result;
+    }
+
+    pub safe modifier func execTryInner(body: list[Stmt], handlers: list[Handler], orelse: list[Stmt], scope: Scope): Flow {
+        var r = Flow.Normal;
+        if (handlers.len() == 0) {
+            r = this.execBlock(body, scope);
+        } else {
+            try {
+                r = this.execBlock(body, scope);
+            } catch (PyExc as e) {
+                return this.handleExc(e, handlers, scope);
+            } catch (StackOverflowError as so) {
+                return this.handleExc(PyExc(this.makeExc("RecursionError", "maximum recursion depth exceeded"), this.traceback()), handlers, scope);
+            }
+        }
+        match r {
+            Flow.Normal => { return this.execBlock(orelse, scope); },
+            _ => { return r; },
+        }
+    }
+
+    pub safe modifier func handleExc(e: PyExc, handlers: list[Handler], scope: Scope): Flow {
+        let pyv = e.pyval;
+        for (h in handlers) {
+            match h {
+                Handler.H(typ, name, hbody, line) => {
+                    var matches = false;
+                    match typ {
+                        None => { matches = true; },
+                        Some(te) => { matches = this.excMatches(pyv, this.evalExpr(te, scope)); },
+                    }
+                    if (matches) {
+                        this.curLine = line;
+                        if (name != "") {
+                            this.store(name, pyv, scope);
+                        }
+                        this.handling.push(pyv);
+                        this.handlingTb.push(e.tb);
+                        var r = Flow.Normal;
+                        try {
+                            r = this.execBlock(hbody, scope);
+                        } finally {
+                            this.handling.pop();
+                            this.handlingTb.pop();
+                            if (name != "" and scope.vars.containsKey(name)) {
+                                scope.delVar(name);
+                            }
+                        }
+                        return r;
+                    }
+                },
+            }
+        }
+        throw e;
+    }
+
+    pub safe modifier func execWith(items: list[WithItem], idx: int, body: list[Stmt], scope: Scope): Flow {
+        if (idx >= items.len()) {
+            return this.execBlock(body, scope);
+        }
+        match items[idx] {
+            WithItem.W(ctxE, target) => {
+                let mgr = this.evalExpr(ctxE, scope);
+                let entered = this.callMethod(mgr, "__enter__", [], {});
+                match target {
+                    Some(t) => { this.assignTarget(t, entered, scope); },
+                    None => {},
+                }
+                var r = Flow.Normal;
+                try {
+                    r = this.execWith(items, idx + 1, body, scope);
+                } catch (PyExc as e) {
+                    let ex = this.callMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(e.pyval)), e.pyval, Value.VNone], {});
+                    if (this.truthy(ex)) {
+                        return Flow.Normal;
+                    }
+                    throw e;
+                }
+                this.callMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
+                return r;
+            },
+        }
+    }
+
+    # ------------------------------------------------------- assignment
+
+    pub safe modifier func assignTarget(t: Expr, v: Value, scope: Scope): void {
+        match t {
+            Expr.Name(id, _) => { this.store(id, v, scope); },
+            Expr.TupleLit(elts) => { this.unpackTo(elts, v, scope); },
+            Expr.ListLit(elts) => { this.unpackTo(elts, v, scope); },
+            Expr.Attribute(objE, name, _) => { this.setAttr(this.evalExpr(objE, scope), name, v); },
+            Expr.Subscript(objE, idxE, _) => {
+                let o = this.evalExpr(objE, scope);
+                let i = this.evalExpr(idxE, scope);
+                this.setItem(o, i, v);
+            },
+            Expr.Starred(_) => { this.raiseErr("SyntaxError", "starred assignment target must be in a list or tuple"); },
+            _ => { this.raiseErr("SyntaxError", "cannot assign to expression"); },
+        }
+    }
+
+    pub safe modifier func unpackTo(elts: list[Expr], v: Value, scope: Scope): void {
+        let items = match v {
+            Value.VTuple(t) => t.items,
+            _ => this.toList(v),
+        };
+        var starIdx = -1;
+        var i = 0;
+        for (e in elts) {
+            match e {
+                Expr.Starred(_) => { starIdx = i; },
+                _ => {},
+            }
+            i += 1;
+        }
+        let n = elts.len();
+        let got = items.len();
+        if (starIdx < 0) {
+            if (got != n) {
+                if (got > n) {
+                    # CPython 3.14+ gives the count for an exact list, tuple
+                    # or dict, whose length it knows without iterating.
+                    let sized = match v {
+                        Value.VList(_) => true,
+                        Value.VTuple(_) => true,
+                        Value.VDict(_) => true,
+                        _ => false,
+                    };
+                    if (sized) {
+                        this.raiseErr("ValueError", i"too many values to unpack (expected {$ n $}, got {$ got $})");
+                    }
+                    this.raiseErr("ValueError", i"too many values to unpack (expected {$ n $})");
+                }
+                this.raiseErr("ValueError", i"not enough values to unpack (expected {$ n $}, got {$ got $})");
+            }
+            var k = 0;
+            while (k < n) {
+                this.assignTarget(elts[k], items[k], scope);
+                k += 1;
+            }
+            return;
+        }
+        let before = starIdx;
+        let after = n - starIdx - 1;
+        if (got < before + after) {
+            this.raiseErr("ValueError", i"not enough values to unpack (expected at least {$ before + after $}, got {$ got $})");
+        }
+        var k = 0;
+        while (k < before) {
+            this.assignTarget(elts[k], items[k], scope);
+            k += 1;
+        }
+        match elts[starIdx] {
+            Expr.Starred(inner) => { this.assignTarget(inner, this.mkList(items.slice(before, got - after)), scope); },
+            _ => {},
+        }
+        k = 0;
+        while (k < after) {
+            this.assignTarget(elts[starIdx + 1 + k], items[got - after + k], scope);
+            k += 1;
+        }
+    }
+
+    pub safe modifier func deleteTarget(t: Expr, scope: Scope): void {
+        match t {
+            Expr.Name(id, _) => { this.deleteName(id, scope); },
+            Expr.Attribute(objE, name, _) => { this.delAttr(this.evalExpr(objE, scope), name); },
+            Expr.Subscript(objE, idxE, _) => {
+                let o = this.evalExpr(objE, scope);
+                this.delItem(o, this.evalExpr(idxE, scope));
+            },
+            Expr.TupleLit(elts) => {
+                for (e in elts) {
+                    this.deleteTarget(e, scope);
+                }
+            },
+            Expr.ListLit(elts) => {
+                for (e in elts) {
+                    this.deleteTarget(e, scope);
+                }
+            },
+            _ => { this.raiseErr("SyntaxError", "cannot delete expression"); },
+        }
+    }
+
+    # -------------------------------------------------------- expressions
+
+    pub safe modifier func evalExprSlow(e: Expr, scope: Scope): Value {
+        match e {
+            Expr.Name(id, _) => { return this.lookup(id, scope); },
+            Expr.IntLit(v) => { return Value.VInt(i_ = v); },
+            Expr.StrLit(s) => { return Value.VStr(s_ = s); },
+            Expr.BinOp(op, l, r, _) => {
+                let a = this.evalExpr(l, scope);
+                let b = this.evalExpr(r, scope);
+                return this.binop(op, a, b);
+            },
+            Expr.Call(callee, args, _) => { return this.evalCall(callee, args, scope); },
+            Expr.Attribute(objE, name, _) => { return this.getAttr(this.evalExpr(objE, scope), name); },
+            Expr.Subscript(objE, idxE, _) => {
+                let o = this.evalExpr(objE, scope);
+                let i = this.evalExpr(idxE, scope);
+                return this.getItem(o, i);
+            },
+            Expr.Compare(left, ops, rights, _) => {
+                var a = this.evalExpr(left, scope);
+                if (ops.len() == 1) {
+                    return this.fastCompare(ops[0], a, this.evalExpr(rights[0], scope));
+                }
+                var r = Value.VBool(b_ = true);
+                var i = 0;
+                while (i < ops.len()) {
+                    let b = this.evalExpr(rights[i], scope);
+                    r = this.fastCompare(ops[i], a, b);
+                    if (!this.truthy(r)) {
+                        return r;
+                    }
+                    a = b;
+                    i += 1;
+                }
+                return r;
+            },
+            Expr.FloatLit(f) => { return Value.VFloat(f_ = f); },
+            Expr.BigLit(digits) => { return this.parseIntStr(digits, 0); },
+            Expr.BytesLit(s) => { return Value.VStr(s_ = s); },
+            Expr.NoneLit => { return Value.VNone; },
+            Expr.TrueLit => { return Value.VBool(b_ = true); },
+            Expr.FalseLit => { return Value.VBool(b_ = false); },
+            Expr.EllipsisLit => { return Value.VEllipsis; },
+            Expr.UnaryOp(op, operand, _) => {
+                let v = this.evalExpr(operand, scope);
+                if (op == UOP_NOT) {
+                    return Value.VBool(b_ = !this.truthy(v));
+                }
+                if (op == UOP_NEG) {
+                    return this.negate(v);
+                }
+                if (op == UOP_POS) {
+                    return this.positive(v);
+                }
+                return this.invert(v);
+            },
+            Expr.BoolOp(isAnd, values) => {
+                var v = Value.VNone;
+                for (x in values) {
+                    v = this.evalExpr(x, scope);
+                    let t = this.truthy(v);
+                    if (isAnd and !t) {
+                        return v;
+                    }
+                    if (!isAnd and t) {
+                        return v;
+                    }
+                }
+                return v;
+            },
+            Expr.Slice(lower, upper, step) => {
+                let lo = match lower {
+                    Some(x) => this.evalExpr(x, scope),
+                    None => Value.VNone,
+                };
+                let up = match upper {
+                    Some(x) => this.evalExpr(x, scope),
+                    None => Value.VNone,
+                };
+                let st = match step {
+                    Some(x) => this.evalExpr(x, scope),
+                    None => Value.VNone,
+                };
+                return Value.VSlice(o_ = PySlice(this.newId(), lo, up, st));
+            },
+            Expr.ListLit(elts) => { return this.mkList(this.evalElts(elts, scope)); },
+            Expr.TupleLit(elts) => { return this.mkTuple(this.evalElts(elts, scope)); },
+            Expr.SetLit(elts) => { return this.setFromList(this.evalElts(elts, scope), false); },
+            Expr.DictLit(items) => {
+                var d = this.newDict();
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            let kv = this.evalExpr(k, scope);
+                            let vv = this.evalExpr(v, scope);
+                            this.dictSet(edits: d, kv, vv);
+                        },
+                        DictItem.Splat(se) => {
+                            this.dictUpdate(d, [this.evalExpr(se, scope)], {}, "dict");
+                        },
+                    }
+                }
+                return Value.VDict(o_ = d);
+            },
+            Expr.Starred(_) => { return this.raiseErr("SyntaxError", "can't use starred expression here"); },
+            Expr.IfExp(test, body, orelse) => {
+                if (this.truthy(this.evalExpr(test, scope))) {
+                    return this.evalExpr(body, scope);
+                }
+                return this.evalExpr(orelse, scope);
+            },
+            Expr.Lambda(fd) => { return this.makeFunction(fd, scope); },
+            Expr.Comp(kind, elt, value, gens, _) => { return this.evalComp(kind, elt, value, gens, scope); },
+            Expr.FString(parts) => {
+                var out: list[string] = [];
+                for (p in parts) {
+                    match p {
+                        Expr.StrLit(s) => { out.push(s); },
+                        _ => {
+                            match this.evalExpr(p, scope) {
+                                Value.VStr(s) => { out.push(s); },
+                                Value.VNone => { out.push("None"); },
+                                other => { out.push(this.pyStr(other)); },
+                            }
+                        },
+                    }
+                }
+                return Value.VStr(s_ = out.join(""));
+            },
+            Expr.Formatted(value, conv, spec) => {
+                var v = this.evalExpr(value, scope);
+                if (conv == "r") {
+                    v = Value.VStr(s_ = this.pyRepr(v));
+                } else if (conv == "s") {
+                    v = Value.VStr(s_ = this.pyStr(v));
+                } else if (conv == "a") {
+                    v = Value.VStr(s_ = asciiEscape(this.pyRepr(v)));
+                }
+                let specStr = match spec {
+                    Some(se) => this.pyStr(this.evalExpr(se, scope)),
+                    None => "",
+                };
+                return Value.VStr(s_ = this.formatValue(v, specStr));
+            },
+            Expr.NamedExpr(name, value) => {
+                let v = this.evalExpr(value, scope);
+                this.storeWalrus(name, v, scope);
+                return v;
+            },
+            Expr.Yield(_, _) => {
+                return this.raiseErr("SyntaxError", "loup-python supports 'yield' only as a statement ('yield x' or 'y = yield x')");
+            },
+            Expr.YieldFrom(_, _) => {
+                return this.raiseErr("SyntaxError", "loup-python supports 'yield from' only as a statement");
+            },
+        }
+    }
+
+    pub safe modifier func fastCompare(op: int, a: Value, b: Value): Value {
+        match a {
+            Value.VInt(x) => {
+                match b {
+                    Value.VInt(y) => {
+                        let r = match op {
+                            1 => x == y,
+                            2 => x != y,
+                            3 => x < y,
+                            4 => x <= y,
+                            5 => x > y,
+                            6 => x >= y,
+                            _ => { return this.compareOp(op, a, b); },
+                        };
+                        return Value.VBool(b_ = r);
+                    },
+                    _ => {},
+                }
+            },
+            Value.VStr(x) => {
+                match b {
+                    Value.VStr(y) => {
+                        if (op == CMP_EQ) {
+                            return Value.VBool(b_ = x == y);
+                        }
+                        if (op == CMP_NE) {
+                            return Value.VBool(b_ = x != y);
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return this.compareOp(op, a, b);
+    }
+
+    pub safe modifier func evalElts(elts: list[Expr], scope: Scope): list[Value] {
+        var out: list[Value] = [];
+        for (e in elts) {
+            match e {
+                Expr.Starred(inner) => {
+                    for (x in this.toList(this.evalExpr(inner, scope))) {
+                        out.push(x);
+                    }
+                },
+                _ => { out.push(this.evalExpr(e, scope)); },
+            }
+        }
+        return out;
+    }
+
+    pub safe modifier func evalArgsRest(args: list[Arg], start: int, first: list[Value], scope: Scope): (list[Value], dict[string, Value]) {
+        var pos = first;
+        var kw: dict[string, Value] = {};
+        for (a in args.slice(start)) {
+            match a {
+                Arg.Pos(e) => { pos.push(this.evalExpr(e, scope)); },
+                Arg.Star(e) => {
+                    for (x in this.toList(this.evalExpr(e, scope))) {
+                        pos.push(x);
+                    }
+                },
+                Arg.Kw(name, e) => {
+                    if (kw.containsKey(name)) {
+                        this.raiseErr("SyntaxError", i"keyword argument repeated: {$ name $}");
+                    }
+                    kw[name] = this.evalExpr(e, scope);
+                },
+                Arg.DStar(e) => {
+                    let m = this.evalExpr(e, scope);
+                    var d = this.newDict();
+                    this.dictUpdate(d, [m], {}, "argument after **");
+                    for (slot in d.liveSlots()) {
+                        let key = match d.keys[slot] {
+                            Value.VStr(s) => s,
+                            _ => {
+                                this.typeError("keywords must be strings");
+                                ""
+                            },
+                        };
+                        if (kw.containsKey(key)) {
+                            this.typeError(i"got multiple values for keyword argument '{$ key $}'");
+                        }
+                        kw[key] = d.vals[slot];
+                    }
+                },
+            }
+        }
+        return (pos, kw);
+    }
+
+    pub safe modifier func evalCallSlow(callee: Expr, args: list[Arg], scope: Scope): Value {
+        match callee {
+            Expr.Attribute(objE, name, _) => {
+                let o = this.evalExpr(objE, scope);
+                let (pargs, kw) = this.evalArgs(args, scope);
+                return this.callMethod(o, name, pargs, kw);
+            },
+            Expr.Name(id, _) => {
+                let f = this.lookup(id, scope);
+                match f {
+                    Value.VBuiltin(b) => {
+                        if (b.ownerKind == OK_SCOPED) {
+                            return this.scopedBuiltin(b.name, args, scope);
+                        }
+                    },
+                    Value.VClass(c) => {
+                        if (c.kind == BK_SUPER and args.len() == 0) {
+                            return this.zeroArgSuper(scope);
+                        }
+                    },
+                    _ => {},
+                }
+                let (pargs, kw) = this.evalArgs(args, scope);
+                return this.callValue(f, pargs, kw);
+            },
+            _ => {},
+        }
+        let f = this.evalExpr(callee, scope);
+        let (pargs, kw) = this.evalArgs(args, scope);
+        return this.callValue(f, pargs, kw);
+    }
+
+    pub safe modifier func zeroArgSuper(scope: Scope): Value {
+        var cur = scope;
+        while (cur.kind == SC_COMP) {
+            match cur.parent {
+                Some(p) => { cur = p; },
+                None => { break; },
+            }
+        }
+        if (cur.kind != SC_FUNC) {
+            return this.raiseErr("RuntimeError", "super(): no arguments");
+        }
+        let pfn = match cur.fnObj {
+            Some(f) => f,
+            None => { return this.raiseErr("RuntimeError", "super(): no arguments"); },
+        };
+        let owner = match pfn.owner {
+            Some(c) => c,
+            None => { return this.raiseErr("RuntimeError", "super(): __class__ cell not found"); },
+        };
+        if (pfn.fd.params.len() == 0) {
+            return this.raiseErr("RuntimeError", "super(): no arguments");
+        }
+        let first = match pfn.fd.params[0] {
+            Param.P(name, _, _) => name,
+        };
+        match vget(cur.vars, first) {
+            Some(v) => { return this.makeSuper(Value.VClass(o_ = owner), v); },
+            None => { return this.raiseErr("RuntimeError", "super(): arg[0] deleted"); },
+        }
+    }
+
+    pub safe modifier func isScopedBuiltin(name: string): bool {
+        return name == "locals" or name == "globals" or name == "vars" or name == "dir"
+            or name == "eval" or name == "exec" or name == "__import__" or name == "compile";
+    }
+
+    ## compile(source, filename, mode): checks the syntax now and returns a
+    ## code object that exec() and eval() accept.
+    pub safe modifier func compileSource(pargs: list[Value], kw: dict[string, Value]): Value {
+        let srcV = this.argOr(pargs, kw, 0, "source", Value.VNone);
+        let fileV = this.argOr(pargs, kw, 1, "filename", Value.VNone);
+        let modeV = this.argOr(pargs, kw, 2, "mode", Value.VNone);
+        let src = match srcV {
+            Value.VStr(s) => s,
+            Value.VInst(o) => {
+                if (o.cls.name == "code") {
+                    return srcV;
+                }
+                return this.typeError("compile() arg 1 must be a string, bytes or AST object");
+            },
+            _ => { return this.typeError("compile() arg 1 must be a string, bytes or AST object"); },
+        };
+        let filename = this.strOf(fileV, "compile() arg 2");
+        let mode = this.strOf(modeV, "compile() arg 3");
+        if (mode != "exec" and mode != "eval" and mode != "single") {
+            return this.raiseErr("ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
+        }
+        var mod: Option[Module] = None;
+        try {
+            mod = Some(parseProgram(src, filename));
+        } catch (SyntaxErr as se) {
+            return this.raiseErr("SyntaxError", se.message);
+        }
+        if (mode == "eval") {
+            var single = false;
+            match mod {
+                Some(m) => {
+                    if (m.body.len() == 1) {
+                        match m.body[0] {
+                            Stmt.ExprS(_, _) => { single = true; },
+                            _ => {},
+                        }
+                    }
+                },
+                None => {},
+            }
+            if (!single) {
+                return this.raiseErr("SyntaxError", "invalid syntax");
+            }
+        }
+        if (!this.types.containsKey("code")) {
+            this.mkClass("code", BK_OBJECT, Some(this.types["object"]));
+        }
+        let code = PyInstance(this.newId(), this.types["code"]);
+        code.setAttr("co_filename", Value.VStr(s_ = filename));
+        code.setAttr("co_name", Value.VStr(s_ = "<module>"));
+        code.setAttr("co_mode", Value.VStr(s_ = mode));
+        code.setAttr("co_source", Value.VStr(s_ = src));
+        return Value.VInst(o_ = code);
+    }
+
+    pub safe modifier func scopeDict(scope: Scope): Value {
+        var d = this.newDict();
+        for ((k, v) in scope.vars.entries()) {
+            this.dictSet(edits: d, Value.VStr(s_ = k), v);
+        }
+        return Value.VDict(o_ = d);
+    }
+
+    pub safe modifier func scopedBuiltin(name: string, argExprs: list[Arg], scope: Scope): Value {
+        let (pargs, kw) = this.evalArgs(argExprs, scope);
+        if (name == "globals") {
+            return this.scopeDict(this.moduleOf(scope));
+        }
+        if (name == "locals" or ((name == "vars" or name == "dir") and pargs.len() == 0)) {
+            let d = this.scopeDict(scope);
+            if (name == "dir") {
+                return this.mkList(this.sortValues(this.toList(d), Value.VNone, false));
+            }
+            return d;
+        }
+        if (name == "vars" or name == "dir") {
+            return this.callGlobal(name, pargs, kw);
+        }
+        if (name == "__import__") {
+            let mod = this.strOf(pargs[0], "__import__() argument 1");
+            let m = this.importModule(mod);
+            if (mod.contains(".")) {
+                return this.importModule(mod.split(".")[0]);
+            }
+            return m;
+        }
+        if (name == "compile") {
+            return this.compileSource(pargs, kw);
+        }
+        if (pargs.len() == 0) {
+            return this.typeError(i"{$ name $} expected at least 1 argument, got 0");
+        }
+        var srcFile = "<string>";
+        var codeMode = "";
+        var src = "";
+        match pargs[0] {
+            Value.VInst(co) => {
+                if (co.cls.name != "code") {
+                    return this.typeError(i"{$ name $}() arg 1 must be a string, bytes or code object");
+                }
+                src = this.strOf(co.attrs["co_source"], "code source");
+                srcFile = this.strOf(co.attrs["co_filename"], "code filename");
+                codeMode = this.strOf(co.attrs["co_mode"], "code mode");
+            },
+            _ => { src = this.strOf(pargs[0], i"{$ name $}() arg 1"); },
+        }
+        var target = scope;
+        var nsDicts: list[PyDict] = [];
+        var k = 1;
+        while (k < pargs.len()) {
+            match pargs[k] {
+                Value.VDict(d) => { nsDicts.push(d); },
+                Value.VNone => {},
+                _ => {
+                    match pargs[k] {
+                        Value.VInst(o) => {
+                            match o.native {
+                                Value.VDict(d) => { nsDicts.push(d); },
+                                _ => { return this.typeError(i"{$ name $}() globals must be a dict"); },
+                            }
+                        },
+                        _ => { return this.typeError(i"{$ name $}() globals must be a dict"); },
+                    }
+                },
+            }
+            k += 1;
+        }
+        if (nsDicts.len() > 0) {
+            let ns = Scope(SC_MODULE, None, None, None, None);
+            for (d in nsDicts) {
+                for (slot in d.liveSlots()) {
+                    match d.keys[slot] {
+                        Value.VStr(key) => { ns.setVar(key, d.vals[slot]); },
+                        _ => {},
+                    }
+                }
+            }
+            if (!ns.vars.containsKey("__name__")) {
+                ns.setVar("__name__", Value.VStr(s_ = "builtins"));
+            }
+            target = ns;
+        }
+        var mod: Option[Module] = None;
+        try {
+            mod = Some(parseProgram(src, srcFile));
+        } catch (SyntaxErr as se) {
+            return this.raiseErr("SyntaxError", se.message);
+        }
+        let body = match mod {
+            Some(m) => m.body,
+            None => [],
+        };
+        if (srcFile != "<string>") {
+            this.sources[srcFile] = src.split("\n");
+        }
+        if (name == "eval" and codeMode != "exec" and codeMode != "single") {
+            if (body.len() == 1) {
+                match body[0] {
+                    Stmt.ExprS(ex, _) => { return this.evalExpr(ex, target); },
+                    _ => {},
+                }
+            }
+            return this.raiseErr("SyntaxError", "invalid syntax");
+        }
+        this.execBlock(body, target);
+        if (nsDicts.len() > 0) {
+            var out = nsDicts[nsDicts.len() - 1];
+            for ((key, val) in target.vars.entries()) {
+                this.dictSet(edits: out, Value.VStr(s_ = key), val);
+            }
+        }
+        return Value.VNone;
+    }
+
+    # ---------------------------------------------------- match statement
+
+    ## Index of the first case whose pattern matches subject and whose guard
+    ## holds, or -1.
+    pub safe modifier func matchCases(cases: list[MatchCase], subject: Value, scope: Scope): int {
+        var k = 0;
+        while (k < cases.len()) {
+            match cases[k] {
+                MatchCase.C(pat, guard, _, line) => {
+                    this.curLine = line;
+                    if (this.matchPattern(pat, subject, scope)) {
+                        match guard {
+                            Some(g) => {
+                                if (this.truthy(this.evalExpr(g, scope))) {
+                                    return k;
+                                }
+                            },
+                            None => { return k; },
+                        }
+                    }
+                },
+            }
+            k += 1;
+        }
+        return -1;
+    }
+
+    ## Items of a value that sequence patterns accept (not str or dict), or None.
+    pub safe modifier func matchSequenceItems(v: Value): Option[list[Value]] {
+        match v {
+            Value.VList(l) => { return Some(l.items); },
+            Value.VTuple(t) => { return Some(t.items); },
+            Value.VRange(_) => { return Some(this.toList(v)); },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VList(l) => { return Some(l.items); },
+                    Value.VTuple(t) => { return Some(t.items); },
+                    _ => {},
+                }
+                match this.classLookup(o.cls, "__match_sequence__") {
+                    Some(_) => { return Some(this.toList(v)); },
+                    None => {},
+                }
+                if (this.userMethod(o.cls, "__getitem__").is_some() and this.userMethod(o.cls, "__len__").is_some() and this.userMethod(o.cls, "keys").is_none()) {
+                    return Some(this.toList(v));
+                }
+                return None;
+            },
+            _ => { return None; },
+        }
+    }
+
+    pub safe modifier func matchMapping(v: Value): bool {
+        match v {
+            Value.VDict(_) => { return true; },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VDict(_) => { return true; },
+                    _ => {},
+                }
+                return this.userMethod(o.cls, "keys").is_some() and this.userMethod(o.cls, "__getitem__").is_some();
+            },
+            _ => { return false; },
+        }
+    }
+
+    pub safe modifier func matchPattern(pat: Pattern, v: Value, scope: Scope): bool {
+        match pat {
+            Pattern.PWild => { return true; },
+            Pattern.PCapture(name) => {
+                this.store(name, v, scope);
+                return true;
+            },
+            Pattern.PLit(e, ident) => {
+                let lit = this.evalExpr(e, scope);
+                if (ident) {
+                    return this.identical(v, lit);
+                }
+                return this.pyEq(v, lit);
+            },
+            Pattern.PSeq(items) => {
+                let seqOpt = this.matchSequenceItems(v);
+                let seq = match seqOpt {
+                    Some(xs) => xs,
+                    None => { return false; },
+                };
+                var star = -1;
+                var k = 0;
+                while (k < items.len()) {
+                    match items[k] {
+                        Pattern.PStar(_) => { star = k; },
+                        _ => {},
+                    }
+                    k += 1;
+                }
+                if (star < 0) {
+                    if (seq.len() != items.len()) {
+                        return false;
+                    }
+                    k = 0;
+                    while (k < items.len()) {
+                        if (!this.matchPattern(items[k], seq[k], scope)) {
+                            return false;
+                        }
+                        k += 1;
+                    }
+                    return true;
+                }
+                let after = items.len() - star - 1;
+                if (seq.len() < items.len() - 1) {
+                    return false;
+                }
+                k = 0;
+                while (k < star) {
+                    if (!this.matchPattern(items[k], seq[k], scope)) {
+                        return false;
+                    }
+                    k += 1;
+                }
+                let restEnd = seq.len() - after;
+                k = 0;
+                while (k < after) {
+                    if (!this.matchPattern(items[star + 1 + k], seq[restEnd + k], scope)) {
+                        return false;
+                    }
+                    k += 1;
+                }
+                match items[star] {
+                    Pattern.PStar(name) => {
+                        if (name != "") {
+                            var rest: list[Value] = [];
+                            var j = star;
+                            while (j < restEnd) {
+                                rest.push(seq[j]);
+                                j += 1;
+                            }
+                            this.store(name, this.mkList(rest), scope);
+                        }
+                    },
+                    _ => {},
+                }
+                return true;
+            },
+            Pattern.PStar(_) => { return true; },
+            Pattern.PMap(keys, vals, rest) => {
+                if (!this.matchMapping(v)) {
+                    return false;
+                }
+                var seen: list[Value] = [];
+                var k = 0;
+                while (k < keys.len()) {
+                    let key = this.evalExpr(keys[k], scope);
+                    for (s in seen) {
+                        if (this.pyEq(s, key)) {
+                            this.raiseErr("ValueError", i"mapping pattern checks duplicate key ({$ this.pyRepr(key) $})");
+                            return false;
+                        }
+                    }
+                    seen.push(key);
+                    if (!this.contains(v, key)) {
+                        return false;
+                    }
+                    let item = this.callMethod(v, "get", [key], {});
+                    if (!this.matchPattern(vals[k], item, scope)) {
+                        return false;
+                    }
+                    k += 1;
+                }
+                if (rest != "") {
+                    var d = this.newDict();
+                    for (key in this.toList(v)) {
+                        var used = false;
+                        for (s in seen) {
+                            if (this.pyEq(s, key)) {
+                                used = true;
+                            }
+                        }
+                        if (!used) {
+                            this.dictSet(edits: d, key, this.getItem(v, key));
+                        }
+                    }
+                    this.store(rest, Value.VDict(o_ = d), scope);
+                }
+                return true;
+            },
+            Pattern.PClass(clsExpr, args, kwNames, kwPats) => {
+                let cv = this.evalExpr(clsExpr, scope);
+                let c = match cv {
+                    Value.VClass(cc) => cc,
+                    _ => {
+                        this.typeError("called match pattern must be a class");
+                        return false;
+                    },
+                };
+                if (!this.isInstanceOf(v, c)) {
+                    return false;
+                }
+                if (args.len() > 0) {
+                    let selfMatching = c.kind == BK_BOOL or c.kind == BK_INT or c.kind == BK_FLOAT or c.kind == BK_STR or c.kind == BK_LIST or c.kind == BK_TUPLE or c.kind == BK_DICT or c.kind == BK_SET or c.kind == BK_FROZENSET;
+                    if (selfMatching) {
+                        if (args.len() > 1) {
+                            this.typeError(i"{$ c.name $}() accepts 1 positional sub-pattern ({$ args.len() $} given)");
+                        }
+                        if (!this.matchPattern(args[0], v, scope)) {
+                            return false;
+                        }
+                    } else {
+                        var names: list[Value] = [];
+                        match this.getAttrOpt(cv, "__match_args__") {
+                            Some(ma) => {
+                                match ma {
+                                    Value.VTuple(t) => { names = t.items; },
+                                    _ => { this.typeError(i"{$ c.name $}.__match_args__ must be a tuple (got {$ this.typeName(ma) $})"); },
+                                }
+                            },
+                            None => {},
+                        }
+                        if (args.len() > names.len()) {
+                            let plural = if (names.len() == 1) { "" } else { "s" };
+                            this.typeError(i"{$ c.name $}() accepts {$ names.len() $} positional sub-pattern{$ plural $} ({$ args.len() $} given)");
+                        }
+                        var k = 0;
+                        while (k < args.len()) {
+                            let attr = this.strOf(names[k], "__match_args__ item");
+                            match this.getAttrOpt(v, attr) {
+                                Some(av) => {
+                                    if (!this.matchPattern(args[k], av, scope)) {
+                                        return false;
+                                    }
+                                },
+                                None => { return false; },
+                            }
+                            k += 1;
+                        }
+                    }
+                }
+                var k = 0;
+                while (k < kwNames.len()) {
+                    match this.getAttrOpt(v, kwNames[k]) {
+                        Some(av) => {
+                            if (!this.matchPattern(kwPats[k], av, scope)) {
+                                return false;
+                            }
+                        },
+                        None => { return false; },
+                    }
+                    k += 1;
+                }
+                return true;
+            },
+            Pattern.POr(alts) => {
+                for (alt in alts) {
+                    if (this.matchPattern(alt, v, scope)) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            Pattern.PAs(inner, name) => {
+                if (!this.matchPattern(inner, v, scope)) {
+                    return false;
+                }
+                this.store(name, v, scope);
+                return true;
+            },
+        }
+    }
+
+    # ---------------------------------------------------- comprehensions
+
+    pub safe modifier func evalComp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], scope: Scope): Value {
+        let first = match gens[0] {
+            CompFor.For(_, iterE, _) => this.getIter(this.evalExpr(iterE, scope)),
+        };
+        let cscope = Scope(SC_COMP, Some(scope), None, Some(this.moduleOf(scope)), None);
+        if (kind == COMP_GEN) {
+            let g = PyGen(this.newId(), "<genexpr>");
+            let line = this.curLine;
+            g.setFrame(compileGenExp(elt, gens, line, this.fileOf(scope)), cscope, [first], line);
+            return Value.VGen(o_ = g);
+        }
+        let keys = PyList(this.newId(), []);
+        let vals = PyList(this.newId(), []);
+        this.compLevel(kind, elt, value, gens, 0, first, cscope, keys, vals);
+        if (kind == COMP_LIST) {
+            return Value.VList(o_ = keys);
+        }
+        if (kind == COMP_SET) {
+            return this.setFromList(keys.items, false);
+        }
+        return this.dictFromPairs(keys.items, vals.items);
+    }
+
+    pub safe modifier func compLevel(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int, first: Value, scope: Scope, keys: PyList, vals: PyList): void {
+        match gens[level] {
+            CompFor.For(target, iterE, ifs) => {
+                let itv = if (level == 0) { first } else { this.getIter(this.evalExpr(iterE, scope)) };
+                let last = level + 1 == gens.len();
+                while (true) {
+                    match this.iterNext(itv) {
+                        Some(x) => {
+                            this.assignTarget(target, x, scope);
+                            var ok = true;
+                            for (c in ifs) {
+                                if (!this.truthy(this.evalExpr(c, scope))) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if (ok) {
+                                if (last) {
+                                    keys.push(this.evalExpr(elt, scope));
+                                    match value {
+                                        Some(ve) => { vals.push(this.evalExpr(ve, scope)); },
+                                        None => {},
+                                    }
+                                } else {
+                                    this.compLevel(kind, elt, value, gens, level + 1, first, scope, keys, vals);
+                                }
+                            }
+                        },
+                        None => { break; },
+                    }
+                }
+            },
+        }
+    }
+
+    # ------------------------------------------------------------ calls
+
+
+    pub safe modifier func bindArgsFull(pfn: PyFunction, scope: Scope, args: list[Value], kwargs: dict[string, Value]): void {
+        let params = pfn.fd.params;
+        let nargs = args.len();
+        if (kwargs.len() == 0 and params.len() == nargs) {
+            var simple = true;
+            for (p in params) {
+                match p {
+                    Param.P(_, _, kind) => {
+                        if (kind != PARAM_NORMAL) {
+                            simple = false;
+                        }
+                    },
+                }
+            }
+            if (simple) {
+                var i = 0;
+                for (p in params) {
+                    match p {
+                        Param.P(name, _, _) => { scope.setVar(name, args[i]); },
+                    }
+                    i += 1;
+                }
+                return;
+            }
+        }
+        let fname = pfn.qualname;
+        var ai = 0;
+        var bound: set[string] = {};
+        var hasStar = false;
+        var starName = "";
+        var hasDstar = false;
+        var dstarName = "";
+        var normalNames: list[string] = [];
+        var kwonlyNames: list[string] = [];
+        for (p in params) {
+            match p {
+                Param.P(name, _, kind) => {
+                    if (kind == PARAM_NORMAL) {
+                        normalNames.push(name);
+                        if (ai < nargs) {
+                            scope.setVar(name, args[ai]);
+                            bound.add(name);
+                            ai += 1;
+                        }
+                    } else if (kind == PARAM_STAR) {
+                        hasStar = true;
+                        starName = name;
+                    } else if (kind == PARAM_KWONLY) {
+                        kwonlyNames.push(name);
+                    } else {
+                        hasDstar = true;
+                        dstarName = name;
+                    }
+                },
+            }
+        }
+        if (ai < nargs) {
+            if (hasStar) {
+                if (starName != "") {
+                    scope.setVar(starName, this.mkTuple(args.slice(ai)));
+                }
+            } else {
+                var nreq = 0;
+                for (n in normalNames) {
+                    if (!pfn.defaults.containsKey(n)) {
+                        nreq += 1;
+                    }
+                }
+                let total = normalNames.len();
+                let was = if (nargs == 1) { "was" } else { "were" };
+                if (nreq == total) {
+                    let plural = if (total == 1) { "" } else { "s" };
+                    this.typeError(i"{$ fname $}() takes {$ total $} positional argument{$ plural $} but {$ nargs $} {$ was $} given");
+                }
+                this.typeError(i"{$ fname $}() takes from {$ nreq $} to {$ total $} positional arguments but {$ nargs $} {$ was $} given");
+            }
+        } else if (hasStar and starName != "") {
+            scope.setVar(starName, this.mkTuple([]));
+        }
+        var extra = this.newDict();
+        for ((k, v) in kwargs.entries()) {
+            if (normalNames.contains(k) or kwonlyNames.contains(k)) {
+                if (bound.contains(k)) {
+                    this.typeError(i"{$ fname $}() got multiple values for argument '{$ k $}'");
+                }
+                scope.setVar(k, v);
+                bound.add(k);
+            } else if (hasDstar) {
+                this.dictSet(edits: extra, Value.VStr(s_ = k), v);
+            } else {
+                this.typeError(i"{$ fname $}() got an unexpected keyword argument '{$ k $}'");
+            }
+        }
+        if (hasDstar) {
+            scope.setVar(dstarName, Value.VDict(o_ = extra));
+        }
+        var missing: list[string] = [];
+        for (n in normalNames) {
+            if (!bound.contains(n)) {
+                match vget(pfn.defaults, n) {
+                    Some(d) => { scope.setVar(n, d); },
+                    None => { missing.push(n); },
+                }
+            }
+        }
+        if (missing.len() > 0) {
+            this.typeError(i"{$ fname $}() missing {$ missing.len() $} required positional argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ this.nameList(missing) $}");
+        }
+        for (n in kwonlyNames) {
+            if (!bound.contains(n)) {
+                match vget(pfn.defaults, n) {
+                    Some(d) => { scope.setVar(n, d); },
+                    None => { missing.push(n); },
+                }
+            }
+        }
+        if (missing.len() > 0) {
+            this.typeError(i"{$ fname $}() missing {$ missing.len() $} required keyword-only argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ this.nameList(missing) $}");
+        }
+    }
+
+    pub safe modifier func nameList(names: list[string]): string {
+        var quoted: list[string] = [];
+        for (n in names) {
+            quoted.push("'" + n + "'");
+        }
+        if (quoted.len() == 1) {
+            return quoted[0];
+        }
+        if (quoted.len() == 2) {
+            return quoted[0] + " and " + quoted[1];
+        }
+        return quoted.slice(0, quoted.len() - 1).join(", ") + ", and " + quoted[quoted.len() - 1];
+    }
+
+    # ----------------------------------------------------------- imports
+
+    pub safe modifier override func unionOf(a: Value, b: Value): Value {
+        let typing = this.importModule("typing");
+        let u = this.getAttr(typing, "Union");
+        return this.getItem(u, this.mkTuple([a, b]));
+    }
+
+    pub safe modifier func importModule(name: string): Value {
+        match this.loadedModule(name) {
+            Some(m) => { return m; },
+            None => {},
+        }
+        if (name.contains(".")) {
+            let parts = name.split(".");
+            let parentName = parts.slice(0, parts.len() - 1).join(".");
+            let parent = this.importModule(parentName);
+            let last = parts[parts.len() - 1];
+            match this.getAttrOpt(parent, last) {
+                Some(v) => {
+                    match v {
+                        Value.VModule(_) => {
+                            this.registerModule(name, v);
+                            return v;
+                        },
+                        _ => {},
+                    }
+                },
+                None => {},
+            }
+            let m = this.loadModule(name);
+            this.setAttr(parent, last, m);
+            return m;
+        }
+        return this.loadModule(name);
+    }
+
+    pub safe modifier func loadModule(name: string): Value {
+        match this.nativeModule(name) {
+            Some(m) => {
+                this.registerModule(name, m);
+                return m;
+            },
+            None => {},
+        }
+        let rel = name.replace(".", "/");
+        let path1 = this.scriptDir + "/" + rel + ".py";
+        if (exists(path1)) {
+            return this.execModuleSource(name, readText(path1), path1);
+        }
+        let path2 = this.scriptDir + "/" + rel + "/__init__.py";
+        if (exists(path2)) {
+            return this.execModuleSource(name, readText(path2), path2);
+        }
+        match libSource(name) {
+            Some(src) => {
+                let libFile = if (libPackages().contains(name)) { "<lib>/" + rel + "/__init__.py" } else { "<lib>/" + rel + ".py" };
+                return this.execModuleSource(name, src, libFile);
+            },
+            None => {},
+        }
+        let e = this.makeExc("ModuleNotFoundError", i"No module named {$ strRepr(name) $}");
+        match e {
+            Value.VInst(o) => { o.setAttr("name", Value.VStr(s_ = name)); },
+            _ => {},
+        }
+        return this.raiseValue(e);
+    }
+
+    pub safe modifier func execModuleSource(name: string, src: string, filename: string): Value {
+        this.sources[filename] = src.split("\n");
+        var parsed: Option[Module] = None;
+        try {
+            parsed = Some(parseProgram(src, filename));
+        } catch (SyntaxErr as se) {
+            let e = this.makeExc("SyntaxError", se.message);
+            match e {
+                Value.VInst(o) => {
+                    o.setAttr("lineno", Value.VInt(i_ = se.line));
+                    o.setAttr("filename", Value.VStr(s_ = filename));
+                    o.setAttr("msg", Value.VStr(s_ = se.message));
+                },
+                _ => {},
+            }
+            var tb = this.traceback();
+            tb.push(i"  File \"{$ filename $}\", line {$ intText(se.line) $}");
+            let lines = src.split("\n");
+            if (se.line >= 1 and se.line <= lines.len()) {
+                tb.push("    " + stripChars(lines[se.line - 1], "", true, true, true));
+            }
+            throw PyExc(e, tb);
+        }
+        let body = match parsed {
+            Some(m) => m.body,
+            None => [],
+        };
+        let sc = Scope(SC_MODULE, None, None, None, None);
+        sc.setVar("__name__", Value.VStr(s_ = name));
+        sc.setVar("__file__", Value.VStr(s_ = filename));
+        sc.setVar("__doc__", Value.VNone);
+        # __package__: the package itself for an __init__ file, else the
+        # parent package ("" for a top-level module).
+        let isPackage = filename.endsWith("/__init__.py");
+        var pkg = name;
+        if (isPackage) {
+            let dir = filename.slice(0, filename.len() - 12);
+            sc.setVar("__path__", this.mkList([Value.VStr(s_ = dir)]));
+        } else {
+            let dot = name.lastIndexOf(".");
+            pkg = if (dot >= 0) { name.slice(0, dot) } else { "" };
+        }
+        if (name == "__main__") {
+            sc.setVar("__package__", Value.VNone);
+        } else {
+            sc.setVar("__package__", Value.VStr(s_ = pkg));
+        }
+        let m = PyModule(this.newId(), name, sc);
+        let mv = Value.VModule(o_ = m);
+        this.registerModule(name, mv);
+        this.pushFrame("<module>", filename, 1);
+        try {
+            if (this.useVM) {
+                this.vmRun(compileModule(body, filename), sc, []);
+            } else {
+                this.execBlock(body, sc);
+            }
+        } finally {
+            this.popFrame();
+        }
+        return mv;
+    }
+
+    ## The package a relative import of the given level starts from, taken
+    ## from the importing module's __package__.
+    pub safe modifier func relativeBase(level: int, scope: Scope): string {
+        let modScope = if (scope.kind == SC_MODULE) { scope } else { scope.moduleScope ?? scope };
+        var pkg = "";
+        match vget(modScope.vars, "__package__") {
+            Some(v) => {
+                match v {
+                    Value.VStr(s) => { pkg = s; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        if (pkg == "") {
+            this.raiseErr("ImportError", "attempted relative import with no known parent package");
+        }
+        let parts = pkg.split(".");
+        if (level - 1 >= parts.len()) {
+            this.raiseErr("ImportError", "attempted relative import beyond top-level package");
+        }
+        return parts.slice(0, parts.len() - (level - 1)).join(".");
+    }
+
+    pub safe modifier func execImportFrom(module0: string, names: list[ImportName], level: int, scope: Scope): void {
+        var module = module0;
+        if (level > 0) {
+            let base = this.relativeBase(level, scope);
+            module = if (module0 == "") { base } else { base + "." + module0 };
+        }
+        let mod = this.importModule(module);
+        for (n in names) {
+            match n {
+                ImportName.N(name, asname) => {
+                    if (name == "*") {
+                        match mod {
+                            Value.VModule(m) => {
+                                var exported: list[string] = [];
+                                match vget(m.scope.vars, "__all__") {
+                                    Some(all) => {
+                                        for (x in this.toList(all)) {
+                                            exported.push(this.strOf(x, "__all__ item"));
+                                        }
+                                    },
+                                    None => {
+                                        for (k in m.scope.vars.keys()) {
+                                            if (!k.startsWith("_")) {
+                                                exported.push(k);
+                                            }
+                                        }
+                                    },
+                                }
+                                for (k in exported) {
+                                    match this.getAttrOpt(mod, k) {
+                                        Some(v) => { this.store(k, v, scope); },
+                                        None => {},
+                                    }
+                                }
+                            },
+                            _ => {},
+                        }
+                        continue;
+                    }
+                    var v = this.getAttrOpt(mod, name);
+                    match v {
+                        None => {
+                            try {
+                                v = Some(this.importModule(module + "." + name));
+                            } catch (PyExc as e) {
+                                if (!this.excIs(e.pyval, "ImportError")) {
+                                    throw e;
+                                }
+                            }
+                        },
+                        Some(_) => {},
+                    }
+                    match v {
+                        Some(x) => { this.store(if (asname != "") { asname } else { name }, x, scope); },
+                        None => {
+                            var location = "unknown location";
+                            match this.getAttrOpt(mod, "__file__") {
+                                Some(f) => {
+                                    match f {
+                                        Value.VStr(fs) => { location = fs; },
+                                        _ => {},
+                                    }
+                                },
+                                None => {},
+                            }
+                            this.raiseErr("ImportError", i"cannot import name {$ strRepr(name) $} from {$ strRepr(module) $} ({$ location $})");
+                        },
+                    }
+                },
+            }
+        }
+    }
+
+    # -------------------------------------------------------- top level
+
+    pub safe modifier override func traceback(): list[string] {
+        var lines: list[string] = [];
+        var i = 0;
+        while (i < this.frameNames.len()) {
+            let file = this.frameFiles[i];
+            let line = if (i == this.frameNames.len() - 1) { this.curLine } else { this.frameLines[i] };
+            lines.push(i"  File \"{$ file $}\", line {$ line $}, in {$ this.frameNames[i] $}");
+            match this.sources.get(file) {
+                Some(src) => {
+                    if (line >= 1 and line <= src.len()) {
+                        lines.push("    " + stripChars(src[line - 1], "", true, true, true));
+                    }
+                },
+                None => {},
+            }
+            i += 1;
+        }
+        return lines;
+    }
+
+    pub safe modifier func excHeader(v: Value): string {
+        let c = this.typeOf(v);
+        var name = c.name;
+        if (c.module != "builtins" and c.module != "__main__") {
+            name = c.module + "." + name;
+        }
+        var msg = "";
+        try {
+            msg = this.pyStr(v);
+        } catch (PyExc as e) {
+            msg = "<exception str() failed>";
+        }
+        if (msg == "") {
+            return name;
+        }
+        return name + ": " + msg;
+    }
+
+    pub safe modifier func printException(e: PyExc): void {
+        this.writeErr("Traceback (most recent call last):\n");
+        for (l in e.tb) {
+            this.writeErr(l + "\n");
+        }
+        this.writeErr(this.excHeader(e.pyval) + "\n");
+    }
+
+    pub safe modifier func exitCodeOf(v: Value): int {
+        match v {
+            Value.VNone => { return 0; },
+            Value.VInt(n) => { return n & 255; },
+            Value.VBool(b) => { return if (b) { 1 } else { 0 }; },
+            _ => {
+                this.writeErr(this.pyStr(v) + "\n");
+                return 1;
+            },
+        }
+    }
+
+    # ------------------------------------------------ bytecode VM (prototype)
+    # On by default; LOUP_PYTHON_VM=0 turns it off (the tree walker then runs
+    # everything except generators). Module bodies and module-level functions
+    # (and methods of module-level classes) compile to CodeObjs
+    # (compiler.loup); a function outside the compiler's subset keeps the tree
+    # walker. Python-to-Python calls made from bytecode run in the same vmRun
+    # loop on one shared value stack (as in CPython 3.11+), so they do not
+    # pay Loup's per-call cost, which grows with the callee's body.
+
+    ## Compiles a function on its first call and records the outcome in its
+    ## FuncDef. Returns the vmCodes index + 1, or -1 for the tree walker.
+    pub safe modifier func vmPrepare(pfn: PyFunction): int {
+        let fd = pfn.fd;
+        var okScope = pfn.closure.kind == SC_MODULE;
+        if (pfn.closure.kind == SC_CLASS) {
+            match pfn.closure.parent {
+                Some(p) => { okScope = p.kind == SC_MODULE; },
+                None => {},
+            }
+        }
+        if (okScope) {
+            match compileFunction(fd, pfn.filename) {
+                Some(code) => {
+                    this.vmCodes.push(code);
+                    fd.setVmIdx(this.vmCodes.len());
+                    return this.vmCodes.len();
+                },
+                None => {},
+            }
+        }
+        fd.setVmIdx(-1);
+        return -1;
+    }
+
+    ## Runs a call from the tree walker or a builtin on the VM when the
+    ## function compiles and the call needs no argument binding.
+    pub safe modifier func vmTryCall(pfn: PyFunction, args: list[Value]): Option[Value] {
+        var ci = pfn.fd.vmIdx;
+        if (ci == 0) {
+            ci = this.vmPrepare(pfn);
+        }
+        if (ci < 0 or !pfn.simple or pfn.fd.params.len() != args.len()) {
+            return None;
+        }
+        this.pushFrame(pfn.name, pfn.filename, pfn.fd.line);
+        var result = Value.VNone;
+        try {
+            result = this.vmRun(this.vmCodes[ci - 1], pfn.globals, args);
+        } finally {
+            this.popFrame();
+        }
+        return Some(result);
+    }
+
+    ## The interpreter loop. Stack layout per frame: the callee at base - 1,
+    ## the fast locals at base .. base + nlocals - 1, then the operand stack.
+    ## Opcode numbers are in compiler.loup; the arms are ordered by how often
+    ## they run, because `match` tests its arms in order.
+    @overflowWrapping
+    pub safe modifier func vmRun(entry: CodeObj, globals0: Scope, args: list[Value]): Value {
+        var code = entry;
+        var g = globals0;
+        var ip = 0;
+        var base = 1;
+        var stack: list[Value] = [Value.VNone];
+        for (a in args) {
+            stack.push(a);
+        }
+        var k = args.len();
+        while (k < code.nlocals) {
+            stack.push(this.vmUnbound);
+            k += 1;
+        }
+        var fIp: list[int] = [];
+        var fBase: list[int] = [];
+        var fCode: list[CodeObj] = [];
+        var fG: list[Scope] = [];
+        var result = Value.VNone;
+        try {
+            while (true) {
+                let op = code.ops[ip];
+                ip += 2;
+                match op {
+                    1 => {
+                        # LOAD_FAST
+                        stack.push(stack[base + code.ops[ip - 1]]);
+                    },
+                    2 => {
+                        # LOAD_CONST
+                        stack.push(code.consts[code.ops[ip - 1]]);
+                    },
+                    4 => {
+                        # BINARY_OP
+                        let b = stack.pop();
+                        let a = stack.pop();
+                        let bop = code.ops[ip - 1];
+                        var r = Value.VNone;
+                        var fast = false;
+                        match a {
+                            Value.VInt(x) => {
+                                match b {
+                                    Value.VInt(y) => {
+                                        let o = bop % BINOP_INPLACE;
+                                        if (o == 1) {
+                                            let s = x + y;
+                                            if ((x >= 0) != (y >= 0) or (s >= 0) == (x >= 0)) {
+                                                r = Value.VInt(i_ = s);
+                                                fast = true;
+                                            }
+                                        } else if (o == 2) {
+                                            let s = x - y;
+                                            if ((x >= 0) == (y >= 0) or (s >= 0) == (x >= 0)) {
+                                                r = Value.VInt(i_ = s);
+                                                fast = true;
+                                            }
+                                        } else if (o == 3) {
+                                            if (x > -2147483648 and x < 2147483648 and y > -2147483648 and y < 2147483648) {
+                                                r = Value.VInt(i_ = x * y);
+                                                fast = true;
+                                            }
+                                        } else if (x >= 0 and y > 0) {
+                                            if (o == 6) {
+                                                r = Value.VInt(i_ = x % y);
+                                                fast = true;
+                                            } else if (o == 5) {
+                                                r = Value.VInt(i_ = x / y);
+                                                fast = true;
+                                            }
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                            },
+                            _ => {},
+                        }
+                        if (!fast) {
+                            if (bop > BINOP_INPLACE) {
+                                r = this.inplaceOp(bop - BINOP_INPLACE, a, b);
+                            } else {
+                                r = this.binop(bop, a, b);
+                            }
+                        }
+                        stack.push(r);
+                    },
+                    3 => {
+                        # STORE_FAST
+                        let v = stack.pop();
+                        stack[base + code.ops[ip - 1]] = v;
+                    },
+                    5 => {
+                        # LOAD_GLOBAL
+                        let name = code.names[code.ops[ip - 1]];
+                        if (g.vars.containsKey(name)) {
+                            stack.push(g.vars[name]);
+                        } else if (this.builtinsDict.containsKey(name)) {
+                            stack.push(this.builtinsDict[name]);
+                        } else {
+                            this.raiseErr("NameError", i"name '{$ name $}' is not defined");
+                        }
+                    },
+                    6 => {
+                        # COMPARE_OP. With int operands it also performs a
+                        # POP_JUMP_IF_FALSE that follows it, as CPython 3.11's
+                        # COMPARE_OP_INT_JUMP did.
+                        let b = stack.pop();
+                        let a = stack.pop();
+                        let cop = code.ops[ip - 1];
+                        var known = false;
+                        var t = false;
+                        match a {
+                            Value.VInt(x) => {
+                                match b {
+                                    Value.VInt(y) => {
+                                        known = true;
+                                        if (cop == 3) {
+                                            t = x < y;
+                                        } else if (cop == 1) {
+                                            t = x == y;
+                                        } else if (cop == 2) {
+                                            t = x != y;
+                                        } else if (cop == 5) {
+                                            t = x > y;
+                                        } else if (cop == 4) {
+                                            t = x <= y;
+                                        } else if (cop == 6) {
+                                            t = x >= y;
+                                        } else {
+                                            known = false;
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                            },
+                            _ => {},
+                        }
+                        if (!known) {
+                            stack.push(this.fastCompare(cop, a, b));
+                        } else if (code.ops[ip] == 7) {
+                            ip += 2;
+                            if (!t) {
+                                ip = code.ops[ip - 1];
+                            }
+                        } else {
+                            stack.push(Value.VBool(b_ = t));
+                        }
+                    },
+                    7 => {
+                        # POP_JUMP_IF_FALSE
+                        let v = stack.pop();
+                        match v {
+                            Value.VBool(t) => {
+                                if (!t) {
+                                    ip = code.ops[ip - 1];
+                                }
+                            },
+                            _ => {
+                                if (!this.truthy(v)) {
+                                    ip = code.ops[ip - 1];
+                                }
+                            },
+                        }
+                    },
+                    8 => {
+                        # CALL
+                        let argc = code.ops[ip - 1];
+                        let fpos = stack.len() - argc - 1;
+                        let fv = stack[fpos];
+                        var inlined = false;
+                        match fv {
+                            Value.VFunc(pfn) => {
+                                var ci = pfn.fd.vmIdx;
+                                if (ci == 0) {
+                                    ci = this.vmPrepare(pfn);
+                                }
+                                if (ci > 0 and pfn.simple and pfn.fd.params.len() == argc) {
+                                    let callee = this.vmCodes[ci - 1];
+                                    let nfr = this.frameLines.len();
+                                    if (nfr >= this.recursionLimit) {
+                                        this.raiseErr("RecursionError", "maximum recursion depth exceeded");
+                                    }
+                                    this.frameLines[nfr - 1] = code.lines[ip - 2];
+                                    this.frameNames.push(pfn.name);
+                                    this.frameFiles.push(pfn.filename);
+                                    this.frameLines.push(pfn.fd.line);
+                                    this.curLine = pfn.fd.line;
+                                    fIp.push(ip);
+                                    fBase.push(base);
+                                    fCode.push(code);
+                                    fG.push(g);
+                                    code = callee;
+                                    ip = 0;
+                                    base = fpos + 1;
+                                    g = pfn.globals;
+                                    var j = argc;
+                                    while (j < code.nlocals) {
+                                        stack.push(this.vmUnbound);
+                                        j += 1;
+                                    }
+                                    inlined = true;
+                                }
+                            },
+                            _ => {},
+                        }
+                        if (!inlined) {
+                            var cargs: list[Value] = [];
+                            var j = fpos + 1;
+                            let n = stack.len();
+                            while (j < n) {
+                                cargs.push(stack[j]);
+                                j += 1;
+                            }
+                            j = 0;
+                            while (j <= argc) {
+                                stack.pop();
+                                j += 1;
+                            }
+                            this.curLine = code.lines[ip - 2];
+                            stack.push(this.callValue(fv, cargs, {}));
+                        }
+                    },
+                    9 => {
+                        # RETURN_VALUE
+                        let v = stack.pop();
+                        if (fIp.len() == 0) {
+                            result = v;
+                            break;
+                        }
+                        while (stack.len() > base) {
+                            stack.pop();
+                        }
+                        stack[base - 1] = v;
+                        ip = fIp.pop();
+                        base = fBase.pop();
+                        code = fCode.pop();
+                        g = fG.pop();
+                        this.frameNames.pop();
+                        this.frameFiles.pop();
+                        this.frameLines.pop();
+                        this.curLine = this.frameLines[this.frameLines.len() - 1];
+                    },
+                    10 => {
+                        # FOR_ITER: the two slots under the top are the
+                        # iterable and a cursor (VInt index for ranges and
+                        # lists, VNone for a generic iterator).
+                        let n = stack.len();
+                        let cur = stack[n - 1];
+                        match cur {
+                            Value.VInt(i) => {
+                                let c = stack[n - 2];
+                                var more = false;
+                                match c {
+                                    Value.VRange(r) => {
+                                        if ((r.step > 0 and i < r.stop) or (r.step < 0 and i > r.stop)) {
+                                            let nx = i + r.step;
+                                            stack[n - 1] = if ((nx > i) == (r.step > 0)) { Value.VInt(i_ = nx) } else { Value.VInt(i_ = r.stop) };
+                                            stack.push(cur);
+                                            more = true;
+                                        }
+                                    },
+                                    Value.VList(l) => {
+                                        if (i < l.items.len()) {
+                                            stack[n - 1] = Value.VInt(i_ = i + 1);
+                                            stack.push(l.items[i]);
+                                            more = true;
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                                if (!more) {
+                                    stack.pop();
+                                    stack.pop();
+                                    ip = code.ops[ip - 1];
+                                }
+                            },
+                            _ => {
+                                match this.iterNext(stack[n - 2]) {
+                                    Some(x) => { stack.push(x); },
+                                    None => {
+                                        stack.pop();
+                                        stack.pop();
+                                        ip = code.ops[ip - 1];
+                                    },
+                                }
+                            },
+                        }
+                    },
+                    11 => {
+                        # JUMP
+                        ip = code.ops[ip - 1];
+                    },
+                    12 => {
+                        # CALL_METHOD: argument is nameIndex * 256 + argc
+                        let a2 = code.ops[ip - 1];
+                        let argc = a2 % 256;
+                        let name = code.names[a2 / 256];
+                        let opos = stack.len() - argc - 1;
+                        var cargs: list[Value] = [];
+                        var j = opos + 1;
+                        let n = stack.len();
+                        while (j < n) {
+                            cargs.push(stack[j]);
+                            j += 1;
+                        }
+                        j = 0;
+                        while (j < argc) {
+                            stack.pop();
+                            j += 1;
+                        }
+                        let obj = stack.pop();
+                        this.curLine = code.lines[ip - 2];
+                        stack.push(this.callMethod(obj, name, cargs, {}));
+                    },
+                    14 => {
+                        # POP_TOP
+                        stack.pop();
+                    },
+                    15 => {
+                        # STORE_GLOBAL
+                        let v = stack.pop();
+                        g.vars[code.names[code.ops[ip - 1]]] = v;
+                    },
+                    18 => {
+                        # BINARY_SUBSCR
+                        let i = stack.pop();
+                        let o = stack.pop();
+                        stack.push(this.getItem(o, i));
+                    },
+                    19 => {
+                        # STORE_SUBSCR: stack is value, container, index
+                        let i = stack.pop();
+                        let o = stack.pop();
+                        let v = stack.pop();
+                        this.setItem(o, i, v);
+                    },
+                    16 => {
+                        # LOAD_FAST_CHECK
+                        let v = stack[base + code.ops[ip - 1]];
+                        match v {
+                            Value.VInst(o) => {
+                                if (o.id == this.vmUnboundId) {
+                                    let nm = code.varnames[code.ops[ip - 1]];
+                                    this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ nm $}' where it is not associated with a value");
+                                }
+                            },
+                            _ => {},
+                        }
+                        stack.push(v);
+                    },
+                    17 => {
+                        # POP_JUMP_IF_TRUE
+                        let v = stack.pop();
+                        if (this.truthy(v)) {
+                            ip = code.ops[ip - 1];
+                        }
+                    },
+                    22 => {
+                        # GET_ITER
+                        let v = stack.pop();
+                        match v {
+                            Value.VRange(r) => {
+                                stack.push(v);
+                                stack.push(Value.VInt(i_ = r.start));
+                            },
+                            Value.VList(_) => {
+                                stack.push(v);
+                                stack.push(Value.VInt(i_ = 0));
+                            },
+                            _ => {
+                                stack.push(this.getIter(v));
+                                stack.push(Value.VNone);
+                            },
+                        }
+                    },
+                    20 => {
+                        # LOAD_ATTR
+                        let o = stack.pop();
+                        stack.push(this.getAttr(o, code.names[code.ops[ip - 1]]));
+                    },
+                    21 => {
+                        # STORE_ATTR: stack is value, object
+                        let o = stack.pop();
+                        let v = stack.pop();
+                        this.setAttr(o, code.names[code.ops[ip - 1]], v);
+                    },
+                    23 => {
+                        # UNARY_NOT
+                        let v = stack.pop();
+                        stack.push(Value.VBool(b_ = !this.truthy(v)));
+                    },
+                    24 => {
+                        # UNARY_NEGATIVE
+                        let v = stack.pop();
+                        stack.push(this.negate(v));
+                    },
+                    27 => {
+                        # COPY
+                        stack.push(stack[stack.len() - code.ops[ip - 1]]);
+                    },
+                    28 => {
+                        # JUMP_IF_FALSE_OR_POP
+                        if (this.truthy(stack[stack.len() - 1])) {
+                            stack.pop();
+                        } else {
+                            ip = code.ops[ip - 1];
+                        }
+                    },
+                    29 => {
+                        # JUMP_IF_TRUE_OR_POP
+                        if (this.truthy(stack[stack.len() - 1])) {
+                            ip = code.ops[ip - 1];
+                        } else {
+                            stack.pop();
+                        }
+                    },
+                    25 => {
+                        # BUILD_LIST
+                        stack.push(this.mkList(this.vmPopN(edits: stack, code.ops[ip - 1])));
+                    },
+                    26 => {
+                        # BUILD_TUPLE
+                        stack.push(this.mkTuple(this.vmPopN(edits: stack, code.ops[ip - 1])));
+                    },
+                    30 => {
+                        # EXEC_STMT
+                        this.execStmt(code.stmts[code.ops[ip - 1]], g);
+                    },
+                    _ => {
+                        this.raiseErr("SystemError", i"unknown opcode {$ op $}");
+                    },
+                }
+            }
+        } catch (PyExc as e) {
+            # The traceback was captured with stale lines for this run's
+            # frames (bytecode does not update curLine per statement). Set
+            # each frame's line from its line table, as CPython does when it
+            # unwinds, rebuild the entries of the frames still on the stack
+            # and keep the old entries of deeper frames that already returned.
+            let depth = fIp.len();
+            let top = this.frameNames.len() - 1;
+            let first = top - depth;
+            var j = 0;
+            while (j < depth) {
+                let ln = fCode[j].lines[fIp[j] - 2];
+                if (ln >= 0) {
+                    this.frameLines[first + j] = ln;
+                }
+                j += 1;
+            }
+            let cl = code.lines[ip - 2];
+            if (cl >= 0) {
+                this.curLine = cl;
+            }
+            var tb = this.traceback();
+            var seen = 0;
+            var k = 0;
+            while (k < e.tb.len()) {
+                if (e.tb[k].startsWith("  File ")) {
+                    seen += 1;
+                    if (seen > top + 1) {
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            while (k < e.tb.len()) {
+                tb.push(e.tb[k]);
+                k += 1;
+            }
+            throw PyExc(e.pyval, tb);
+        } finally {
+            var extra = fIp.len();
+            while (extra > 0) {
+                this.popFrame();
+                extra -= 1;
+            }
+        }
+        return result;
+    }
+
+    ## Removes the top n values of the stack and returns them in order.
+    pub safe modifier func vmPopN(edits stack: list[Value], n: int): list[Value] {
+        var out: list[Value] = [];
+        var j = stack.len() - n;
+        let end = stack.len();
+        while (j < end) {
+            out.push(stack[j]);
+            j += 1;
+        }
+        j = 0;
+        while (j < n) {
+            stack.pop();
+            j += 1;
+        }
+        return out;
+    }
+
+    # --------------------------------------------------------- generator VM
+    # A generator's frame is its code, its Scope, a value stack, an
+    # instruction index and the exceptions its except/finally blocks are
+    # handling. genRun restores the frame, runs it until it yields, returns
+    # or raises, and saves it again in the PyGen. Exceptions raised in the
+    # frame go to the handler the exception table gives for the instruction
+    # that raised (CPython 3.11+'s zero-cost scheme).
+
+    ## Runs a generator frame until its next yield (Some(value)) or until it
+    ## finishes (None, with the return value in g.retval).
+    pub safe modifier func genRun(g: PyGen, sent: Value, thr: Value, hasThrow: bool): Option[Value] {
+        let code = match g.code {
+            Some(c) => c,
+            None => { return None; },
+        };
+        let scope = match g.scope {
+            Some(sc) => sc,
+            None => { return None; },
+        };
+        ## The frame state lives in the PyGen itself (no copies in and out).
+        let fr = g;
+        var ip = g.ip;
+        var retreg = g.retreg;
+        var lastTb: list[string] = [];
+        let hbase = this.handling.len();
+        var k = 0;
+        while (k < g.savedHandling.len()) {
+            this.handling.push(g.savedHandling[k]);
+            this.handlingTb.push(g.savedHandlingTb[k]);
+            k += 1;
+        }
+        var throwing = hasThrow;
+        if (g.resumed) {
+            # The value of the paused yield expression (a placeholder when an
+            # exception is thrown in instead).
+            if (hasThrow) {
+                fr.stack.push(Value.VNone);
+            } else {
+                fr.stack.push(sent);
+            }
+        }
+        var cur = ip;
+        var pendExc: list[Exception] = [];
+        var pendVal = Value.VNone;
+        while (true) {
+            try {
+                if (throwing and code.ops[ip] != OPC_YIELD_FROM) {
+                    # gen.throw(): raise at the paused yield.
+                    throwing = false;
+                    fr.stack.pop();
+                    cur = if (ip >= 2) { ip - 2 } else { ip };
+                    this.raiseValue(thr);
+                }
+                while (true) {
+                    cur = ip;
+                    let op = code.ops[ip];
+                    let arg = code.ops[ip + 1];
+                    ip += 2;
+                    let ln = code.lines[cur];
+                    if (ln > 0) {
+                        this.curLine = ln;
+                    }
+                    match op {
+                        40 => {
+                            # G_EVAL
+                            fr.stack.push(this.evalExpr(code.exprs[arg], scope));
+                        },
+                        41 => {
+                            # G_EXEC, then (odd arg) the jump table for
+                            # break, continue, return and the normal exit
+                            let f = this.execStmt(code.stmts[arg / 2], scope);
+                            let table = arg % 2 == 1;
+                            match f {
+                                Flow.Normal => {
+                                    if (table) {
+                                        ip += 6;
+                                    }
+                                },
+                                Flow.Brk => {
+                                    if (!table) {
+                                        this.raiseErr("SystemError", "unexpected break in a generator");
+                                    }
+                                },
+                                Flow.Cont => {
+                                    if (!table) {
+                                        this.raiseErr("SystemError", "unexpected continue in a generator");
+                                    }
+                                    ip += 2;
+                                },
+                                Flow.Ret(v) => {
+                                    if (!table) {
+                                        this.raiseErr("SystemError", "unexpected return in a generator");
+                                    }
+                                    fr.stack.push(v);
+                                    ip += 4;
+                                },
+                            }
+                        },
+                        42 => {
+                            # G_STORE
+                            let v = fr.stack.pop();
+                            this.assignTarget(code.exprs[arg], v, scope);
+                        },
+                        43 => {
+                            # YIELD_VALUE
+                            let v = fr.stack.pop();
+                            this.genPause(g, ip, retreg, hbase);
+                            return Some(v);
+                        },
+                        44 => {
+                            # YIELD_FROM: one step of the sub-iterator under
+                            # the sent value; pauses here again after a yield
+                            let sv = fr.stack.pop();
+                            let sub = fr.stack[fr.stack.len() - 1];
+                            var r: Option[Value] = None;
+                            if (throwing) {
+                                throwing = false;
+                                match sub {
+                                    Value.VGen(_) => {
+                                        if (this.excIs(thr, "GeneratorExit")) {
+                                            this.genClose(sub);
+                                            this.raiseValue(thr);
+                                        }
+                                        r = this.genResume(sub, Value.VNone, thr, true);
+                                    },
+                                    _ => { this.raiseValue(thr); },
+                                }
+                            } else {
+                                match sub {
+                                    Value.VGen(_) => { r = this.genNext(sub, sv); },
+                                    _ => { r = this.iterNext(sub); },
+                                }
+                            }
+                            match r {
+                                Some(v) => {
+                                    this.genPause(g, cur, retreg, hbase);
+                                    return Some(v);
+                                },
+                                None => {
+                                    fr.stack.pop();
+                                    match sub {
+                                        Value.VGen(sg) => { fr.stack.push(sg.retval); },
+                                        _ => { fr.stack.push(Value.VNone); },
+                                    }
+                                },
+                            }
+                        },
+                        45 => {
+                            # G_FOR_ITER
+                            match this.iterNext(fr.stack[fr.stack.len() - 1]) {
+                                Some(x) => { fr.stack.push(x); },
+                                None => {
+                                    fr.stack.pop();
+                                    ip = arg;
+                                },
+                            }
+                        },
+                        14 => {
+                            # POP_TOP
+                            fr.stack.pop();
+                        },
+                        11 => {
+                            # JUMP
+                            ip = arg;
+                        },
+                        7 => {
+                            # POP_JUMP_IF_FALSE
+                            let v = fr.stack.pop();
+                            if (!this.truthy(v)) {
+                                ip = arg;
+                            }
+                        },
+                        17 => {
+                            # POP_JUMP_IF_TRUE
+                            let v = fr.stack.pop();
+                            if (this.truthy(v)) {
+                                ip = arg;
+                            }
+                        },
+                        2 => {
+                            # LOAD_CONST
+                            fr.stack.push(code.consts[arg]);
+                        },
+                        27 => {
+                            # COPY
+                            fr.stack.push(fr.stack[fr.stack.len() - arg]);
+                        },
+                        46 => {
+                            # RETURN_REG
+                            let gr = g;
+                            gr.setRetval(retreg);
+                            this.genEnd(g, hbase);
+                            return None;
+                        },
+                        47 => {
+                            # SET_RETVAL
+                            retreg = fr.stack.pop();
+                        },
+                        61 => {
+                            # G_GET_ITER
+                            let v = fr.stack.pop();
+                            fr.stack.push(this.getIter(v));
+                        },
+                        48 => {
+                            # CHECK_EXC_MATCH
+                            let t = fr.stack.pop();
+                            let ev = fr.stack[fr.stack.len() - 1];
+                            fr.stack.push(Value.VBool(b_ = this.excMatches(ev, t)));
+                        },
+                        49 => {
+                            # JUMP_IF_INTERNAL_EXC
+                            match fr.stack[fr.stack.len() - 1] {
+                                Value.VNone => { ip = arg; },
+                                _ => {},
+                            }
+                        },
+                        50 => {
+                            # PUSH_EXC_INFO
+                            this.handling.push(fr.stack[fr.stack.len() - 1]);
+                            this.handlingTb.push(lastTb);
+                        },
+                        51 => {
+                            # POP_EXCEPT
+                            this.handling.pop();
+                            this.handlingTb.pop();
+                        },
+                        52 => {
+                            # G_STORE_NAME
+                            let v = fr.stack.pop();
+                            this.store(code.names[arg], v, scope);
+                        },
+                        53 => {
+                            # G_DEL_NAME
+                            let nm = code.names[arg];
+                            if (scope.vars.containsKey(nm)) {
+                                scope.delVar(nm);
+                            }
+                        },
+                        54 => {
+                            # RERAISE
+                            let e = fr.excs[fr.excs.len() - 1];
+                            throw e;
+                        },
+                        55 => {
+                            # END_EXCEPT
+                            fr.stack.pop();
+                            fr.excs.pop();
+                        },
+                        56 => {
+                            # WITH_ENTER
+                            let mgr = fr.stack[fr.stack.len() - 1];
+                            fr.stack.push(this.callMethod(mgr, "__enter__", [], {}));
+                        },
+                        57 => {
+                            # WITH_EXIT
+                            let mgr = fr.stack.pop();
+                            this.callMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
+                        },
+                        58 => {
+                            # WITH_EXIT_EXC
+                            let ev = fr.stack[fr.stack.len() - 1];
+                            let mgr = fr.stack[fr.stack.len() - 2];
+                            var suppressed = false;
+                            match ev {
+                                Value.VNone => {},
+                                _ => {
+                                    let ex = this.callMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, Value.VNone], {});
+                                    suppressed = this.truthy(ex);
+                                },
+                            }
+                            if (!suppressed) {
+                                let e = fr.excs[fr.excs.len() - 1];
+                                throw e;
+                            }
+                            fr.stack.pop();
+                            fr.stack.pop();
+                            fr.excs.pop();
+                            ip = arg;
+                        },
+                        59 => {
+                            # MATCH_JUMP
+                            let subj = fr.stack.pop();
+                            match code.stmts[arg] {
+                                Stmt.Match(_, cases, _) => {
+                                    let kc = this.matchCases(cases, subj, scope);
+                                    let pick = if (kc < 0) { cases.len() } else { kc };
+                                    ip += 2 * pick;
+                                },
+                                _ => {},
+                            }
+                        },
+                        4 => {
+                            # BINARY_OP
+                            let b = fr.stack.pop();
+                            let a = fr.stack.pop();
+                            if (arg > BINOP_INPLACE) {
+                                fr.stack.push(this.inplaceOp(arg - BINOP_INPLACE, a, b));
+                            } else {
+                                fr.stack.push(this.binop(arg, a, b));
+                            }
+                        },
+                        6 => {
+                            # COMPARE_OP
+                            let b = fr.stack.pop();
+                            let a = fr.stack.pop();
+                            fr.stack.push(this.fastCompare(arg, a, b));
+                        },
+                        8 => {
+                            # CALL
+                            let cargs = this.vmPopN(edits: fr.stack, arg);
+                            let fv = fr.stack.pop();
+                            fr.stack.push(this.callValue(fv, cargs, {}));
+                        },
+                        12 => {
+                            # CALL_METHOD
+                            let cargs = this.vmPopN(edits: fr.stack, arg % 256);
+                            let obj = fr.stack.pop();
+                            fr.stack.push(this.callMethod(obj, code.names[arg / 256], cargs, {}));
+                        },
+                        18 => {
+                            # BINARY_SUBSCR
+                            let i = fr.stack.pop();
+                            let o = fr.stack.pop();
+                            fr.stack.push(this.getItem(o, i));
+                        },
+                        20 => {
+                            # LOAD_ATTR
+                            let o = fr.stack.pop();
+                            fr.stack.push(this.getAttr(o, code.names[arg]));
+                        },
+                        23 => {
+                            # UNARY_NOT
+                            let v = fr.stack.pop();
+                            fr.stack.push(Value.VBool(b_ = !this.truthy(v)));
+                        },
+                        24 => {
+                            # UNARY_NEGATIVE
+                            let v = fr.stack.pop();
+                            fr.stack.push(this.negate(v));
+                        },
+                        25 => {
+                            # BUILD_LIST
+                            fr.stack.push(this.mkList(this.vmPopN(edits: fr.stack, arg)));
+                        },
+                        26 => {
+                            # BUILD_TUPLE
+                            fr.stack.push(this.mkTuple(this.vmPopN(edits: fr.stack, arg)));
+                        },
+                        28 => {
+                            # JUMP_IF_FALSE_OR_POP
+                            if (this.truthy(fr.stack[fr.stack.len() - 1])) {
+                                fr.stack.pop();
+                            } else {
+                                ip = arg;
+                            }
+                        },
+                        29 => {
+                            # JUMP_IF_TRUE_OR_POP
+                            if (this.truthy(fr.stack[fr.stack.len() - 1])) {
+                                ip = arg;
+                            } else {
+                                fr.stack.pop();
+                            }
+                        },
+                        60 => {
+                            # RAISE_SYNTAX
+                            match code.consts[arg] {
+                                Value.VStr(m) => { this.raiseErr("SyntaxError", m); },
+                                _ => {},
+                            }
+                        },
+                        62 => {
+                            # BAD_FLOW
+                            this.raiseErr("SystemError", "unexpected break, continue or return in a generator");
+                        },
+                        _ => {
+                            this.raiseErr("SystemError", i"unknown generator opcode {$ op $}");
+                        },
+                    }
+                }
+            } catch (PyExc as pe) {
+                pendExc = [pe];
+                pendVal = pe.pyval;
+                lastTb = pe.tb;
+            } catch (StackOverflowError as so) {
+                let re = PyExc(this.makeExc("RecursionError", "maximum recursion depth exceeded"), this.traceback());
+                pendExc = [re];
+                pendVal = re.pyval;
+                lastTb = re.tb;
+            } catch (Exception as e) {
+                pendExc = [e];
+                pendVal = Value.VNone;
+                lastTb = [];
+            }
+            let h = code.eh[cur];
+            if (h < 0) {
+                this.genEnd(g, hbase);
+                if (this.excIs(pendVal, "StopIteration")) {
+                    # PEP 479
+                    let re = this.makeExc("RuntimeError", "generator raised StopIteration");
+                    match re {
+                        Value.VInst(o) => {
+                            o.setAttr("__cause__", pendVal);
+                            o.setAttr("__context__", pendVal);
+                            o.setAttr("__suppress_context__", Value.VBool(b_ = true));
+                        },
+                        _ => {},
+                    }
+                    throw PyExc(re, lastTb);
+                }
+                let e = pendExc[0];
+                throw e;
+            }
+            while (fr.stack.len() > code.ehDepth[h]) {
+                fr.stack.pop();
+            }
+            while (fr.excs.len() > code.ehExcDepth[h]) {
+                fr.excs.pop();
+            }
+            fr.stack.push(pendVal);
+            fr.excs.push(pendExc[0]);
+            ip = code.ehTarget[h];
+        }
+        return None;
+    }
+
+    ## Saves a generator frame that pauses at ip, moving its entries of the
+    ## handling stack into it. The value and exception stacks are already
+    ## the PyGen's own.
+    pub safe modifier func genPause(g: PyGen, ip: int, retreg: Value, hbase: int): void {
+        let gp = g;
+        if (this.handling.len() > hbase) {
+            var hs: list[Value] = [];
+            var hts: list[list[string]] = [];
+            var i = hbase;
+            while (i < this.handling.len()) {
+                hs.push(this.handling[i]);
+                hts.push(this.handlingTb[i]);
+                i += 1;
+            }
+            while (this.handling.len() > hbase) {
+                this.handling.pop();
+                this.handlingTb.pop();
+            }
+            gp.saveHandling(hs, hts);
+        } else if (gp.savedHandling.len() > 0) {
+            gp.saveHandling([], []);
+        }
+        gp.pause(ip, this.curLine, retreg);
+    }
+
+    ## Ends a generator frame (returned or raised).
+    pub safe modifier func genEnd(g: PyGen, hbase: int): void {
+        while (this.handling.len() > hbase) {
+            this.handling.pop();
+            this.handlingTb.pop();
+        }
+        let gp = g;
+        gp.clearFrame();
+    }
+
+    ## Runs a script as __main__ and returns the process exit status.
+    pub safe modifier func runMain(path: string, src: string): int {
+        this.mainFile = path;
+        var code = 0;
+        try {
+            try {
+                this.execModuleSource("__main__", src, path);
+            } catch (StackOverflowError as so) {
+                throw PyExc(this.makeExc("RecursionError", "maximum recursion depth exceeded"), []);
+            }
+        } catch (PyExc as e) {
+            if (this.excIs(e.pyval, "SystemExit")) {
+                let args = this.excArgs(e.pyval);
+                code = this.exitCodeOf(if (args.len() > 0) { args[0] } else { Value.VNone });
+            } else {
+                this.flush();
+                this.printException(e);
+                code = 1;
+            }
+        }
+        this.flushAll();
+        return code;
+    }
+}
