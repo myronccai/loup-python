@@ -40,4 +40,7 @@ b!
 (3, 4) ['e', 'e'] ('',) ('a', 'bcd', '')
 ('a',) ab ['b', 'd'] 301
 john.doe at example.com a/b a\1c 12-34
+20230612 4 4294967295 1073741823 4
+True True False 97 233
+re.compile('(a+)(b)?', re.IGNORECASE) ('AA', 'b') re Pattern Match
 --- exit 0

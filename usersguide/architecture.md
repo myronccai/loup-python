@@ -68,6 +68,14 @@ guide explains how the pieces fit and how to extend them.
   in Python.
 - Large integers are `VBig(BigInt)`. Results that fit in 64 bits are
   normalized back to `VInt`.
+- `bytes` values are `VBytes(string)`, held inline: each character of the
+  string is one byte (U+0000 to U+00FF), so slicing, searching and most
+  methods reuse the str code (`TypeMethods.bytesViaStr` converts the
+  arguments and results). A `bytearray` is `VByteArray(PyByteArray)`, a
+  list of ints. `bytesutil.loup` holds bytes repr, hex and the codecs.
+- Complex numbers are `VComplex(re, im)`, held inline. Their arithmetic is
+  `PyRuntime.complexBinop` (CPython 3.14's mixed-mode rules), over the ports
+  of CPython's division, powers, repr and hash in `complexmath.loup`.
 
 Each object class carries an `id`, which `id()` and `is` use.
 
@@ -76,9 +84,12 @@ with each slot's kind (`DK_*` in values.loup) and four indexes:
 
 - **str keys** are indexed by their text and **int keys** by their value,
   so the common lookups build no key. `PyRuntime.canonKey` maps keys that
-  compare equal onto these (a bool, an integral float, a `BigInt` that fits,
-  a str or int subclass instance without its own `__hash__` or `__eq__`),
-  so `1`, `1.0` and `True` collide as they do in CPython.
+  compare equal onto these (a bool, an integral float, a complex with no
+  imaginary part, a `BigInt` that fits, a str or int subclass instance
+  without its own `__hash__` or `__eq__`), so `1`, `1.0`, `1+0j` and `True`
+  collide as they do in CPython.
+- A dict made by `globals()` or a module's `__dict__` has `linked` set:
+  `dictSet` and `dictDel` also update that module scope for str keys.
 - **Other keys** (None, tuples, frozensets, non-integral floats, objects)
   are indexed by a *hash key* string from `hashKeySlow`, which encodes
   equality exactly.
@@ -163,24 +174,47 @@ order:
 A class that defines `__getattribute__` sets `PyClass.customGA`, and lookups
 then go through it.
 
-Metaclasses are not supported. The cases that need them are covered by
-class-level hooks that a class defines as ordinary methods:
-
-- `__class_iter__`, `__class_len__`, `__class_contains__`, `__class_repr__`
-  and `__class_reversed__` act on the class object itself (enum uses these).
-- `__class_instancecheck__` and `__class_subclasscheck__` are consulted by
-  `isinstance` and `issubclass` when real inheritance gives no answer.
-  `abc.ABC` uses them to implement `register`, `__subclasshook__` and
-  virtual subclasses. `PyClass.checkHook` marks classes that have them, so
-  ordinary checks never look for the hooks.
-
-`newClass` (builtins.loup) builds a class from its namespace. It:
+`newClassWithMeta` (builtins.loup) builds a class from its namespace. It:
 
 - computes the C3 MRO;
-- inherits the `customGA`/`checkHook` flags;
+- records the metaclass (`PyClass.meta`; None means `type`) and whether
+  the class is itself a metaclass (`isMeta`), and adds the class to each
+  base's `subclassList`;
+- inherits the `customGA` flag;
+- makes `__new__` a static method, and `__init_subclass__` and
+  `__class_getitem__` class methods;
 - sets `__hash__ = None` when the class defines `__eq__` without
   `__hash__`;
 - calls `__set_name__` and `__init_subclass__`.
+
+**Metaclasses.**
+- **Class statements.** `execClassDef` picks the metaclass:
+  `metaclass=`, else the most derived of the bases' (`winnerMeta`, with
+  CPython's conflict error). For `type` it keeps the direct path through
+  `newClass`. Otherwise it calls `__prepare__` and runs the body with
+  `Scope.nsMap` set, so `store`, `lookupMiss` and `deleteName` go through
+  the namespace's `__setitem__`, `__getitem__` and `__delitem__`. It then
+  calls the metaclass with (name, bases, namespace).
+- **`type()` of a class.** `typeOf` of a class returns its metaclass. So
+  `super()` inside a metaclass method walks the metaclass's MRO and
+  reaches `type`'s builtin methods (`type.__new__` is `typeNew`,
+  `type.__call__` is `callClassInstance`, and `__init__`, `__setattr__`,
+  `__delattr__`, `__repr__`, `__dir__`, `__prepare__` in `TypeMethods`).
+- **Calls.** `callClass` sends a call of a metaclass to `metaCall`
+  (`__new__`, then `__init__`), and a call of a class whose metaclass
+  defines `__call__` to that method.
+- **Attribute lookup.** `getAttrOpt` on a class consults the metaclass
+  (`metaLookup`): its data descriptors win over the class's attributes,
+  and its other attributes come after them, bound to the class.
+  `setAttr`/`delAttr` call the metaclass's `__setattr__`/`__delattr__`.
+- **Operations.** Operations on a class (`repr`, `len`, `iter`, `in`,
+  `[]`, `bool`, `reversed`, `dir`, `isinstance`, `issubclass`) look up the
+  metaclass's special method with `metaDunder`. Classes without a
+  metaclass skip all of this with one `Option` check.
+- **Builtin classes.** `classAttrLookup` resolves an attribute of a class
+  in MRO order, giving a builtin class the methods CPython's defines
+  itself (`int.__repr__` is int's, `int.__str__` is object's). A builtin
+  class's `__dict__` lists its methods.
 
 ## Exceptions and control flow
 
@@ -253,18 +287,93 @@ control flow around each yield:
   yield-free statement run by `G_EXEC` returns a `Flow` (`Brk`, `Cont` or
   `Ret`), the jump table after the instruction routes it to the same
   compiled cleanup.
-- **yield from:** `YIELD_FROM` forwards `send` and `throw` to a
-  sub-generator and pauses on each value it yields.
+- **yield from:** `YIELD_FROM` forwards `send` and `throw` to the
+  iterator it delegates to (`Interp.subSend`, `subThrow`) and pauses on
+  each value it yields; the result is the iterator's `StopIteration.value`.
 - **close():** throws `GeneratorExit` at the paused yield, so finally
   blocks and `__exit__` run.
 - **PEP 479:** a `StopIteration` that escapes the frame becomes
   `RuntimeError`.
 
-A `yield` that the generator-mode compiler does not support raises
-`SyntaxError` when it runs. Unsupported places include an augmented
-assignment to an attribute and a call with keyword arguments. Loup's own
-`gen func` is not used: `yield` has no native lowering, and the toolchains
-resume gen funcs differently ([loup-notes.md](loup-notes.md) #15 and #16).
+A pause inside an expression the compiler has no bytecode for is
+**spilled**. Examples are a call with keyword arguments, a dict or set
+display, a starred element, a slice and an f-string (`Compiler.gSpill`).
+Each operand up to the last one that pauses is computed first, in
+order, into a hidden frame variable (`.tN`). The tree walker then
+evaluates the node over those variables, so the order of evaluation stays
+CPython's. `raise`, `assert` and augmented assignments to attributes and
+subscripts are compiled the same way. A `yield` or `await` that is still
+unsupported raises `SyntaxError` when it runs: one in a chained
+comparison, a `match` guard or a `del` target. Loup's own `gen func` is not
+used: `yield` has no native lowering, and the toolchains resume gen funcs
+differently ([loup-notes.md](loup-notes.md) #15 and #16).
+
+## Code objects
+
+A function's `__code__` is made on first access (`Interp.funcCodeOf`)
+and cached per definition (`FuncDef.codeIdx`), so every function one `def`
+makes shares it. It is an instance of the `code` class, like `compile()`'s
+result, with the `co_*` attributes set and a `PyFuncCode` (the `FuncDef`)
+in its `ext` slot. `co_cellvars` and `co_freevars` come from
+`parser.scopeVarsOf`, a walk of the body (CPython's symbol table rules:
+list, set and dict comprehensions inlined; generator expressions, lambdas,
+nested functions and class bodies separate). The enclosing functions are
+found through the closure's chain of scopes, so parsing pays nothing for
+it. `replace()` copies the instance. Assigning `__code__` accepts a code
+object of the same `FuncDef` and keeps it in `PyFunction.codeOverride`; its
+`CO_ITERABLE_COROUTINE` bit sets `PyFunction.iterCoro`, which
+`makeGenerator` passes to the generator (`types.coroutine`).
+
+## Coroutines and async generators
+
+**Coroutines.** A coroutine is a `PyGen` of kind `GK_CORO` running its
+function's generator-mode code, and an async generator is kind `GK_AGEN`.
+`makeGenerator` picks the kind from `FuncDef.isAsync` and `isGen`.
+`await x` compiles to `GET_AWAITABLE` (CPython's `_PyCoro_GetAwaitableIter`,
+with its errors) followed by the `YIELD_FROM` used by `yield from`. So an
+await pauses the whole chain of coroutines and passes the innermost
+yielded value up to whatever calls `send`. The parser marks a statement
+containing `await`, `async for` or `async with` like one containing
+`yield`, so only those statements are compiled to bytecode.
+
+**async for and async with.**
+- `async for` is `GET_AITER`, then each step is `GET_ANEXT` with an await,
+  under an exception-table handler (`END_ASYNC_FOR`) that ends the loop on
+  StopAsyncIteration.
+- `async with` is `ASYNC_WITH_ENTER` and an await of `__aenter__()`. Its
+  handler (`ASYNC_WITH_EXC`, an await, `ASYNC_WITH_EXC_END`) awaits
+  `__aexit__(type, exc, None)` and suppresses the exception when the
+  result is true.
+- `break`, `continue` and `return` await `__aexit__(None, None, None)` on
+  the way out (block kind `FB_ASYNC_WITH`).
+
+**Step objects.** An async generator is driven through step objects. Each
+is also a `PyGen`, with kind `GK_ASEND` or `GK_ATHROW` and no frame of its
+own (`Interp.stepResume`):
+- `__anext__()` and `asend(v)` return an `async_generator_asend`;
+- `athrow()` and `aclose()` return an `async_generator_athrow`.
+
+A step resumes its async generator and tells the generator's own `yield`
+from an await inside it by `PyGen.lastYielded`:
+- a `yield` completes the step with `StopIteration(value)`;
+- an await's value passes up to the event loop;
+- the generator's end raises StopAsyncIteration.
+
+`coro.__await__()` (`coroutine_wrapper`) and `anext(it, default)`
+(`anext_awaitable`) are step kinds too. All these objects work with the
+existing `send`, `throw`, `close` and iteration paths.
+
+**Asynchronous comprehensions.** A list, set or dict comprehension with
+`await` or `async for` runs in a frame of its own: a coroutine whose code
+(`compileComp`, stored in `CodeObj.subcodes`) builds the result and
+returns it. `MAKE_ASYNC_COMP` creates it and the enclosing frame awaits it,
+as CPython did before 3.12. An asynchronous generator expression is an
+async generator frame.
+
+**Syntax checks.** `parser.AsyncChecker` runs after parsing and applies
+CPython's placement rules with its messages. It is a separate pass because
+a comprehension is recognised only after its first expression has been
+parsed.
 
 ## Modules
 
@@ -273,8 +382,10 @@ resume gen funcs differently ([loup-notes.md](loup-notes.md) #15 and #16).
 
 1. a **native module** written in Loup (`Builtins.nativeModule`): first a
    Loup extension module listed in `src/ext/extensions.txt` (see "Loup
-   extension modules" below), then `math`, `sys`, `time`, and the private
-   helpers `_random`, `_os`, `_io` and `_regex`;
+   extension modules" below), then `builtins` (the builtins namespace,
+   which `getAttrOpt` and `setAttr` keep in step with `builtinsDict`),
+   `math`, `sys`, `time`, and the private helpers `_random`, `_os`, `_io`
+   and `_regex`;
 2. `<script dir>/name.py` or `<script dir>/name/__init__.py`;
 3. the **embedded library**: `libSource(name)` from `src/pylib.loup`, which
    holds the text of `lib/name.py` or `lib/name/__init__.py`. Its
@@ -336,6 +447,12 @@ Python code can import modules written in Loup
   implements `ExtObject`.
 
 ## The regex engine
+
+`lib/_sre.py` is loup-python's `_sre`. It holds `re.Pattern` and
+`re.Match` over the native `_regex` handle, and CPython's `_sre` entry
+points (`compile`, the constants, the case helpers), so both loup-python's
+`re` and CPython's run on it. `_sre.compile` compiles the pattern text and
+ignores the SRE code CPython's `re._compiler` made.
 
 `src/regex.loup` implements Python's `re` syntax as a backtracking VM:
 

@@ -52,8 +52,10 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
   - Control flow: `if`, `while` and `for` with `else`, `break`, `continue`,
     `return`.
   - Scopes: `global`, `nonlocal`.
-  - Exceptions: `try`/`except`/`else`/`finally`, `raise ... from ...`.
-  - `with` (multiple items), and `match` with every pattern kind (literal,
+  - Exceptions: `try`/`except`/`else`/`finally`, `raise ... from ...`, and
+    `except A, B:` without parentheses (PEP 758, new in 3.14).
+  - `with` (multiple items, also parenthesized as in 3.10), and `match`
+    with every pattern kind (literal,
     capture, wildcard, value, sequence, mapping, class with `__match_args__`,
     OR, AS, guards).
   - `import`, `from ... import`, `from ... import *`, relative imports, and
@@ -75,12 +77,22 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
     `SyntaxError` inside a function, a class or a `try` statement, with
     `*`, or from `__future__`, with CPython's messages.
 - **Functions**
-  - Default values; positional-only (`/`) and keyword-only (`*`) parameters;
-    `*args`, `**kwargs`.
+  - Default values; positional-only (`/`) and keyword-only (`*`) parameters,
+    with CPython's errors (a positional-only name passed by keyword goes to
+    `**kwargs`, or is an error); `*args`, `**kwargs`.
   - Closures and decorators.
   - Annotations, evaluated lazily on first access to `__annotations__`.
-  - `__name__`, `__qualname__`, `__module__`, `__doc__`, `__defaults__`,
-    `__kwdefaults__` and `__dict__` attributes.
+  - `__name__`, `__qualname__`, `__module__`, `__doc__`, `__defaults__`
+    (positional defaults), `__kwdefaults__` (keyword-only ones) and
+    `__dict__` attributes.
+  - `__code__`, a code object shared by every function one `def` makes.
+    It has CPython's `co_name`, `co_qualname`, `co_filename`,
+    `co_firstlineno`, `co_argcount`, `co_posonlyargcount`,
+    `co_kwonlyargcount`, `co_nlocals`, `co_varnames`, `co_cellvars`,
+    `co_freevars` and `co_flags` (the same flag bits: generator, coroutine,
+    nested, docstring, method, ...) and `replace()`. A function's
+    `__code__` can be set to a `replace()` of its own code, which is how
+    `types.coroutine` marks a generator function.
 - **Classes**
   - Multiple inheritance (C3 MRO), `super()` with and without arguments,
     class decorators.
@@ -90,20 +102,77 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
     `__setattr__`, `__delattr__`.
   - Class creation hooks: `__init_subclass__`, `__class_getitem__`,
     `__mro_entries__`.
+  - `__qualname__` (`Outer.Inner`, `f.<locals>.C`), used by the repr as in
+    CPython; `__name__` and `__module__` can be assigned.
+  - `__firstlineno__` and `__static_attributes__` (3.13), and
+    `__subclasses__()`.
+  - Metaclasses, as in CPython:
+    - The metaclass comes from `metaclass=` or the most derived of the
+      bases' metaclasses, with CPython's conflict error. A function may
+      serve as the metaclass.
+    - `__prepare__`: the body runs in the namespace it returns, through its
+      `__setitem__` and `__getitem__`.
+    - `__new__` and `__init__`, with `super()` reaching `type.__new__`;
+      3-argument `type()` defers to the bases' metaclass.
+    - `__call__`, with `super().__call__`.
+    - The metaclass's methods, class methods and properties seen on the
+      class, but not on its instances.
+    - `__setattr__` and `__delattr__` on the class.
+    - `__repr__`, `__str__`, `__len__`, `__iter__`, `__reversed__`,
+      `__contains__`, `__getitem__`, `__bool__`, `__dir__`,
+      `__instancecheck__` and `__subclasscheck__` acting on the class.
+  - `abc.ABCMeta` and `enum.EnumType` are real metaclasses. CPython 3.15's
+    own `enum.py` runs unmodified, and so does its `http`. A class with a
+    non-empty `__abstractmethods__` cannot be instantiated (`object.__new__`
+    refuses it).
+  - The descriptor protocol of `property`, `staticmethod` and
+    `classmethod` (`__get__`, `__set__`, `__delete__`). `__new__` in a
+    class body is made a static method.
   - The rich comparison, arithmetic (with reflected and in-place forms),
     container, iterator, context manager, `__call__`, `__hash__`, `__bool__`,
     `__len__`, `__index__`, `__format__`, `__repr__` and `__str__` protocols.
   - Subclasses of `int`, `float`, `str`, `list`, `tuple`, `dict`, `set` and
     the exception classes.
 - **Generators** (paused bytecode frames, as in CPython)
-  - `yield` and `yield from`, as statements and as assignment, `return`,
-    call-argument, operand, tuple and list values.
+  - `yield` and `yield from` in any statement or expression, except the
+    few places listed in 2.2.
   - `send`, `throw` (forwarded through `yield from`), and `close`, which
     raises `GeneratorExit` at the paused `yield` so `finally` blocks and
     `__exit__` run.
   - `yield` inside `try`/`except`/`finally`, `with`, loops and `match`.
   - `return value` becomes `StopIteration.value`. A `StopIteration` that
     escapes a generator becomes `RuntimeError` (PEP 479).
+  - `yield from` and `await` send to, throw into and close any iterator
+    with `send`, `throw` and `close`, and take its result from
+    `StopIteration.value`.
+- **Coroutines and async generators** (PEP 492, 525 and 530: paused
+  frames, like generators)
+  - `async def`; `await` wherever `yield` may appear; `async for` (with
+    `else`); `async with` (several items, also parenthesized); asynchronous
+    list, set and dict comprehensions and generator expressions (`async
+    for` clauses, or `await` in them).
+  - Awaitables: coroutines, objects whose `__await__` returns an
+    iterator, and the generators of a `types.coroutine` function.
+  - Coroutines have `send`, `throw`, `close`, `__await__` (a
+    `coroutine_wrapper`), `cr_running`, `cr_await`, `cr_suspended`,
+    `__name__` and `__qualname__`.
+  - Async generators have `__aiter__`, `__anext__`, `asend`, `athrow` and
+    `aclose`, whose awaitables are `async_generator_asend` and
+    `async_generator_athrow` objects, plus `ag_running`, `ag_await` and
+    `ag_suspended`. `aiter()` and `anext()` (with a default) work on any
+    async iterator.
+  - CPython's errors and messages, including:
+    - awaiting something that is not awaitable;
+    - reusing a coroutine or an `__anext__()` awaitable;
+    - an async generator that ignores `GeneratorExit`;
+    - the RuntimeErrors of PEP 479 and 525;
+    - `async for` and `async with` on objects without the protocol;
+    - the SyntaxErrors for `await`, `async for`, `async with` and
+      asynchronous comprehensions outside an async function, `yield from`
+      in one, and `return` with a value in an async generator.
+  - There is no event loop: `asyncio` is not available yet (it needs C
+    modules). Coroutines are driven with `send` and `throw`, or by a
+    scheduler written in Python.
 - **Exceptions**: the builtin hierarchy (`BaseException` down to
   `ZeroDivisionError`, `FileNotFoundError`, `RecursionError`,
   `ModuleNotFoundError`, …), with `args`, `__cause__`, `__context__`,
@@ -113,43 +182,37 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
   - `compile(source, filename, mode)` for source strings: it checks the syntax
     at once and returns a `code` object (with `co_filename`) that `exec` and
     `eval` accept. There are no `flags`, `dont_inherit` or AST objects.
-  - `globals()`, `locals()`, `vars()`.
+  - `globals()`, `locals()`, `vars()`. The dict `globals()` (or a module's
+    `__dict__`) returns writes through to the module: setting, updating
+    and deleting names in it changes the module (deviation 24).
 
 ### 2.2 Not supported
 
 These are reported as `SyntaxError` or `NameError`:
 
-- `async def`, `await`, `async for`, `async with`.
 - `except*` and `ExceptionGroup`.
-- `yield` in these places: a call with keyword or starred arguments, an
-  augmented assignment to an attribute or subscript, a chained comparison,
-  a slice, a starred display element, a dict or set display, an f-string,
-  a lambda, or another statement that is not an assignment, expression
-  statement or `return` (for example `raise (yield)`). Such a `yield`
-  raises `SyntaxError` when it runs.
-- Metaclasses: `metaclass=` is accepted and ignored, and `type(C)` is `type`.
-  For the cases enum and abc need, a class can define the loup-python hooks
-  `__class_iter__`, `__class_len__`, `__class_contains__`, `__class_repr__`
-  and `__class_reversed__` to act on the class object itself, and
-  `__class_instancecheck__`/`__class_subclasscheck__` (classmethods) that
-  `isinstance` and `issubclass` consult when real inheritance says no.
+- `yield` or `await` in a chained comparison (`a < (yield) < b`), a
+  `match` guard, a `del` target, or the decorators, default values or bases
+  of a nested `def` or `class`. Such a `yield` or `await` raises
+  `SyntaxError` when it runs.
 - `__del__` is never called. There is no `gc` or `weakref` module.
-- The `bytes`, `bytearray`, `memoryview` and `complex` types. A `b"..."`
-  literal produces a `str`.
+- `memoryview` and the buffer protocol.
 
 ## 3. Builtin types
 
 | Type | Notes |
 |---|---|
 | `int` | Arbitrary precision. Small values are native int64 and switch to big integers on overflow. All operators, `divmod`, `pow` with modulus, `bit_length`, `bit_count`, `as_integer_ratio`, `int(str, base)` with underscores and prefixes. Bitwise operators on negative big integers use two's complement like CPython. |
+| `complex` | IEEE doubles. Literals (`2.5j`); CPython 3.14's mixed-mode arithmetic (a real operand is not widened, so signed zeros and infinities come out as in C); CPython's division, integer and general powers, `abs`, `repr` and hash; equality and dict keys shared with equal ints and floats; `real`, `imag`, `conjugate`, `__complex__`; `complex()` from numbers, strings (`"(1+2j)"`, `"nan+infj"`) and objects with `__complex__`/`__float__`; `format()` with every float type. There is no `cmath` module yet. |
 | `float` | IEEE double. `repr` is the shortest round-trip form, as in CPython. `//`, `%` and `divmod` use CPython's algorithm (signed zeros and infinities included). Also `hex`/`fromhex`, `is_integer`, `as_integer_ratio`, `round` with half-even rounding. |
 | `bool` | A subclass of `int`. |
-| `str` | Unicode code points. All methods except `encode` (no bytes). `%`-formatting, `format()` and the full format-spec mini-language. |
+| `str` | Unicode code points. All methods. `%`-formatting, `format()` and the full format-spec mini-language. `encode` and `bytes.decode` support UTF-8, UTF-8-SIG, ASCII, Latin-1, UTF-16 and UTF-32 (with or without byte order) under CPython's names and aliases, with the `strict`, `ignore`, `replace`, `backslashreplace` and (encoding) `xmlcharrefreplace` handlers and CPython's `UnicodeDecodeError`/`UnicodeEncodeError` messages and attributes (deviation 26). |
+| `bytes`, `bytearray` | Literals (`b"..."`, `rb"..."`, ASCII only); indexing to ints, slicing, iteration, `in` (an int or a subsequence), `+`, `*`, comparisons, hashing (`bytes`), `%`-formatting (`%s`/`%b` take bytes, `%r`/`%a` give `ascii()`); every method of both types, `fromhex`/`hex`, `maketrans`/`translate`; the constructors from ints, iterables, `str` with an encoding, bytes-likes and `__bytes__`; `int.to_bytes`/`from_bytes`; `str(b, encoding)`. Subclasses of both work. Binary files (`open(path, "rb")`, `"wb"`, `"ab"`) read and write `bytes`. |
 | `list`, `tuple` | All methods. `sort` is stable and supports `key`/`reverse`. |
 | `dict` | Insertion-ordered. All methods; the `|` and `|=` operators. |
 | `set`, `frozenset` | All methods and operators. Iteration follows insertion order (see Deviations). |
 | `range`, `slice` | Complete. |
-| `NoneType`, `NotImplementedType`, `ellipsis`, `function`, `method`, `module`, `type`, `property`, `staticmethod`, `classmethod`, `super`, `generator` | |
+| `NoneType`, `NotImplementedType`, `ellipsis`, `function`, `method`, `module`, `type`, `property`, `staticmethod`, `classmethod`, `super`, `generator`, `coroutine`, `async_generator` | |
 
 - **Hashes**
   - `int`, `float`, `bool` and `tuple` hashes equal CPython's (numbers
@@ -182,6 +245,7 @@ super tuple type vars zip __import__`
 | `math` | All functions and constants of CPython 3.15's `math`, with its 3.15 error messages. `erf`, `erfc`, `expm1`, `log1p`, `asinh`, `acosh` and `atanh` come from the C library natively (as in CPython); `gamma` and `lgamma` are CPython's own algorithm. |
 | `sys` | `argv`, `exit`, `path`, `modules` (live: injecting a module works), `stdin`/`stdout`/`stderr`, `version`, `version_info` (3.15.2), `get_int_max_str_digits`/`set_int_max_str_digits`, `platform`, `maxsize`, `float_info`, `getrecursionlimit`/`setrecursionlimit`. |
 | `time` | `time`, `perf_counter`, `monotonic`, `sleep`, `*_ns` variants. |
+| `builtins` | The builtins namespace as a module, kept in step both ways: `builtins.name = value` makes `name` a builtin. |
 | `_random`, `_os`, `_io`, `_regex` | Private helpers used by `random`, `os`, `io` and `re`. |
 
 ### 5.1a Loup extension modules
@@ -198,19 +262,21 @@ function defined in Python.
 | Module | Supported | Deviations |
 |---|---|---|
 | `re` | `compile`, `search`, `match`, `fullmatch`, `findall`, `finditer`, `split`, `sub`, `subn`, `escape`, `purge`, flags (`I`, `M`, `S`, `X`, `A`, `U`), `Pattern`, `Match` (groups, spans, `expand`, `lastindex`, `lastgroup`, `regs`), `re.error` with CPython's messages and positions. Pattern syntax: classes, escapes, anchors, `\b \B \A \Z`, greedy, lazy and possessive quantifiers, capturing, named and non-capturing groups, backreferences, lookahead, fixed-width lookbehind, atomic groups, conditionals `(?(g)y\|n)`, global and scoped inline flags, comments, verbose mode. | `str` patterns only. No `\N{name}`. `re.LOCALE` and `re.DEBUG` have no effect. Unicode `\d` covers the main decimal-digit blocks and `\w` uses the host's letter test, so they can differ from CPython for rare characters. |
+| `_sre` | CPython's `_sre` API over loup-python's regex engine: `compile`, `MAGIC`, `CODESIZE`, `MAXREPEAT`, `MAXGROUPS`, the case helpers and `template`. `re.Pattern` and `re.Match` live here, so CPython's `re` package can run on it. | `compile()` takes the pattern text; the SRE code CPython's `re._compiler` makes is ignored, so compiling a parsed pattern (`re.Scanner`) is not supported. |
 | `collections` | `deque`, `defaultdict`, `OrderedDict`, `Counter`, `namedtuple`, `ChainMap`, `UserDict`, `UserList`, `UserString` (ported from CPython: they wrap `self.data`) | |
 | `collections.abc` | Every ABC of CPython 3.15 with its mixin methods, `register`, and the structural `__subclasshook__` checks (`isinstance([], Iterable)`, `isinstance(len, Callable)`, …). The builtin containers are registered as in CPython. | The structural checks use `getattr`, which also finds attributes a builtin class does not define itself. |
 | `dataclasses` | `dataclass` (`init`, `repr`, `eq`, `order`, `frozen`, `unsafe_hash`, `kw_only`, `match_args`), `field`, `InitVar`, `KW_ONLY`, `fields`, `asdict`, `astuple`, `replace`, `make_dataclass`, `is_dataclass` | `slots=True` is ignored. |
-| `enum` | `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `ReprEnum`, `auto`, `member`, `nonmember`, `unique`, `verify`, `EnumCheck`, `FlagBoundary` | `type(Color)` is `type`, not `EnumType`. |
+| `enum` | `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `ReprEnum`, `auto`, `member`, `nonmember`, `unique`, `verify`, `EnumCheck`, `FlagBoundary`, on the `EnumType` metaclass | loup-python's own, shorter `enum`: CPython's `enum.py` also runs unmodified, but takes about 13 ms more to import until compiled modules are cached. |
 | `typing` | `Any`, `Union`, `Optional`, `Literal`, `Annotated`, `ClassVar`, `Final`, `Callable`, the generic aliases, `TypeVar`, `ParamSpec`, `Generic`, `Protocol`, `NamedTuple`, `TypedDict`, `NewType`, `cast`, `overload`, `final`, `get_origin`, `get_args`, `get_type_hints`, `TYPE_CHECKING` | |
 | `functools` | `reduce`, `partial`, `partialmethod`, `wraps`, `update_wrapper`, `lru_cache`, `cache`, `cached_property`, `total_ordering`, `cmp_to_key`, `singledispatch` | |
 | `itertools` | All functions of CPython 3.15 | The iterators are generator objects, so `type()` and `repr` differ. |
 | `operator` | All functions, `itemgetter`, `attrgetter`, `methodcaller` | |
 | `json` | `dumps`, `loads`, `dump`, `load`, `JSONEncoder`, `JSONDecoder`, `JSONDecodeError` | |
 | `random` | Mersenne Twister with CPython's algorithms: `seed`, `random`, `randint`, `randrange`, `choice`, `choices`, `shuffle`, `sample`, `uniform`, `gauss`, distributions, `getrandbits`, `Random` | With int seeds the sequences equal CPython's. With `str` seeds they differ. |
-| `heapq`, `bisect`, `copy`, `abc`, `types`, `string`, `textwrap`, `__future__` | Complete for normal use | `abc` features (abstract methods, `register`, `__subclasshook__`, virtual subclasses) work for subclasses of `abc.ABC`; `metaclass=ABCMeta` alone does nothing. `__future__.annotations` is accepted but annotations stay evaluated. |
+| `heapq`, `bisect`, `copy`, `abc`, `string`, `textwrap`, `__future__` | Complete for normal use | `abc` follows CPython's pure-Python `ABCMeta` (`_py_abc`); its registry and caches hold their classes strongly (no weak references yet). `__future__.annotations` is accepted but annotations stay evaluated. |
+| `types`, `_types` | Every type of CPython 3.15's `types` (from `_types`, as in CPython), `SimpleNamespace`, a read-only `MappingProxyType`, `GenericAlias`, `coroutine`, `new_class`. CPython's own `types.py` imports unmodified over this `_types`. | `FrameType`, `TracebackType`, `CellType` and the C-slot descriptor types have no instances. `UnionType` is `typing._GenericAlias` (deviation 16). `resolve_bases`, `prepare_class`, `get_original_bases` and `DynamicClassAttribute` are only in CPython's `types.py`. |
 | `os`, `os.path` | Paths (`posixpath`), `getcwd`, `listdir`, `scandir`, `walk`, `mkdir`, `makedirs`, `remove`, `rmdir`, `rename`, `system`, `getenv`, `environ` | No `stat`, no process control. `os.environ` reads variables by name but cannot list the real environment. `getpid()` is 0, `cpu_count()` is `None`. `expanduser("~user")` is not expanded. |
-| `io` | `StringIO`, `TextIOWrapper` (from `open`), `UnsupportedOperation` | No `BytesIO`. |
+| `io` | `StringIO`, `BytesIO`, `TextIOWrapper`, `BufferedReader`, `BufferedWriter`, `BufferedRandom` (from `open`), `UnsupportedOperation` | `seek` only to 0; `tell` is 0. |
 
 Importing any other standard library module raises `ModuleNotFoundError`.
 
@@ -219,13 +285,19 @@ Importing any other standard library module raises `ModuleNotFoundError`.
 The complete list of known differences from CPython 3.15. Sections 2.2 and 5.2
 give the details.
 
-1. No `async`/`await`, no `except*`, and no `bytes`/`bytearray`/`complex`.
-   `b"..."` literals are `str`.
-2. Metaclasses are ignored. Use the `__class_*__` hooks.
-3. `yield` is not supported in some expression positions (2.2).
-4. `__del__` is never called, and an unfinished generator is never closed
-   when it becomes garbage, so its `finally` blocks run only on `close()`
-   or `throw()`.
+1. No `except*`, and no `memoryview`.
+2. A class namespace has no `__classdictcell__` or `__classcell__` (CPython
+   3.14 passes these cells to `__prepare__` namespaces and `type.__new__`),
+   and no `__annotate_func__` (PEP 649). On a class, `getattr(C, name)`
+   finds only `mro`, `__subclasses__`, `__instancecheck__`,
+   `__subclasscheck__` and `__prepare__` among `type`'s own methods
+   (CPython finds all of them, such as `C.__call__`); the others are
+   reachable as `type.__call__(C)` and through `super()`.
+3. `yield` and `await` are not supported in a few positions (2.2).
+4. `__del__` is never called, and an unfinished generator, coroutine or
+   async generator is never closed when it becomes garbage. Its `finally`
+   blocks run only on `close()`, `aclose()` or `throw()`, and CPython's
+   "coroutine ... was never awaited" `RuntimeWarning` is never printed.
 5. `set`/`frozenset` iterate in insertion order, not hash order.
 6. `str` hashes differ. Numeric and tuple hashes match.
 7. Tracebacks have no `~~^~~` caret lines.
@@ -266,3 +338,34 @@ give the details.
     exception:" and "During handling of the above exception, another
     exception occurred:" sections are not printed, although `__cause__`
     and `__context__` are set.
+20. Generators, coroutines and async generators have no frame or code
+    objects (`gi_frame`, `cr_frame`, `ag_frame`, `cr_code`, ...). There is
+    no `sys.set_asyncgen_hooks` and no coroutine origin tracking.
+    `types.coroutine` marks generator functions only; it returns other
+    callables unchanged.
+21. An asynchronous comprehension runs in a frame of its own, as in
+    CPython before 3.12, so a traceback through it has a `<listcomp>`,
+    `<setcomp>` or `<dictcomp>` line. A generator or coroutine paused in
+    the middle of a call with keyword arguments, a display or an f-string
+    holds the operands computed so far in hidden `.tN` variables, which
+    `locals()` shows.
+22. Code objects carry no bytecode or constants: there is no `co_code`,
+    `co_consts`, `co_names`, `co_linetable`, `co_exceptiontable`,
+    `co_stacksize`, `co_lines()` or `co_positions()`, and `exec` and `eval`
+    take only `compile()`'s code objects. `__code__` can be set only to a
+    `replace()` of the function's own code. `co_varnames` lists locals in
+    order of first assignment (CPython: first use), so the order can
+    differ when a name is read before it is bound.
+23. A class's `__dict__` is a dict copy, not a `mappingproxy`, and private
+    names (`self.__x`) are not mangled.
+24. `globals()` and a module's `__dict__` give a new dict on each call. It
+    writes through to the module, but a dict kept from an earlier call does
+    not see names bound after it (CPython's is the namespace itself).
+25. The hash of a NaN (alone or as part of a complex) is 0; CPython 3.10+
+    hashes a NaN by its identity. `complex()` given complex arguments does
+    not print CPython 3.14's DeprecationWarning.
+
+26. The codecs are UTF-8, UTF-8-SIG, ASCII, Latin-1, UTF-16 and UTF-32;
+    others raise `LookupError`. Text cannot hold lone surrogates, so the
+    `surrogateescape` and `surrogatepass` handlers fail as `strict` does,
+    and there is no `namereplace`.

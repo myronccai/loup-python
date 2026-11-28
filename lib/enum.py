@@ -1,9 +1,9 @@
 """
-    Enumerations, following CPython 3.12's enum module.
+    Enumerations, following CPython 3.15's enum module.
 
-    loup-python has no metaclasses, so members are created by
-    Enum.__init_subclass__ and class-level behaviour (iteration, len, in,
-    repr, reversed) comes from the runtime's __class_iter__-style hooks.
+    Members are created by Enum.__init_subclass__; the EnumType metaclass
+    gives the enumeration class its iteration, len(), `in`, item access,
+    reversed() and repr.
 """
 
 __all__ = ["EnumType", "EnumMeta", "Enum", "IntEnum", "StrEnum", "Flag",
@@ -78,14 +78,51 @@ def _is_private(cls_name: str, name: str) -> bool:
 
 class EnumType(type):
     """
-        Placeholder for the enum metaclass (metaclasses are not supported).
+        Metaclass for Enum: what an enumeration class does as an object.
     """
+
+    def __iter__(cls) -> object:
+        result = iter([cls._member_map_[name] for name in cls._member_names_])
+        return result
+
+    def __reversed__(cls) -> object:
+        result = iter([cls._member_map_[name] for name in reversed(cls._member_names_)])
+        return result
+
+    def __len__(cls) -> int:
+        result = len(cls._member_names_)
+        return result
+
+    def __bool__(cls) -> bool:
+        return True
+
+    def __contains__(cls, value: object) -> bool:
+        if isinstance(value, cls):
+            return True
+        for candidate in cls._member_map_.values():
+            if candidate._value_ == value:
+                return True
+        return False
+
+    def __getitem__(cls, name: str) -> "Enum":
+        result = cls._member_map_[name]
+        return result
+
+    def __repr__(cls) -> str:
+        if "_internal_" in cls.__dict__:
+            text = f"<enum {cls.__name__!r}>"
+            return text
+        if hasattr(cls, "_finish_flag_"):
+            text = f"<flag {cls.__name__!r}>"
+            return text
+        text = f"<enum {cls.__name__!r}>"
+        return text
 
 
 EnumMeta = EnumType
 
 
-class Enum:
+class Enum(metaclass=EnumType):
     """
         Base class for enumerations.
     """
@@ -300,46 +337,6 @@ class Enum:
         names = ["__class__", "__doc__", "__eq__", "__hash__", "__module__", "name", "value"]
         result = sorted(names)
         return result
-
-    @classmethod
-    def __class_iter__(cls) -> list:
-        result = [cls._member_map_[name] for name in cls._member_names_]
-        return result
-
-    @classmethod
-    def __class_reversed__(cls) -> list:
-        result = [cls._member_map_[name] for name in reversed(cls._member_names_)]
-        return result
-
-    @classmethod
-    def __class_len__(cls) -> int:
-        result = len(cls._member_names_)
-        return result
-
-    @classmethod
-    def __class_contains__(cls, value: object) -> bool:
-        if isinstance(value, cls):
-            return True
-        for candidate in cls._member_map_.values():
-            if candidate._value_ == value:
-                return True
-        return False
-
-    @classmethod
-    def __class_getitem__(cls, name: str) -> "Enum":
-        result = cls._member_map_[name]
-        return result
-
-    @classmethod
-    def __class_repr__(cls) -> str:
-        if "_internal_" in cls.__dict__:
-            text = f"<enum {cls.__name__!r}>"
-            return text
-        if hasattr(cls, "_finish_flag_"):
-            text = f"<flag {cls.__name__!r}>"
-            return text
-        text = f"<enum {cls.__name__!r}>"
-        return text
 
     @classmethod
     def _members_(cls) -> dict:

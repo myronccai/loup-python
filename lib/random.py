@@ -83,12 +83,15 @@ class Random:
         """
             Initializes the generator state.
 
-            :param a: None, an int, a float or a str. str seeds give
-                sequences that differ from CPython's.
+            :param a: None, an int, a float, a str, bytes or a bytearray.
+                str and bytes seeds give sequences that differ from
+                CPython's.
             :param version: Accepted for compatibility.
 
             :raises: TypeError
         """
+        if isinstance(a, (bytes, bytearray)):
+            a = a.decode("latin-1")
         if a is not None and not isinstance(a, (int, float, str)):
             err_msg = ("The only supported seed types are:\n"
                        "None, int, float, str, bytes, and bytearray.")

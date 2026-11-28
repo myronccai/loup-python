@@ -17,7 +17,12 @@ pub enum Value {
     VBool(b_: bool),
     VInt(i_: int),
     VFloat(f_: float),
+    ## A complex number (real and imaginary parts).
+    VComplex(re_: float, im_: float),
     VStr(s_: string),
+    ## bytes: each character of the string is one byte (U+0000 to U+00FF).
+    VBytes(b_: string),
+    VByteArray(o_: PyByteArray),
     VList(o_: PyList),
     VTuple(o_: PyTuple),
     VDict(o_: PyDict),
@@ -86,6 +91,28 @@ pub const BK_ZIP: int = 29;
 pub const BK_MAP: int = 30;
 pub const BK_FILTER: int = 31;
 pub const BK_REVERSED: int = 32;
+pub const BK_COROUTINE: int = 33;
+pub const BK_ASYNC_GENERATOR: int = 34;
+## coroutine_wrapper, async_generator_asend, async_generator_athrow and
+## anext_awaitable: the awaitable iterators of PyGen kinds GK_CWRAP up.
+pub const BK_AWAIT_STEP: int = 35;
+pub const BK_COMPLEX: int = 36;
+pub const BK_BYTES: int = 37;
+pub const BK_BYTEARRAY: int = 38;
+
+# PyGen kinds. A coroutine and an async generator are paused frames like a
+# generator; the step kinds have no frame of their own and drive `target`.
+pub const GK_GEN: int = 0;
+pub const GK_CORO: int = 1;
+pub const GK_AGEN: int = 2;
+## coro.__await__(): an iterator over the coroutine.
+pub const GK_CWRAP: int = 3;
+## agen.__anext__() / agen.asend(v): one step of the async generator.
+pub const GK_ASEND: int = 4;
+## agen.athrow(exc) / agen.aclose().
+pub const GK_ATHROW: int = 5;
+## anext(aiter, default): awaits `inner`, giving `default` at the end.
+pub const GK_ANEXT_DEFAULT: int = 6;
 
 # Iterator kinds (PyIter.kind).
 pub const IT_LIST: int = 1;
@@ -135,6 +162,33 @@ pub class PyList {
     }
 }
 
+## A bytearray: its bytes as ints from 0 to 255.
+pub class PyByteArray {
+    pub let id: int;
+    pub var data: list[int];
+
+    new(id: int, data: list[int]) {
+        this.id = id;
+        this.data = data;
+    }
+
+    pub func push(b: int): void {
+        this.data.push(b);
+    }
+
+    pub func setAt(i: int, b: int): void {
+        this.data[i] = b;
+    }
+
+    pub func removeAt(i: int): int {
+        return this.data.remove(i);
+    }
+
+    pub modifier func replace(xs: list[int]): void {
+        this.data = xs;
+    }
+}
+
 pub class PyTuple {
     pub let id: int;
     pub let items: list[Value];
@@ -167,6 +221,11 @@ pub const DK_USER: int = 4;
 ## order, slot by slot, with removed slots left dead until a compaction.
 pub class PyDict {
     pub let id: int;
+    ## globals() and a module's __dict__: a copy of the namespace that
+    ## writes through to it (stores and deletes of str keys).
+    pub var linked: Option[Scope] = None;
+    ## The dict behind a set: unhashable-key errors say "set element".
+    pub var isSet: bool = false;
     pub var keys: list[Value] = [];
     pub var vals: list[Value] = [];
     ## Per slot: its DK_* kind, the text of a DK_STR key or the hash key of a
@@ -186,6 +245,14 @@ pub class PyDict {
     }
 
     ## Slot of the str key `s`, or -1.
+    pub modifier func markSet(): void {
+        this.isSet = true;
+    }
+
+    pub modifier func setLinked(sc: Scope): void {
+        this.linked = Some(sc);
+    }
+
     pub func findStr(s: string): int {
         if (this.strIdx.contains_key(s)) {
             return this.strIdx[s];
@@ -402,6 +469,10 @@ pub class PySet {
         this.id = id;
         this.d = d;
         this.frozen = frozen;
+        let dd = d;
+        safe {
+            dd.markSet();
+        }
     }
 }
 
@@ -411,6 +482,9 @@ pub class PySet {
 pub class Scope {
     pub let kind: int;
     pub var vars: dict[string, Value] = {};
+    ## A class body run in a metaclass's __prepare__ namespace: names are
+    ## stored and read through the mapping (Interp.store, lookupMiss).
+    pub var nsMap: Value = Value.VNone;
     pub let parent: Option[Scope];
     pub let fd: Option[FuncDef];
     pub let moduleScope: Option[Scope];
@@ -422,6 +496,10 @@ pub class Scope {
         this.fd = fd;
         this.moduleScope = moduleScope;
         this.fnObj = fnObj;
+    }
+
+    pub modifier func setNsMap(m: Value): void {
+        this.nsMap = m;
     }
 
     pub func setVar(name: string, v: Value): void {
@@ -446,6 +524,10 @@ pub class PyFunction {
     pub var attrs: dict[string, Value] = {};
     ## True when every parameter is a plain positional-or-keyword parameter.
     pub var simple: bool = false;
+    ## A code object assigned to __code__ (a replace() of its own code), and
+    ## whether it has CO_ITERABLE_COROUTINE (types.coroutine).
+    pub var codeOverride: Value = Value.VNone;
+    pub var iterCoro: bool = false;
 
     new(id: int, fd: FuncDef, closure: Scope, globals: Scope, defaults: dict[string, Value], filename: string, qualname: string) {
         this.id = id;
@@ -460,6 +542,11 @@ pub class PyFunction {
 
     pub modifier func setSimple(b: bool): void {
         this.simple = b;
+    }
+
+    pub modifier func setCodeOverride(code: Value, iterCoro: bool): void {
+        this.codeOverride = code;
+        this.iterCoro = iterCoro;
     }
 
     pub modifier func setOwner(c: PyClass): void {
@@ -506,12 +593,18 @@ pub class PyClass {
     pub let kind: int;
     pub var isExc: bool = false;
     pub var module: string = "builtins";
+    ## The metaclass, when it is not type, and whether this class is itself
+    ## a metaclass (type is among its bases).
+    pub var meta: Option[PyClass] = None;
+    pub var isMeta: bool = false;
     ## True when the class or a base defines __getattribute__ (checked on
     ## every instance attribute access).
     pub var customGA: bool = false;
-    ## True when the class or a base defines __class_instancecheck__ or
-    ## __class_subclasscheck__ (the metaclass-free isinstance hooks).
-    pub var checkHook: bool = false;
+    ## __abstractmethods__ has been set on this class (object.__new__ then
+    ## checks it, as CPython's Py_TPFLAGS_IS_ABSTRACT does).
+    pub var abstractSet: bool = false;
+    ## The classes that name this one as a base (__subclasses__()).
+    pub var subclassList: list[PyClass] = [];
 
     new(id: int, name: string, kind: int) {
         this.id = id;
@@ -531,6 +624,11 @@ pub class PyClass {
         this.isExc = flag;
     }
 
+    pub modifier func setMeta(m: Option[PyClass], isMeta: bool): void {
+        this.meta = m;
+        this.isMeta = isMeta;
+    }
+
     pub modifier func setModule(m: string): void {
         this.module = m;
     }
@@ -544,8 +642,8 @@ pub class PyClass {
         if (n == "__getattribute__") {
             this.customGA = true;
         }
-        if (n == "__class_instancecheck__" or n == "__class_subclasscheck__") {
-            this.checkHook = true;
+        if (n == "__abstractmethods__") {
+            this.abstractSet = true;
         }
         if (n == "__module__") {
             match v {
@@ -559,8 +657,8 @@ pub class PyClass {
         this.customGA = b;
     }
 
-    pub modifier func setCheckHook(b: bool): void {
-        this.checkHook = b;
+    pub modifier func addSubclass(c: PyClass): void {
+        this.subclassList.push(c);
     }
 
     pub func delAttr(n: string): void {
@@ -651,6 +749,16 @@ pub class PyLazyImport : ExtObject {
             return dots + this.fromName;
         }
         return dots + this.module + "." + this.fromName;
+    }
+}
+
+## The definition behind a function's code object (PyInstance.ext of a
+## `code` instance made by Interp.funcCodeOf).
+pub class PyFuncCode : ExtObject {
+    pub let fd: FuncDef;
+
+    new(fd: FuncDef) {
+        this.fd = fd;
     }
 }
 
@@ -875,6 +983,9 @@ pub class CodeObj {
     pub let ehTarget: list[int];
     pub let ehDepth: list[int];
     pub let ehExcDepth: list[int];
+    ## The code of the asynchronous comprehensions in this code
+    ## (MAKE_ASYNC_COMP).
+    pub let subcodes: list[CodeObj];
 }
 
 ## A generator: a paused bytecode frame, as in CPython. `code` runs in
@@ -884,6 +995,26 @@ pub class CodeObj {
 pub class PyGen {
     pub let id: int;
     pub let name: string;
+    ## GK_GEN, GK_CORO, GK_AGEN or a step kind.
+    pub var kind: int = GK_GEN;
+    pub var qualname: string = "";
+    ## A generator made awaitable by types.coroutine.
+    pub var iterCoro: bool = false;
+    ## Async generators: the frame last paused at a `yield` of its own (not
+    ## inside an `await`), and an asend/athrow step is in progress.
+    pub var lastYielded: bool = false;
+    pub var stepping: bool = false;
+    ## Async generators: aclose() was called (a later aclose() or athrow()
+    ## raises StopAsyncIteration without resuming it, as in CPython).
+    pub var agClosed: bool = false;
+    ## Step kinds: the coroutine or async generator driven, the value sent or
+    ## exception thrown first, whether it is aclose(), the state (0 not
+    ## started, 1 running, 2 done), and anext()'s awaitable and default.
+    pub var target: Option[PyGen] = None;
+    pub var stepArg: Value = Value.VNone;
+    pub var isClose: bool = false;
+    pub var stepState: int = 0;
+    pub var inner: Value = Value.VNone;
     pub var started: bool = false;
     pub var finished: bool = false;
     pub var running: bool = false;
@@ -960,6 +1091,39 @@ pub class PyGen {
 
     pub modifier func setRetval(v: Value): void {
         this.retval = v;
+    }
+
+    pub modifier func setKind(kind: int, qualname: string): void {
+        this.kind = kind;
+        this.qualname = qualname;
+    }
+
+    pub modifier func setIterCoro(f: bool): void {
+        this.iterCoro = f;
+    }
+
+    pub modifier func setLastYielded(f: bool): void {
+        this.lastYielded = f;
+    }
+
+    pub modifier func setStepping(f: bool): void {
+        this.stepping = f;
+    }
+
+    pub modifier func setAgClosed(f: bool): void {
+        this.agClosed = f;
+    }
+
+    ## Makes this a step object (GK_CWRAP up) over `target`.
+    pub modifier func setStep(target: Option[PyGen], arg: Value, isClose: bool, inner: Value): void {
+        this.target = target;
+        this.stepArg = arg;
+        this.isClose = isClose;
+        this.inner = inner;
+    }
+
+    pub modifier func setStepState(st: int): void {
+        this.stepState = st;
     }
 }
 

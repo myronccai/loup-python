@@ -5,7 +5,7 @@
 ## function body so the runtime knows which names are local.
 
 from lexer import (Token, SyntaxErr, tokenize, decodeEscapes, hexValue,
-    TK_NAME, TK_INT, TK_FLOAT, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES,
+    TK_NAME, TK_INT, TK_FLOAT, TK_IMAG, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES,
     TK_OP, TK_NEWLINE, TK_INDENT, TK_DEDENT, TK_EOF);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
@@ -65,6 +65,13 @@ class Analyzer {
                 this.stmts(orelse);
             },
             Stmt.For(target, iter, body, orelse, _) => {
+                this.target(target);
+                this.expr(iter);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.AsyncFor(target, iter, body, orelse, _) => {
+                this.flags.add("await");
                 this.target(target);
                 this.expr(iter);
                 this.stmts(body);
@@ -192,20 +199,29 @@ class Analyzer {
                 }
             },
             Stmt.With(items, body, _) => {
-                for (it in items) {
-                    match it {
-                        WithItem.W(ctx, target) => {
-                            this.expr(ctx);
-                            match target {
-                                Some(t) => { this.target(t); },
-                                None => {},
-                            }
-                        },
-                    }
-                }
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.AsyncWith(items, body, _) => {
+                this.flags.add("await");
+                this.withItems(items);
                 this.stmts(body);
             },
             _ => {},
+        }
+    }
+
+    pub func withItems(items: list[WithItem]): void {
+        for (it in items) {
+            match it {
+                WithItem.W(ctx, target) => {
+                    this.expr(ctx);
+                    match target {
+                        Some(t) => { this.target(t); },
+                        None => {},
+                    }
+                },
+            }
         }
     }
 
@@ -299,17 +315,36 @@ class Analyzer {
                 this.expr(b);
                 this.expr(o);
             },
-            Expr.Comp(_, elt, value, gens, _) => {
+            Expr.Comp(kind, elt, value, gens, _) => {
+                let hadAwait = this.flags.contains("await");
                 this.expr(elt);
                 this.optExpr(value);
+                var i = 0;
                 for (g in gens) {
                     match g {
                         CompFor.For(_, iter, ifs) => {
-                            this.expr(iter);
+                            if (i > 0) {
+                                this.expr(iter);
+                            }
+                            this.exprs(ifs);
+                        },
+                        CompFor.AsyncFor(_, iter, ifs) => {
+                            this.flags.add("await");
+                            if (i > 0) {
+                                this.expr(iter);
+                            }
                             this.exprs(ifs);
                         },
                     }
+                    i += 1;
                 }
+                if (kind == COMP_GEN and !hadAwait) {
+                    # An asynchronous generator expression does not suspend
+                    # the code that creates it; only its first iterator runs
+                    # there.
+                    this.flags.remove("await");
+                }
+                this.expr(compIter0(gens));
             },
             Expr.FString(parts) => { this.exprs(parts); },
             Expr.Formatted(v, _, spec) => {
@@ -326,6 +361,10 @@ class Analyzer {
             },
             Expr.YieldFrom(v, _) => {
                 this.flags.add("gen");
+                this.expr(v);
+            },
+            Expr.Await(v, _) => {
+                this.flags.add("await");
                 this.expr(v);
             },
             _ => {},
@@ -375,16 +414,48 @@ class Analyzer {
     }
 }
 
+## The statement can pause its frame: it contains `yield` or `await`
+## (including `async for`, `async with` and asynchronous comprehensions).
 pub func stmtHasYield(s: Stmt): bool {
     let an = Analyzer();
     an.stmt(s);
-    return an.flags.contains("gen");
+    return an.flags.contains("gen") or an.flags.contains("await");
 }
 
 pub func exprHasYield(e: Expr): bool {
     let an = Analyzer();
     an.expr(e);
-    return an.flags.contains("gen");
+    return an.flags.contains("gen") or an.flags.contains("await");
+}
+
+## The first iterator of a comprehension (evaluated in the enclosing code).
+pub func compIter0(gens: list[CompFor]): Expr {
+    match gens[0] {
+        CompFor.For(_, iter, _) => { return iter; },
+        CompFor.AsyncFor(_, iter, _) => { return iter; },
+    }
+}
+
+## The comprehension needs a coroutine frame: it contains `await` or an
+## `async for` clause.
+pub func compIsAsync(elt: Expr, value: Option[Expr], gens: list[CompFor]): bool {
+    let an = Analyzer();
+    an.expr(elt);
+    an.optExpr(value);
+    var i = 0;
+    for (g in gens) {
+        match g {
+            CompFor.For(_, iter, ifs) => {
+                if (i > 0) {
+                    an.expr(iter);
+                }
+                an.exprs(ifs);
+            },
+            CompFor.AsyncFor(_, _, _) => { return true; },
+        }
+        i += 1;
+    }
+    return an.flags.contains("await");
 }
 
 ## Wraps every statement of a generator body that contains `yield` in
@@ -401,6 +472,8 @@ pub func markYields(body: list[Stmt]): list[Stmt] {
             Stmt.While(test, b, o, ln) => Stmt.While(test_ = test, body_ = markYields(b), orelse_ = markYields(o), line_ = ln),
             Stmt.For(t, it, b, o, ln) => Stmt.For(target_ = t, iter_ = it, body_ = markYields(b), orelse_ = markYields(o), line_ = ln),
             Stmt.With(items, b, ln) => Stmt.With(items_ = items, body_ = markYields(b), line_ = ln),
+            Stmt.AsyncFor(t, it, b, o, ln) => Stmt.AsyncFor(target_ = t, iter_ = it, body_ = markYields(b), orelse_ = markYields(o), line_ = ln),
+            Stmt.AsyncWith(items, b, ln) => Stmt.AsyncWith(items_ = items, body_ = markYields(b), line_ = ln),
             Stmt.Match(subj, cases, ln) => {
                 var ncs: list[MatchCase] = [];
                 for (c in cases) {
@@ -433,7 +506,7 @@ pub func markYields(body: list[Stmt]): list[Stmt] {
 pub func makeFuncDef(name: string, params: list[Param], rawBody: list[Stmt], isLambda: bool, line: int): FuncDef {
     let an = Analyzer();
     an.stmts(rawBody);
-    let body = if (an.flags.contains("gen")) { markYields(rawBody) } else { rawBody };
+    let body = if (an.flags.contains("gen") or an.flags.contains("await")) { markYields(rawBody) } else { rawBody };
     var locals: set[string] = {};
     for (p in params) {
         match p {
@@ -465,6 +538,8 @@ pub class Parser {
     var annExprs: list[Expr] = [];
     var p: int = 0;
     let keywords: set[string];
+    ## The positional-only count of the parameter list parsed last.
+    var lastPosOnly: int = 0;
     ## How deep the statement being parsed is inside function bodies, class
     ## bodies and try statements (PEP 810 allows lazy imports in none).
     var funcDepth: int = 0;
@@ -598,17 +673,29 @@ pub class Parser {
 
     modifier func parseStatement(): list[Stmt] {
         let ln = this.line();
-        if (this.atKw("def")) { return [this.parseFuncDef([], ln)]; }
+        if (this.atKw("def")) { return [this.parseFuncDef([], ln, false)]; }
         if (this.atKw("class")) { return [this.parseClassDef([], ln)]; }
         if (this.atKw("if")) { return [this.parseIf()]; }
         if (this.atKw("while")) { return [this.parseWhile()]; }
-        if (this.atKw("for")) { return [this.parseFor()]; }
+        if (this.atKw("for")) { return [this.parseFor(false)]; }
         if (this.atKw("try")) { return [this.parseTry()]; }
-        if (this.atKw("with")) { return [this.parseWith()]; }
+        if (this.atKw("with")) { return [this.parseWith(false)]; }
         if (this.at("@")) { return [this.parseDecorated()]; }
         if (this.atKw("match") and this.isMatchStatement()) { return [this.parseMatch()]; }
         if (this.atKw("async")) {
-            throw SyntaxErr("async functions are not supported by loup-python", this.line());
+            if (this.nextIsKw("def")) {
+                this.advance();
+                return [this.parseFuncDef([], ln, true)];
+            }
+            if (this.nextIsKw("for")) {
+                this.advance();
+                return [this.parseFor(true)];
+            }
+            if (this.nextIsKw("with")) {
+                this.advance();
+                return [this.parseWith(true)];
+            }
+            throw SyntaxErr("invalid syntax", this.line());
         }
         return this.parseSimpleLine();
     }
@@ -1058,7 +1145,7 @@ pub class Parser {
             this.expect("}");
             return Pattern.PMap(keys_ = keys, vals_ = vals, rest_ = rest);
         }
-        if (t.kind == TK_INT or t.kind == TK_FLOAT or t.kind == TK_STRING or this.at("-")) {
+        if (t.kind == TK_INT or t.kind == TK_FLOAT or t.kind == TK_IMAG or t.kind == TK_STRING or this.at("-")) {
             return Pattern.PLit(e_ = this.parseArith(), ident_ = false);
         }
         if (t.kind == TK_NAME) {
@@ -1135,7 +1222,7 @@ pub class Parser {
         return Stmt.While(test_ = test, body_ = body, orelse_ = orelse, line_ = ln);
     }
 
-    modifier func parseFor(): Stmt {
+    modifier func parseFor(isAsync: bool): Stmt {
         let ln = this.line();
         this.advance();
         let target = this.parseTargetList();
@@ -1148,6 +1235,9 @@ pub class Parser {
         if (this.acceptKw("else")) {
             this.expect(":");
             orelse = this.parseSuite();
+        }
+        if (isAsync) {
+            return Stmt.AsyncFor(target_ = target, iter_ = iter, body_ = body, orelse_ = orelse, line_ = ln);
         }
         return Stmt.For(target_ = target, iter_ = iter, body_ = body, orelse_ = orelse, line_ = ln);
     }
@@ -1171,11 +1261,25 @@ pub class Parser {
             var typ: Option[Expr] = None;
             var name = "";
             if (!this.at(":")) {
-                typ = Some(this.parseTest());
-                if (this.acceptKw("as")) {
-                    name = this.expectName();
-                } else if (this.accept(",")) {
-                    throw SyntaxErr("multiple exception types must be parenthesized", this.line());
+                let first = this.parseTest();
+                if (this.at(",")) {
+                    # PEP 758 (3.14): `except A, B:` catches either.
+                    var types: list[Expr] = [first];
+                    while (this.accept(",")) {
+                        if (this.at(":") or this.atKw("as")) {
+                            break;
+                        }
+                        types.push(this.parseTest());
+                    }
+                    if (this.atKw("as")) {
+                        throw SyntaxErr("multiple exception types must be parenthesized when using 'as'", hln);
+                    }
+                    typ = Some(Expr.TupleLit(elts_ = types));
+                } else {
+                    typ = Some(first);
+                    if (this.acceptKw("as")) {
+                        name = this.expectName();
+                    }
                 }
             }
             this.expect(":");
@@ -1198,25 +1302,63 @@ pub class Parser {
         return Stmt.Try(body_ = body, handlers_ = handlers, orelse_ = orelse, finalbody_ = finalbody, line_ = ln);
     }
 
-    modifier func parseWith(): Stmt {
+    modifier func parseWithItem(ln: int): WithItem {
+        let ctx = this.parseTest();
+        var target: Option[Expr] = None;
+        if (this.acceptKw("as")) {
+            let t = this.parseTargetAtom();
+            this.checkTarget(t, ln);
+            target = Some(t);
+        }
+        return WithItem.W(ctx_ = ctx, target_ = target);
+    }
+
+    ## Python 3.10's parenthesized items, `with (a as b, c as d,):`. CPython
+    ## tries this form first; `with (a, b) as c:` and `with (a).b:` are
+    ## expressions, told apart by what follows the `)`.
+    modifier func parseParenWithItems(ln: int): list[WithItem] {
+        let save = this.p;
+        var items: list[WithItem] = [];
+        try {
+            this.advance();
+            while (!this.at(")")) {
+                items.push(this.parseWithItem(ln));
+                if (!this.accept(",")) {
+                    break;
+                }
+            }
+            this.expect(")");
+            if (this.at(":") and items.len() > 0) {
+                return items;
+            }
+        } catch (SyntaxErr as e) {
+            this.p = save;
+            return [];
+        }
+        this.p = save;
+        return [];
+    }
+
+    modifier func parseWith(isAsync: bool): Stmt {
         let ln = this.line();
         this.advance();
         var items: list[WithItem] = [];
-        while (true) {
-            let ctx = this.parseTest();
-            var target: Option[Expr] = None;
-            if (this.acceptKw("as")) {
-                let t = this.parseTargetAtom();
-                this.checkTarget(t, ln);
-                target = Some(t);
-            }
-            items.push(WithItem.W(ctx_ = ctx, target_ = target));
-            if (!this.accept(",")) {
-                break;
+        if (this.at("(")) {
+            items = this.parseParenWithItems(ln);
+        }
+        if (items.len() == 0) {
+            while (true) {
+                items.push(this.parseWithItem(ln));
+                if (!this.accept(",")) {
+                    break;
+                }
             }
         }
         this.expect(":");
         let body = this.parseSuite();
+        if (isAsync) {
+            return Stmt.AsyncWith(items_ = items, body_ = body, line_ = ln);
+        }
         return Stmt.With(items_ = items, body_ = body, line_ = ln);
     }
 
@@ -1228,7 +1370,11 @@ pub class Parser {
             this.expectNewline();
         }
         if (this.atKw("def")) {
-            return this.parseFuncDef(decorators, ln);
+            return this.parseFuncDef(decorators, ln, false);
+        }
+        if (this.atKw("async") and this.nextIsKw("def")) {
+            this.advance();
+            return this.parseFuncDef(decorators, ln, true);
         }
         if (this.atKw("class")) {
             return this.parseClassDef(decorators, ln);
@@ -1236,13 +1382,14 @@ pub class Parser {
         throw SyntaxErr("invalid syntax: expected 'def' or 'class' after decorator", this.line());
     }
 
-    modifier func parseFuncDef(decorators: list[Expr], ln: int): Stmt {
+    modifier func parseFuncDef(decorators: list[Expr], ln: int, isAsync: bool): Stmt {
         this.advance();
         let name = this.expectName();
         this.expect("(");
         this.annNames = [];
         this.annExprs = [];
         let params = this.parseParams(")", true);
+        let posOnly = this.lastPosOnly;
         this.expect(")");
         if (this.accept("->")) {
             let ret = this.parseTest();
@@ -1259,6 +1406,12 @@ pub class Parser {
         if (annNames.len() > 0) {
             safe { fd.setAnnotations(annNames, annExprs); }
         }
+        if (isAsync) {
+            safe { fd.setAsync(true); }
+        }
+        if (posOnly > 0) {
+            safe { fd.setPosOnly(posOnly); }
+        }
         return Stmt.FuncDefS(fd_ = fd, decorators_ = decorators, line_ = ln);
     }
 
@@ -1267,8 +1420,10 @@ pub class Parser {
         var seen: set[string] = {};
         var kwonly = false;
         var sawDefault = false;
+        var posOnly = 0;
         while (!this.at(closer)) {
             if (this.accept("/")) {
+                posOnly = params.len();
                 if (!this.accept(",")) {
                     break;
                 }
@@ -1326,6 +1481,7 @@ pub class Parser {
                 break;
             }
         }
+        this.lastPosOnly = posOnly;
         return params;
     }
 
@@ -1461,9 +1617,13 @@ pub class Parser {
         let ln = this.line();
         this.advance();
         let params = this.parseParams(":", false);
+        let posOnly = this.lastPosOnly;
         this.expect(":");
         let body = if (allowCond) { this.parseTest() } else { this.parseTestNoCond() };
         let fd = makeFuncDef("<lambda>", params, [Stmt.Return(value_ = Some(body), line_ = ln)], true, ln);
+        if (posOnly > 0) {
+            safe { fd.setPosOnly(posOnly); }
+        }
         return Expr.Lambda(fd_ = fd);
     }
 
@@ -1657,7 +1817,15 @@ pub class Parser {
     modifier func parsePower(): Expr {
         let ln = this.line();
         if (this.atKw("await")) {
-            throw SyntaxErr("await is not supported by loup-python", this.line());
+            # power: await_primary ['**' factor]
+            this.advance();
+            let operand = this.parseAtomExpr();
+            let aw = Expr.Await(value_ = operand, line_ = ln);
+            if (this.accept("**")) {
+                let exp1 = this.parseFactor();
+                return Expr.BinOp(op_ = OP_POW, left_ = aw, right_ = exp1, line_ = ln);
+            }
+            return aw;
         }
         let base = this.parseAtomExpr();
         if (this.accept("**")) {
@@ -1705,7 +1873,7 @@ pub class Parser {
                 } else {
                     let ln = this.line();
                     let e = this.parseNamedTest();
-                    if (this.atKw("for")) {
+                    if (this.atCompFor()) {
                         let gens = this.parseCompFor();
                         args.push(Arg.Pos(e_ = Expr.Comp(kind_ = COMP_GEN, elt_ = e, value_ = None, gens_ = gens, line_ = ln)));
                     } else {
@@ -1758,9 +1926,18 @@ pub class Parser {
         return Expr.Slice(lower_ = lower, upper_ = upper, step_ = step);
     }
 
+    ## At `for` or `async for` (a comprehension clause).
+    func atCompFor(): bool {
+        return this.atKw("for") or (this.atKw("async") and this.nextIsKw("for"));
+    }
+
     modifier func parseCompFor(): list[CompFor] {
         var gens: list[CompFor] = [];
-        while (this.atKw("for")) {
+        while (this.atCompFor()) {
+            let isAsync = this.atKw("async");
+            if (isAsync) {
+                this.advance();
+            }
             this.advance();
             let target = this.parseTargetList();
             this.checkTarget(target, this.line());
@@ -1771,7 +1948,11 @@ pub class Parser {
                 this.advance();
                 ifs.push(this.parseTestNoCond());
             }
-            gens.push(CompFor.For(target_ = target, iter_ = iter, ifs_ = ifs));
+            if (isAsync) {
+                gens.push(CompFor.AsyncFor(target_ = target, iter_ = iter, ifs_ = ifs));
+            } else {
+                gens.push(CompFor.For(target_ = target, iter_ = iter, ifs_ = ifs));
+            }
         }
         return gens;
     }
@@ -1797,6 +1978,10 @@ pub class Parser {
             this.advance();
             return Expr.FloatLit(f_ = t.text.to_float());
         }
+        if (t.kind == TK_IMAG) {
+            this.advance();
+            return Expr.ImagLit(f_ = t.text.to_float());
+        }
         if (t.kind == TK_STRING or t.kind == TK_FSTRING or t.kind == TK_RFSTRING or t.kind == TK_BYTES) {
             return this.parseStrings();
         }
@@ -1813,7 +1998,7 @@ pub class Parser {
                 return y;
             }
             let first = this.parseTestOrStar();
-            if (this.atKw("for")) {
+            if (this.atCompFor()) {
                 let gens = this.parseCompFor();
                 this.expect(")");
                 return Expr.Comp(kind_ = COMP_GEN, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
@@ -1841,7 +2026,7 @@ pub class Parser {
                 return Expr.ListLit(elts_ = []);
             }
             let first = this.parseTestOrStar();
-            if (this.atKw("for")) {
+            if (this.atCompFor()) {
                 let gens = this.parseCompFor();
                 this.expect("]");
                 return Expr.Comp(kind_ = COMP_LIST, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
@@ -1873,14 +2058,14 @@ pub class Parser {
         let first = this.parseTestOrStar();
         if (this.accept(":")) {
             let value = this.parseTest();
-            if (this.atKw("for")) {
+            if (this.atCompFor()) {
                 let gens = this.parseCompFor();
                 this.expect("}");
                 return Expr.Comp(kind_ = COMP_DICT, elt_ = first, value_ = Some(value), gens_ = gens, line_ = ln);
             }
             return this.parseDictRest(DictItem.Pair(k_ = first, v_ = value));
         }
-        if (this.atKw("for")) {
+        if (this.atCompFor()) {
             let gens = this.parseCompFor();
             this.expect("}");
             return Expr.Comp(kind_ = COMP_SET, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
@@ -2135,12 +2320,870 @@ pub func parseFString(body: string, raw: bool, line: int): list[Expr] {
     return parts;
 }
 
+## The names a function body uses, for CPython's co_cellvars and
+## co_freevars (scopeVarsOf). `direct` are used by the body itself (list,
+## set and dict comprehensions are inlined, as in CPython 3.12+); `nested`
+## are the free names of the functions, lambdas, generator expressions and
+## class bodies inside it. `outer` holds the locals of the function scopes
+## around the body, the body's own function last.
+pub class NameUses {
+    pub var direct: set[string] = {};
+    pub var nested: set[string] = {};
+    ## The loop variables of the inlined comprehensions, in order (they are
+    ## locals of the function in CPython 3.12+).
+    pub var compVars: list[string] = [];
+    pub let outer: list[set[string]];
+
+    new(outer: list[set[string]]) {
+        this.outer = outer;
+    }
+
+    pub func addNested(names: list[string]): void {
+        for (n in names) {
+            this.nested.add(n);
+        }
+    }
+
+    pub func stmts(body: list[Stmt]): void {
+        for (s in body) {
+            this.stmt(s);
+        }
+    }
+
+    pub func optExpr(e: Option[Expr]): void {
+        match e {
+            Some(x) => { this.expr(x); },
+            None => {},
+        }
+    }
+
+    pub func exprs(es: list[Expr]): void {
+        for (e in es) {
+            this.expr(e);
+        }
+    }
+
+    pub func stmt(s: Stmt): void {
+        match s {
+            Stmt.ExprS(e, _) => { this.expr(e); },
+            Stmt.Assign(targets, value, _) => {
+                this.exprs(targets);
+                this.expr(value);
+            },
+            Stmt.AugAssign(target, _, value, _) => {
+                this.expr(target);
+                this.expr(value);
+            },
+            Stmt.AnnAssign(target, _, value, _) => {
+                this.expr(target);
+                this.optExpr(value);
+            },
+            Stmt.If(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.While(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.For(target, iter, body, orelse, _) => {
+                this.expr(target);
+                this.expr(iter);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.AsyncFor(target, iter, body, orelse, _) => {
+                this.expr(target);
+                this.expr(iter);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.Return(value, _) => { this.optExpr(value); },
+            Stmt.FuncDefS(fd, decorators, _) => {
+                this.exprs(decorators);
+                this.paramDefaults(fd.params);
+                let (_, free, _) = scopeVarsOf(fd, this.outer);
+                this.addNested(free);
+            },
+            Stmt.ClassDefS(cd, decorators, _) => {
+                this.exprs(decorators);
+                this.exprs(cd.bases);
+                for (k in cd.keywords) {
+                    match k {
+                        Arg.Kw(_, x) => { this.expr(x); },
+                        _ => {},
+                    }
+                }
+                # A class body is not a function scope: what it uses without
+                # binding it, and what its methods take from outside, come
+                # from the enclosing functions.
+                let cw = NameUses(this.outer);
+                cw.stmts(cd.body);
+                let an = Analyzer();
+                an.stmts(cd.body);
+                for (n in cw.direct) {
+                    if (!an.assigned.contains(n)) {
+                        this.nested.add(n);
+                    }
+                }
+                for (n in cw.nested) {
+                    this.nested.add(n);
+                }
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.stmts(body);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(typ, name, hbody, _) => {
+                            this.optExpr(typ);
+                            if (name != "") {
+                                this.direct.add(name);
+                            }
+                            this.stmts(hbody);
+                        },
+                    }
+                }
+                this.stmts(orelse);
+                this.stmts(finalbody);
+            },
+            Stmt.Raise(exc, cause, _) => {
+                this.optExpr(exc);
+                this.optExpr(cause);
+            },
+            Stmt.Assert(test, msg, _) => {
+                this.expr(test);
+                this.optExpr(msg);
+            },
+            Stmt.Delete(targets, _) => { this.exprs(targets); },
+            Stmt.With(items, body, _) => {
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.AsyncWith(items, body, _) => {
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.Match(subject, cases, _) => {
+                this.expr(subject);
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(pat, guard, cbody, _) => {
+                            this.pattern(pat);
+                            this.optExpr(guard);
+                            this.stmts(cbody);
+                        },
+                    }
+                }
+            },
+            Stmt.YieldStmt(inner, _) => { this.stmt(inner); },
+            _ => {},
+        }
+    }
+
+    pub func withItems(items: list[WithItem]): void {
+        for (it in items) {
+            match it {
+                WithItem.W(e, target) => {
+                    this.expr(e);
+                    this.optExpr(target);
+                },
+            }
+        }
+    }
+
+    pub func paramDefaults(ps: list[Param]): void {
+        for (p in ps) {
+            match p {
+                Param.P(_, dflt, _) => { this.optExpr(dflt); },
+            }
+        }
+    }
+
+    pub func pattern(pat: Pattern): void {
+        match pat {
+            Pattern.PCapture(name) => { this.direct.add(name); },
+            Pattern.PLit(e, _) => { this.expr(e); },
+            Pattern.PSeq(items) => {
+                for (x in items) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.PStar(name) => {
+                if (name != "") {
+                    this.direct.add(name);
+                }
+            },
+            Pattern.PMap(keys, vals, rest) => {
+                this.exprs(keys);
+                for (x in vals) {
+                    this.pattern(x);
+                }
+                if (rest != "") {
+                    this.direct.add(rest);
+                }
+            },
+            Pattern.PClass(cls, args, _, kwPats) => {
+                this.expr(cls);
+                for (x in args) {
+                    this.pattern(x);
+                }
+                for (x in kwPats) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.POr(alts) => {
+                for (x in alts) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.PAs(inner, name) => {
+                this.pattern(inner);
+                this.direct.add(name);
+            },
+            _ => {},
+        }
+    }
+
+    ## A comprehension: the first iterator belongs to the enclosing code. A
+    ## generator expression is a scope of its own; the other kinds are
+    ## inlined, but their loop variables are still their own.
+    pub func comp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor]): void {
+        this.expr(compIter0(gens));
+        let cw = NameUses(this.outer);
+        let tw = NameUses([]);
+        var i = 0;
+        for (g in gens) {
+            match g {
+                CompFor.For(target, iter, ifs) => {
+                    tw.expr(target);
+                    if (i > 0) {
+                        cw.expr(iter);
+                    }
+                    cw.exprs(ifs);
+                },
+                CompFor.AsyncFor(target, iter, ifs) => {
+                    tw.expr(target);
+                    if (i > 0) {
+                        cw.expr(iter);
+                    }
+                    cw.exprs(ifs);
+                },
+            }
+            i += 1;
+        }
+        cw.expr(elt);
+        cw.optExpr(value);
+        for (n in cw.direct) {
+            if (!tw.direct.contains(n)) {
+                if (kind == COMP_GEN) {
+                    this.nested.add(n);
+                } else {
+                    this.direct.add(n);
+                }
+            }
+        }
+        for (n in cw.nested) {
+            this.nested.add(n);
+        }
+        if (kind != COMP_GEN) {
+            for (n in tw.direct) {
+                if (!this.compVars.contains(n)) {
+                    this.compVars.push(n);
+                }
+            }
+            for (n in cw.compVars) {
+                if (!this.compVars.contains(n)) {
+                    this.compVars.push(n);
+                }
+            }
+        }
+    }
+
+    pub func expr(e: Expr): void {
+        match e {
+            Expr.Name(id, _) => { this.direct.add(id); },
+            Expr.NamedExpr(name, v) => {
+                this.direct.add(name);
+                this.expr(v);
+            },
+            Expr.Lambda(fd) => {
+                this.paramDefaults(fd.params);
+                let (_, free, _) = scopeVarsOf(fd, this.outer);
+                this.addNested(free);
+            },
+            Expr.Comp(kind, elt, value, gens, _) => { this.comp(kind, elt, value, gens); },
+            Expr.BinOp(_, l, r, _) => {
+                this.expr(l);
+                this.expr(r);
+            },
+            Expr.UnaryOp(_, x, _) => { this.expr(x); },
+            Expr.BoolOp(_, values) => { this.exprs(values); },
+            Expr.Compare(left, _, rights, _) => {
+                this.expr(left);
+                this.exprs(rights);
+            },
+            Expr.Call(callee, args, _) => {
+                this.expr(callee);
+                for (a in args) {
+                    match a {
+                        Arg.Pos(x) => { this.expr(x); },
+                        Arg.Star(x) => { this.expr(x); },
+                        Arg.Kw(_, x) => { this.expr(x); },
+                        Arg.DStar(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Attribute(obj, _, _) => { this.expr(obj); },
+            Expr.Subscript(obj, idx, _) => {
+                this.expr(obj);
+                this.expr(idx);
+            },
+            Expr.Slice(lo, up, st) => {
+                this.optExpr(lo);
+                this.optExpr(up);
+                this.optExpr(st);
+            },
+            Expr.ListLit(elts) => { this.exprs(elts); },
+            Expr.TupleLit(elts) => { this.exprs(elts); },
+            Expr.SetLit(elts) => { this.exprs(elts); },
+            Expr.DictLit(items) => {
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            this.expr(k);
+                            this.expr(v);
+                        },
+                        DictItem.Splat(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Starred(v) => { this.expr(v); },
+            Expr.IfExp(test, body, orelse) => {
+                this.expr(test);
+                this.expr(body);
+                this.expr(orelse);
+            },
+            Expr.FString(parts) => { this.exprs(parts); },
+            Expr.Formatted(v, _, spec) => {
+                this.expr(v);
+                this.optExpr(spec);
+            },
+            Expr.Yield(v, _) => { this.optExpr(v); },
+            Expr.YieldFrom(v, _) => { this.expr(v); },
+            Expr.Await(v, _) => { this.expr(v); },
+            _ => {},
+        }
+    }
+}
+
+## The function's cell and free variables, sorted (CPython's co_cellvars
+## and co_freevars), and the loop variables of its inlined comprehensions.
+## `outer` holds the locals of the function scopes that enclose it, as the
+## closure's chain of scopes gives them at run time.
+pub func scopeVarsOf(fd: FuncDef, outer: list[set[string]]): (list[string], list[string], list[string]) {
+    var chain: list[set[string]] = [];
+    for (o in outer) {
+        chain.push(o);
+    }
+    chain.push(fd.locals);
+    let w = NameUses(chain);
+    w.stmts(fd.body);
+    var cells: list[string] = [];
+    for (n in fd.locals) {
+        if (w.nested.contains(n)) {
+            cells.push(n);
+        }
+    }
+    var cands: list[string] = [];
+    for (n in w.direct) {
+        cands.push(n);
+    }
+    for (n in w.nested) {
+        cands.push(n);
+    }
+    for (n in fd.nonlocalsDecl) {
+        cands.push(n);
+    }
+    var free: list[string] = [];
+    for (n in cands) {
+        if (fd.locals.contains(n) or fd.globalsDecl.contains(n) or free.contains(n)) {
+            continue;
+        }
+        for (o in outer) {
+            if (o.contains(n)) {
+                free.push(n);
+                break;
+            }
+        }
+    }
+    return (sortStrings(cells), sortStrings(free), w.compVars);
+}
+
+## xs in ascending order (short lists).
+pub func sortStrings(xs: list[string]): list[string] {
+    var rest: list[string] = [];
+    for (x in xs) {
+        rest.push(x);
+    }
+    var out: list[string] = [];
+    while (rest.len() > 0) {
+        var mi = 0;
+        var i = 1;
+        while (i < rest.len()) {
+            if (rest[i] < rest[mi]) {
+                mi = i;
+            }
+            i += 1;
+        }
+        out.push(rest[mi]);
+        var next: list[string] = [];
+        var j = 0;
+        while (j < rest.len()) {
+            if (j != mi) {
+                next.push(rest[j]);
+            }
+            j += 1;
+        }
+        rest = next;
+    }
+    return out;
+}
+
+## CPython's __static_attributes__ of a class: the names X in `self.X = ...`
+## stores anywhere inside the functions of the class body (nested
+## functions included, nested classes not), sorted. As in CPython, `self`
+## is matched by name.
+pub class SelfStores {
+    pub var names: list[string] = [];
+
+    pub func classBody(body: list[Stmt]): void {
+        for (s in body) {
+            this.classStmt(s);
+        }
+    }
+
+    ## A statement of the class body itself: only its functions count.
+    pub func classStmt(s: Stmt): void {
+        match s {
+            Stmt.FuncDefS(fd, _, _) => { this.stmts(fd.body); },
+            Stmt.If(_, body, orelse, _) => {
+                this.classBody(body);
+                this.classBody(orelse);
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.classBody(body);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(_, _, hbody, _) => { this.classBody(hbody); },
+                    }
+                }
+                this.classBody(orelse);
+                this.classBody(finalbody);
+            },
+            _ => {},
+        }
+    }
+
+    pub func stmts(body: list[Stmt]): void {
+        for (s in body) {
+            this.stmt(s);
+        }
+    }
+
+    pub func stmt(s: Stmt): void {
+        match s {
+            Stmt.Assign(targets, _, _) => {
+                for (t in targets) {
+                    this.target(t);
+                }
+            },
+            Stmt.AugAssign(target, _, _, _) => { this.target(target); },
+            Stmt.AnnAssign(target, _, _, _) => { this.target(target); },
+            Stmt.For(target, _, body, orelse, _) => {
+                this.target(target);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.AsyncFor(target, _, body, orelse, _) => {
+                this.target(target);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.While(_, body, orelse, _) => {
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.If(_, body, orelse, _) => {
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.With(items, body, _) => {
+                this.withTargets(items);
+                this.stmts(body);
+            },
+            Stmt.AsyncWith(items, body, _) => {
+                this.withTargets(items);
+                this.stmts(body);
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.stmts(body);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(_, _, hbody, _) => { this.stmts(hbody); },
+                    }
+                }
+                this.stmts(orelse);
+                this.stmts(finalbody);
+            },
+            Stmt.Match(_, cases, _) => {
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(_, _, cbody, _) => { this.stmts(cbody); },
+                    }
+                }
+            },
+            Stmt.FuncDefS(fd, _, _) => { this.stmts(fd.body); },
+            Stmt.YieldStmt(inner, _) => { this.stmt(inner); },
+            _ => {},
+        }
+    }
+
+    pub func withTargets(items: list[WithItem]): void {
+        for (it in items) {
+            match it {
+                WithItem.W(_, target) => {
+                    match target {
+                        Some(t) => { this.target(t); },
+                        None => {},
+                    }
+                },
+            }
+        }
+    }
+
+    pub func target(t: Expr): void {
+        match t {
+            Expr.Attribute(obj, name, _) => {
+                match obj {
+                    Expr.Name(id, _) => {
+                        if (id == "self" and !this.names.contains(name)) {
+                            this.names.push(name);
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            Expr.TupleLit(elts) => {
+                for (x in elts) {
+                    this.target(x);
+                }
+            },
+            Expr.ListLit(elts) => {
+                for (x in elts) {
+                    this.target(x);
+                }
+            },
+            Expr.Starred(v) => { this.target(v); },
+            _ => {},
+        }
+    }
+}
+
+pub func staticAttrsOf(body: list[Stmt]): list[string] {
+    let w = SelfStores();
+    w.classBody(body);
+    return sortStrings(w.names);
+}
+
+# Where code runs, for AsyncChecker.
+const AC_MODULE: int = 0;
+const AC_CLASS: int = 1;
+const AC_FUNC: int = 2;
+const AC_ASYNC: int = 3;
+
+## Enforces where `await`, `async for`, `async with` and asynchronous
+## comprehensions may appear, and the async-function rules on `yield from`
+## and `return`, with CPython's messages. It runs after parsing because a
+## comprehension is recognised only after its first expression is parsed.
+## `comp` is true inside a list, set or dict comprehension (a generator
+## expression may await anywhere: it becomes an asynchronous one).
+pub class AsyncChecker {
+    pub func stmts(body: list[Stmt], ctx: int, asyncGen: bool): void {
+        for (s in body) {
+            this.stmt(s, ctx, asyncGen);
+        }
+    }
+
+    pub func stmt(s: Stmt, ctx: int, asyncGen: bool): void {
+        match s {
+            Stmt.ExprS(e, _) => { this.expr(e, ctx, false); },
+            Stmt.Assign(targets, value, _) => {
+                this.exprs(targets, ctx, false);
+                this.expr(value, ctx, false);
+            },
+            Stmt.AugAssign(target, _, value, _) => {
+                this.expr(target, ctx, false);
+                this.expr(value, ctx, false);
+            },
+            Stmt.AnnAssign(target, ann, value, _) => {
+                this.expr(target, ctx, false);
+                this.expr(ann, ctx, false);
+                this.optExpr(value, ctx, false);
+            },
+            Stmt.If(test, body, orelse, _) => {
+                this.expr(test, ctx, false);
+                this.stmts(body, ctx, asyncGen);
+                this.stmts(orelse, ctx, asyncGen);
+            },
+            Stmt.While(test, body, orelse, _) => {
+                this.expr(test, ctx, false);
+                this.stmts(body, ctx, asyncGen);
+                this.stmts(orelse, ctx, asyncGen);
+            },
+            Stmt.For(target, iter, body, orelse, _) => {
+                this.expr(target, ctx, false);
+                this.expr(iter, ctx, false);
+                this.stmts(body, ctx, asyncGen);
+                this.stmts(orelse, ctx, asyncGen);
+            },
+            Stmt.AsyncFor(target, iter, body, orelse, line) => {
+                if (ctx != AC_ASYNC) {
+                    throw SyntaxErr("'async for' outside async function", line);
+                }
+                this.expr(target, ctx, false);
+                this.expr(iter, ctx, false);
+                this.stmts(body, ctx, asyncGen);
+                this.stmts(orelse, ctx, asyncGen);
+            },
+            Stmt.Return(value, line) => {
+                match value {
+                    Some(v) => {
+                        if (asyncGen) {
+                            throw SyntaxErr("'return' with value in async generator", line);
+                        }
+                        this.expr(v, ctx, false);
+                    },
+                    None => {},
+                }
+            },
+            Stmt.FuncDefS(fd, decorators, _) => {
+                this.exprs(decorators, ctx, false);
+                this.params(fd.params, ctx);
+                let inner = if (fd.isAsync) { AC_ASYNC } else { AC_FUNC };
+                this.stmts(fd.body, inner, fd.isAsync and fd.isGen);
+            },
+            Stmt.ClassDefS(cd, decorators, _) => {
+                this.exprs(decorators, ctx, false);
+                this.exprs(cd.bases, ctx, false);
+                this.stmts(cd.body, AC_CLASS, false);
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.stmts(body, ctx, asyncGen);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(typ, _, hbody, _) => {
+                            this.optExpr(typ, ctx, false);
+                            this.stmts(hbody, ctx, asyncGen);
+                        },
+                    }
+                }
+                this.stmts(orelse, ctx, asyncGen);
+                this.stmts(finalbody, ctx, asyncGen);
+            },
+            Stmt.Raise(exc, cause, _) => {
+                this.optExpr(exc, ctx, false);
+                this.optExpr(cause, ctx, false);
+            },
+            Stmt.Assert(test, msg, _) => {
+                this.expr(test, ctx, false);
+                this.optExpr(msg, ctx, false);
+            },
+            Stmt.Delete(targets, _) => { this.exprs(targets, ctx, false); },
+            Stmt.With(items, body, _) => {
+                this.withItems(items, ctx);
+                this.stmts(body, ctx, asyncGen);
+            },
+            Stmt.AsyncWith(items, body, line) => {
+                if (ctx != AC_ASYNC) {
+                    throw SyntaxErr("'async with' outside async function", line);
+                }
+                this.withItems(items, ctx);
+                this.stmts(body, ctx, asyncGen);
+            },
+            Stmt.Match(subject, cases, _) => {
+                this.expr(subject, ctx, false);
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(_, guard, cbody, _) => {
+                            this.optExpr(guard, ctx, false);
+                            this.stmts(cbody, ctx, asyncGen);
+                        },
+                    }
+                }
+            },
+            Stmt.YieldStmt(inner, _) => { this.stmt(inner, ctx, asyncGen); },
+            _ => {},
+        }
+    }
+
+    pub func withItems(items: list[WithItem], ctx: int): void {
+        for (it in items) {
+            match it {
+                WithItem.W(e, target) => {
+                    this.expr(e, ctx, false);
+                    this.optExpr(target, ctx, false);
+                },
+            }
+        }
+    }
+
+    pub func params(ps: list[Param], ctx: int): void {
+        for (p in ps) {
+            match p {
+                Param.P(_, dflt, _) => { this.optExpr(dflt, ctx, false); },
+            }
+        }
+    }
+
+    pub func exprs(es: list[Expr], ctx: int, comp: bool): void {
+        for (e in es) {
+            this.expr(e, ctx, comp);
+        }
+    }
+
+    pub func optExpr(e: Option[Expr], ctx: int, comp: bool): void {
+        match e {
+            Some(x) => { this.expr(x, ctx, comp); },
+            None => {},
+        }
+    }
+
+    pub func expr(e: Expr, ctx: int, comp: bool): void {
+        match e {
+            Expr.Await(v, line) => {
+                if (ctx != AC_ASYNC) {
+                    if (comp) {
+                        throw SyntaxErr("asynchronous comprehension outside of an asynchronous function", line);
+                    }
+                    if (ctx == AC_FUNC) {
+                        throw SyntaxErr("'await' outside async function", line);
+                    }
+                    throw SyntaxErr("'await' outside function", line);
+                }
+                this.expr(v, ctx, comp);
+            },
+            Expr.YieldFrom(v, line) => {
+                if (ctx == AC_ASYNC) {
+                    throw SyntaxErr("'yield from' inside async function", line);
+                }
+                this.expr(v, ctx, comp);
+            },
+            Expr.Yield(v, _) => { this.optExpr(v, ctx, comp); },
+            Expr.Comp(kind, elt, value, gens, line) => {
+                this.expr(compIter0(gens), ctx, comp);
+                let isGenExp = kind == COMP_GEN;
+                let ictx = if (isGenExp) { AC_ASYNC } else { ctx };
+                var i = 0;
+                for (g in gens) {
+                    match g {
+                        CompFor.For(target, iter, ifs) => {
+                            this.expr(target, ictx, !isGenExp);
+                            if (i > 0) {
+                                this.expr(iter, ictx, !isGenExp);
+                            }
+                            this.exprs(ifs, ictx, !isGenExp);
+                        },
+                        CompFor.AsyncFor(target, iter, ifs) => {
+                            if (!isGenExp and ctx != AC_ASYNC) {
+                                throw SyntaxErr("asynchronous comprehension outside of an asynchronous function", line);
+                            }
+                            this.expr(target, ictx, !isGenExp);
+                            if (i > 0) {
+                                this.expr(iter, ictx, !isGenExp);
+                            }
+                            this.exprs(ifs, ictx, !isGenExp);
+                        },
+                    }
+                    i += 1;
+                }
+                this.expr(elt, ictx, !isGenExp);
+                this.optExpr(value, ictx, !isGenExp);
+            },
+            Expr.Lambda(fd) => {
+                this.params(fd.params, ctx);
+                this.stmts(fd.body, AC_FUNC, false);
+            },
+            Expr.BinOp(_, l, r, _) => {
+                this.expr(l, ctx, comp);
+                this.expr(r, ctx, comp);
+            },
+            Expr.UnaryOp(_, x, _) => { this.expr(x, ctx, comp); },
+            Expr.BoolOp(_, values) => { this.exprs(values, ctx, comp); },
+            Expr.Compare(left, _, rights, _) => {
+                this.expr(left, ctx, comp);
+                this.exprs(rights, ctx, comp);
+            },
+            Expr.Call(callee, args, _) => {
+                this.expr(callee, ctx, comp);
+                for (a in args) {
+                    match a {
+                        Arg.Pos(x) => { this.expr(x, ctx, comp); },
+                        Arg.Star(x) => { this.expr(x, ctx, comp); },
+                        Arg.Kw(_, x) => { this.expr(x, ctx, comp); },
+                        Arg.DStar(x) => { this.expr(x, ctx, comp); },
+                    }
+                }
+            },
+            Expr.Attribute(obj, _, _) => { this.expr(obj, ctx, comp); },
+            Expr.Subscript(obj, idx, _) => {
+                this.expr(obj, ctx, comp);
+                this.expr(idx, ctx, comp);
+            },
+            Expr.Slice(lo, up, st) => {
+                this.optExpr(lo, ctx, comp);
+                this.optExpr(up, ctx, comp);
+                this.optExpr(st, ctx, comp);
+            },
+            Expr.ListLit(elts) => { this.exprs(elts, ctx, comp); },
+            Expr.TupleLit(elts) => { this.exprs(elts, ctx, comp); },
+            Expr.SetLit(elts) => { this.exprs(elts, ctx, comp); },
+            Expr.DictLit(items) => {
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            this.expr(k, ctx, comp);
+                            this.expr(v, ctx, comp);
+                        },
+                        DictItem.Splat(x) => { this.expr(x, ctx, comp); },
+                    }
+                }
+            },
+            Expr.Starred(v) => { this.expr(v, ctx, comp); },
+            Expr.IfExp(test, body, orelse) => {
+                this.expr(test, ctx, comp);
+                this.expr(body, ctx, comp);
+                this.expr(orelse, ctx, comp);
+            },
+            Expr.FString(parts) => { this.exprs(parts, ctx, comp); },
+            Expr.Formatted(v, _, spec) => {
+                this.expr(v, ctx, comp);
+                this.optExpr(spec, ctx, comp);
+            },
+            Expr.NamedExpr(_, v) => { this.expr(v, ctx, comp); },
+            _ => {},
+        }
+    }
+}
+
 pub func parseProgram(text: string, filename: string): Module {
     let toks = tokenize(text);
     let ps = Parser(toks);
     var body: list[Stmt] = [];
     safe {
         body = ps.parseModule();
+        AsyncChecker().stmts(body, AC_MODULE, false);
     }
     return Module(body = body, filename = filename);
 }

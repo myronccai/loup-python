@@ -11,7 +11,7 @@ class Error(Exception):
 
 error = Error
 
-_ATOMIC = (type(None), int, float, bool, str, type, range,
+_ATOMIC = (type(None), int, float, bool, complex, str, bytes, type, range,
            type(len), type(Ellipsis), type(NotImplemented))
 
 
@@ -107,7 +107,7 @@ def copy(x: object) -> object:
     if _is_atomic(x=x):
         return x
     cls = type(x)
-    if cls in (list, dict, set):
+    if cls in (list, dict, set, bytearray):
         result = x.copy()
         return result
     if cls in (tuple, frozenset):
@@ -143,6 +143,10 @@ def deepcopy(x: object, memo: object = None, _nil: object = None) -> object:
     if _is_atomic(x=x):
         return x
     cls = type(x)
+    if cls is bytearray:
+        result = bytearray(x)
+        memo[key] = result
+        return result
     if cls is list:
         result = []
         memo[key] = result

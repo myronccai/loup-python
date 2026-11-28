@@ -1,0 +1,50 @@
+coroutine <coroutine object main main main
+False None False
+30
+reuse -> RuntimeError: cannot reuse already awaited coroutine
+Holder.method 8
+await int -> TypeError: 'int' object can't be awaited
+await generator -> TypeError: 'generator' object can't be awaited
+await non-iterator -> TypeError: BadAwait.__await__() must return an iterator, not int
+await returns coroutine -> TypeError: CoroAwait.__await__() must return an iterator, not coroutine
+  first: pause
+await custom -> ('resumed with', 7)
+await list iterator -> [1, 2, None]
+send non-None first -> TypeError: can't send non-None value to a just-started coroutine
+iter(coroutine) -> TypeError: 'coroutine' object is not iterable
+next(coroutine) -> TypeError: 'coroutine' object is not an iterator
+raise StopIteration -> RuntimeError: coroutine raised StopIteration
+close ignored -> StopIteration: 
+close while awaiting -> None
+throw -> ValueError: boom
+throw unstarted -> KeyError: 'k'
+coroutine_wrapper True
+wrapper next -> StopIteration: 5
+  first: legacy-pause
+types.coroutine -> L
+function coroutine True
+{'A': ('a', 6), 'B': ('bb', 12)}
+['A:a0', 'B:bb0', 'A:a1', 'B:bb1', 'B:bb2']
+middle caught 'deep'
+wait generator
+['cleanup'] None
+thrown through: stop ['cleanup', 'cleanup']
+(1, 2, (), [])
+(3, 4, (), [('z', 5)])
+{'a': 6, 'b': 7}
+{8, 9}
+x=10 y=  11
+[2, 3, 4]
+[0, 1, 9]
+24
+-2
+9
+-4
+2
+0
+(6, {'k': 15})
+('raised', (13,))
+('assert', (14,))
+('while', 3)
+31 ['exprs:v1', 'exprs:v2', 'exprs:v3', 'exprs:v5']
+--- exit 0

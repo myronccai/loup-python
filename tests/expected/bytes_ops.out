@@ -1,0 +1,108 @@
+b'plain' b'q"uote' b"it's" b'both\'"' b'\\d+\\n' b'\x00\x7f\x80\xff' b'\t\n\r\\' b'A\x00' b'\\u00e9'
+b'concat' b'' b'x' b'f' b'f' b'a'|b'b' <class 'bytes'> <class 'bytearray'>
+SyntaxError: bytes can only contain ASCII literal characters
+SyntaxError: (value error) invalid \x escape at position 0
+SyntaxError: cannot mix bytes and nonbytes literals
+11 104 100 b'ell' b'dlrow olleh' b'hlwl' [104, 101, 108] True True True None
+b'hello world!' b'hello worldhello world' b'ababab' b'' True True False True
+True True True [b'a', b'ab', b'b'] 122 97 3
+True {b'k': 1, 'k': 2} {b'a'} 2 97 False True
+[97, 98, 99] [99, 98, 97] (120, 121) True {97: None, 98: None}
+(195, b'b', b'AB', b'litab') (199, bytearray(b'd'), bytearray(b'CD'), b'litcd')
+[b'a', b'b', b'', b'c'] [b'a', b'b,c'] [b'a', b'b'] [b'a', b'b '] [b' a', b'b'] [b'a  b'] [b'a,b', b'c'] [b'x y', b'z']
+b'pad' b'hi' b'l' b'r' b'c' [b'a', b'b', b'c', b'd'] [b'a\n', b'b\n']
+b'HELLO' b'hello' b'hELLO' b'Hello World' b'Hello' b'\xe9A'
+True True True True True True True False False
+2 3 2 1 3 2 2 3
+True True True b'heLLo' b'heLlo'
+(b'a', b'=', b'b=c') (b'a=b', b'=', b'c') (b'abc', b'', b'') b'x' b'x'
+b'**ab**' b'ab  ' b'00ab' b'-007' b'a   b' b'a, b'
+000fff 0102:0304 0102-03 b'\xde\xad\xbe\xef' bytearray(b'\x00\xff')
+256 b'xxyyzz' b'ac' b'heo'
+bytearray(b'Abcdefgh!') 9 98 bytearray(b'bc') bytearray bytearray(b'ABCDEFGH!') bytearray True b'Abcdefgh!'
+33 65 bytearray(b'bcdefgh') [bytearray(b'bc'), bytearray(b'efgh')]
+bytearray(b'XYZdf') bytearray(b'XYZdf') 1 1
+bytearray(b'fdZYX')
+bytearray(b'') 0
+bytearray(b'xyxyxy') bytearray(b'\x00\x00\x00') bytearray(b'qr') b'qr'
+bytearray(b'a1b3c5d7e9')
+b'' b'\x00\x00\x00' b'AB\xff' b'\x00\x01\x02' b'copy' b'ba' b'\xc3\xa9\xe2\x82\xac' b'x'
+bytearray(b'') bytearray(b'\x01\x02') bytearray(b'h\xe9') b'\x01\x02' b'\x03'
+b'custom' b'sub' Sub True 3 98 [b'a', b'b']
+b'h\xc3\xa9llo \xe2\x82\xac' b'h\xc3\xa9llo \xe2\x82\xac' b'abc' b'\xe9' b'\xc3\xa9' b'x'
+b'\xff\xfeh\x00i\x00' b'h\x00i\x00' b'\x00h\x00i' b'=\xd8\x00\xde' b'\xff\xfe\x00\x00h\x00\x00\x00i\x00\x00\x00' b'\xef\xbb\xbfa'
+héllo é h h x é
+😀 😀€ é 😀
+a�b ab \xff �
+b'??x' b'x' b'&#233;&#8364;' b'\xe9\\u20ac\\U0001f600'
+UnicodeDecodeError utf-8 b'ab\xff' 2 3 invalid start byte True
+UnicodeEncodeError ascii aé€ 1 3 ordinal not in range(128)
+'utf-8' codec can't decode bytes in position 0-1: boom
+b'\x04\x00' b'\x00\x04' b'' b'\xff\xfe' b'\xff' b'\x01\x00\x00\x00\x00\x00\x00\x00\x00'
+1024 1024 -2 65536 4722366482869645213696
+b'one and two' b'42| 3.14|ff|A|z' b"'\\xe9'" b"b'x'" b'v' b'ab  |'
+BufferedWriter 256 6
+bytes 262 b'\x00\x01\x02\x03' b'\nline\n' True
+BufferedReader b'\x00\x01' b'\x08\t\n' [b'\xfd\xfe\xff\n', b'ine\n', b'tail']
+b'\xc3\xa9\xe2\x82\xac\n'
+BytesIO b'first\n' b'second' b'first\nsecond'
+b'xyz'
+{'a': [1, 'é']} [1] True
+bytes + str -> TypeError: can't concat str to bytes
+str + bytes -> TypeError: can only concatenate str (not "bytes") to str
+bytes * str -> TypeError: can't multiply sequence by non-int of type 'str'
+index range -> IndexError: index out of range
+bytearray index range -> IndexError: bytearray index out of range
+bytes from str -> TypeError: string argument without an encoding
+encoding without str -> TypeError: encoding without a string argument
+negative count -> ValueError: negative count
+bytes item range -> ValueError: bytes must be in range(0, 256)
+bytearray item range -> ValueError: byte must be in range(0, 256)
+bytes from float -> TypeError: cannot convert 'float' object to bytes
+bytes from str item -> TypeError: 'str' object cannot be interpreted as an integer
+set item range -> ValueError: byte must be in range(0, 256)
+slice assign int -> TypeError: can assign only bytes, buffers, or iterables of ints in range(0, 256)
+append str -> TypeError: 'str' object cannot be interpreted as an integer
+extend str -> TypeError: expected iterable of integers; got: 'str'
+pop empty -> IndexError: pop from empty bytearray
+remove missing -> ValueError: value not found in bytearray
+hash bytearray -> TypeError: unhashable type: 'bytearray'
+bytearray key -> TypeError: cannot use 'bytearray' as a dict key (unhashable type: 'bytearray')
+list key -> TypeError: cannot use 'list' as a dict key (unhashable type: 'list')
+tuple of list key -> TypeError: cannot use 'tuple' as a dict key (unhashable type: 'list')
+list in set -> TypeError: cannot use 'list' as a set element (unhashable type: 'list')
+in str -> TypeError: a bytes-like object is required, not 'str'
+in range -> ValueError: byte must be in range(0, 256)
+find str -> TypeError: argument should be integer or bytes-like object, not 'str'
+startswith str -> TypeError: startswith first arg must be bytes or a tuple of bytes, not str
+replace str -> TypeError: a bytes-like object is required, not 'str'
+join str -> TypeError: sequence item 0: expected a bytes-like object, str found
+center fill -> TypeError: center() argument 2 must be a byte string of length 1, not str
+index missing -> ValueError: subsection not found
+fromhex bad -> ValueError: non-hexadecimal number found in fromhex() arg at position 1
+fromhex odd -> ValueError: fromhex() arg must contain an even number of hexadecimal digits
+decode bad -> UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+decode cut -> UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
+decode continuation -> UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
+decode ascii -> UnicodeDecodeError: 'ascii' codec can't decode byte 0x80 in position 1: ordinal not in range(128)
+decode utf-16 odd -> UnicodeDecodeError: 'utf-16-le' codec can't decode byte 0x61 in position 0: truncated data
+encode ascii -> UnicodeEncodeError: 'ascii' codec can't encode character '\xe9' in position 0: ordinal not in range(128)
+encode run -> UnicodeEncodeError: 'latin-1' codec can't encode characters in position 1-2: ordinal not in range(256)
+unknown codec -> LookupError: unknown encoding: nope
+unknown handler -> LookupError: unknown error handler name 'bogus'
+decode str -> TypeError: decoding str is not supported
+str decode -> AttributeError: 'str' object has no attribute 'decode'
+to_bytes overflow -> OverflowError: int too big to convert
+to_bytes negative -> OverflowError: can't convert negative int to unsigned
+to_bytes order -> ValueError: byteorder must be either 'little' or 'big'
+format %s str -> TypeError: format argument: %b requires a bytes-like object, or an object that implements __bytes__, not str
+format extra -> TypeError: not all arguments converted during bytes formatting (required 1, got 2)
+write str to binary -> TypeError: a bytes-like object is required, not 'str'
+write bytes to text -> TypeError: string argument expected, got 'bytes'
+ord bytes -> TypeError: ord() expected a character, but string of length 2 found
+b'hi there' B 104 b'HI THERE' bytes b'hi there!' [b'hi', b'there'] b'hi' B
+1 True b'hi there' True
+BA(b'Xyz') BA(b'Xyz') BA 3 bytearray(b'XYZ') b'Xyz'
+bytearray(b'c') [b'd', bytearray(b'e')] b'f' 1j
+A {97: 98} {'a': 0, 'b': 0} D False
+--- exit 0

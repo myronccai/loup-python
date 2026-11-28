@@ -16,6 +16,8 @@ pub const TK_NEWLINE: int = 9;
 pub const TK_INDENT: int = 10;
 pub const TK_DEDENT: int = 11;
 pub const TK_EOF: int = 12;
+## An imaginary literal; the text is the number without its j.
+pub const TK_IMAG: int = 13;
 
 pub struct Token {
     pub kind: int;
@@ -112,6 +114,58 @@ pub func decodeEscapes(body: string, line: int): string {
                 k += 1;
             }
             out.push(codePointToString(v));
+        } else {
+            out.push("\\");
+            out.push(e);
+        }
+    }
+    return out.join("");
+}
+
+## Decodes the backslash escapes of a non-raw bytes literal: as for str,
+## except that \u, \U and \N are not escapes and an octal escape keeps its
+## low eight bits.
+pub func decodeBytesEscapes(body: string, line: int): string {
+    let cs = body.chars();
+    let n = cs.len();
+    var out: list[string] = [];
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        if (c != "\\" or i + 1 >= n) {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let at = i;
+        let e = cs[i + 1];
+        i += 2;
+        if (e == "n") { out.push("\n"); }
+        else if (e == "t") { out.push("\t"); }
+        else if (e == "r") { out.push("\r"); }
+        else if (e == "\\") { out.push("\\"); }
+        else if (e == "'") { out.push("'"); }
+        else if (e == "\"") { out.push("\""); }
+        else if (e == "\n") { }
+        else if (e == "a") { out.push(codePointToString(7)); }
+        else if (e == "b") { out.push(codePointToString(8)); }
+        else if (e == "f") { out.push(codePointToString(12)); }
+        else if (e == "v") { out.push(codePointToString(11)); }
+        else if (e >= "0" and e <= "7") {
+            var v = hexValue(e);
+            var k = 0;
+            while (k < 2 and i < n and cs[i] >= "0" and cs[i] <= "7") {
+                v = v * 8 + hexValue(cs[i]);
+                i += 1;
+                k += 1;
+            }
+            out.push(codePointToString(v % 256));
+        } else if (e == "x") {
+            if (i + 1 >= n or !isHexDigit(cs[i]) or !isHexDigit(cs[i + 1])) {
+                throw SyntaxErr(i"(value error) invalid \\x escape at position {$ at $}", line);
+            }
+            out.push(codePointToString(hexValue(cs[i]) * 16 + hexValue(cs[i + 1])));
+            i += 2;
         } else {
             out.push("\\");
             out.push(e);
@@ -329,10 +383,13 @@ pub class Lexer {
                 this.pos = save;
             }
         }
-        if (this.pos < n and (this.src[this.pos] == "j" or this.src[this.pos] == "J")) {
-            throw SyntaxErr("complex numbers are not supported by loup-python", this.line);
-        }
         let joined = text.join("");
+        if (this.pos < n and (this.src[this.pos] == "j" or this.src[this.pos] == "J")) {
+            this.pos += 1;
+            let it = if (joined.startsWith(".")) { "0" + joined } else { joined };
+            this.emit(TK_IMAG, it.replace("_", ""), this.line);
+            return;
+        }
         if (isFloat) {
             let t = if (joined.startsWith(".")) { "0" + joined } else { joined };
             this.emit(TK_FLOAT, t, this.line);
@@ -425,10 +482,22 @@ pub class Lexer {
             this.emit(kind, text, startLine);
             return;
         }
+        if (isB) {
+            for (ch in text.chars()) {
+                if (ch > "\u{7f}") {
+                    throw SyntaxErr("bytes can only contain ASCII literal characters", startLine);
+                }
+            }
+            if (!raw) {
+                text = decodeBytesEscapes(text, startLine);
+            }
+            this.emit(TK_BYTES, text, startLine);
+            return;
+        }
         if (!raw) {
             text = decodeEscapes(text, startLine);
         }
-        let kind = if (isB) { TK_BYTES } else { TK_STRING };
+        let kind = TK_STRING;
         this.emit(kind, text, startLine);
     }
 

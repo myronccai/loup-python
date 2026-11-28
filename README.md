@@ -37,10 +37,13 @@ walker.
   - Functions: closures, `nonlocal`/`global`, default, keyword-only and
     positional-only parameters, `*args`/`**kwargs`, decorators, lambdas.
   - Classes: multiple inheritance with C3 MRO, `super()`, properties,
-    descriptors, `__slots__`, `__init_subclass__`, `__class_getitem__`,
+    descriptors, `__slots__`, metaclasses, `__init_subclass__`, `__class_getitem__`,
     `__mro_entries__`, operator overloading.
   - Generators (`send`, `throw`, `close`, `yield from`), comprehensions and
     generator expressions.
+  - Coroutines and async generators: `async def`, `await`, `async for`,
+    `async with`, asynchronous comprehensions, `aiter`/`anext` (no
+    `asyncio` event loop yet).
   - Exceptions with chaining (`from`, `__cause__`, `__context__`) and
     CPython-style tracebacks.
   - `with`, `match` (structural pattern matching), the walrus operator,
@@ -50,10 +53,15 @@ walker.
 - **Types**
   - `int` has arbitrary precision. CPython's `float` division, modulo, `repr`
     and hash are reproduced, and int/float comparisons are exact.
+  - `complex`, with CPython 3.14's arithmetic, repr, hash and string
+    syntax.
+  - `bytes` and `bytearray`, with every method, `str.encode` and
+    `bytes.decode` (UTF-8, UTF-16, UTF-32, ASCII, Latin-1), and binary
+    files and `io.BytesIO`.
   - Also `str`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `slice`
     and `bool`, plus the builtin exception hierarchy.
-- **Native modules** (written in Loup): `math`, `sys`, `time`, and the private
-  helpers `_random`, `_os`, `_io` and `_regex`.
+- **Native modules** (written in Loup): `builtins`, `math`, `sys`, `time`, and
+  the private helpers `_random`, `_os`, `_io` and `_regex`.
 - **Loup extension modules**: Python code can import modules written in Loup
   and call them like any Python module. Plain typed Loup functions and
   classes get generated bindings, and a low-level interface covers the rest
@@ -71,7 +79,8 @@ walker.
   | `functools`, `itertools`, `operator` | Most of each module |
   | `json` | `dumps`/`loads`/`dump`/`load` with CPython's formatting and error messages |
   | `random` | Mersenne Twister: same sequences as CPython for int seeds |
-  | `heapq`, `bisect`, `copy`, `abc`, `types`, `string`, `textwrap` | |
+  | `heapq`, `bisect`, `copy`, `abc`, `string`, `textwrap` | |
+  | `types`, `_types` | Every type of CPython's `types` module; CPython's own `types.py` also imports over this `_types` |
   | `warnings` | Filters, `catch_warnings`, `@deprecated`; CPython's output format and default filters |
   | `os`, `os.path` (`posixpath`), `io` | Files, directories and environment variables. No process control and no `stat` |
   | `__future__` | |
@@ -81,9 +90,8 @@ The full list of behaviors and known differences is in
 
 ## What does not work
 
-- `async`/`await` and `except*`.
-- `bytes`, `bytearray` and `complex`. A `b"..."` literal is read as `str`.
-- Metaclasses: `metaclass=` is accepted and ignored.
+- `except*` and `memoryview`.
+- Codecs other than UTF-8, UTF-16, UTF-32, ASCII and Latin-1.
 - Modules not in the list above, such as `datetime`, `pathlib`, `argparse`,
   `subprocess` and `threading`.
 - Speed. Native builds are about 3 to 10 times slower than CPython on
@@ -116,12 +124,14 @@ three runs; execution rows time the workload inside the script.
 | The same loop inside a function | 4.1 ms | 3.0 ms | 15 ms | ~4x |
 | Counting 18k words in a dict | 2.1 ms | 1.8 ms | 11 ms | ~5.5x |
 | Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 5.1 ms | 4.5 ms | 48 ms | ~9.5x |
+| Coroutines: 100k `await`s of an `async def` call | 7.6 ms | 6.6 ms | 145 ms | ~19x |
 | `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.18 ms | | 1.3 ms | ~7x |
 | Startup: `print(1)` | 15 ms | 12 ms | 2.6 ms | faster |
 | Startup with `import typing, dataclasses, enum, collections` | 26 ms | 17 ms | 37 ms | ~1.4x |
 
-Generators are slowest because their yield-free statements still run on
-the tree walker. Most of the remaining time is in Loup's runtime (an
+Generators and coroutines are slowest because their yield-free statements
+still run on the tree walker, and each coroutine call creates a frame
+object. Most of the remaining time is in Loup's runtime (an
 allocation for every int, atomic reference counts, an address registry)
 rather than in the interpreter's own code; see
 [usersguide/loup-notes.md](usersguide/loup-notes.md) #19 and #24. Under

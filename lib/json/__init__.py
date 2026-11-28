@@ -56,6 +56,9 @@ def loads(s: str, *, cls: object = None, object_hook: object = None, parse_float
         :returns: The value.
         :raises: JSONDecodeError
     """
+    if isinstance(s, (bytes, bytearray)):
+        encoding = detect_encoding(b=s)
+        s = s.decode(encoding, "surrogatepass")
     if not isinstance(s, str):
         err_msg = f"the JSON object must be str, bytes or bytearray, not {type(s).__name__}"
         raise TypeError(err_msg)
@@ -65,6 +68,36 @@ def loads(s: str, *, cls: object = None, object_hook: object = None, parse_float
                   parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
     result = decoder.decode(s)
     return result
+
+
+def detect_encoding(b: bytes) -> str:
+    """
+        The encoding of a JSON document given as bytes, from its BOM or the
+        zero bytes of its first characters (RFC 8259 and 4627).
+
+        :param b: The document.
+
+        :returns: The codec name.
+    """
+    if b.startswith((b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00")):
+        return "utf-32"
+    if b.startswith((b"\xfe\xff", b"\xff\xfe")):
+        return "utf-16"
+    if b.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    if len(b) >= 4:
+        if b[0] == 0:
+            result = "utf-16-be" if b[1] != 0 else "utf-32-be"
+            return result
+        if b[1] == 0:
+            result = "utf-16-le" if b[2] != 0 or b[3] != 0 else "utf-32-le"
+            return result
+    elif len(b) == 2:
+        if b[0] == 0:
+            return "utf-16-be"
+        if b[1] == 0:
+            return "utf-16-le"
+    return "utf-8"
 
 
 def load(fp: object, **kwargs: object) -> object:

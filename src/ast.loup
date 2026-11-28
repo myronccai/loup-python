@@ -56,6 +56,8 @@ pub enum Expr {
     IntLit(v_: int),
     BigLit(digits_: string),
     FloatLit(f_: float),
+    ## An imaginary literal (`2.5j`): complex(0, f_).
+    ImagLit(f_: float),
     StrLit(s_: string),
     BytesLit(s_: string),
     NoneLit,
@@ -83,6 +85,8 @@ pub enum Expr {
     NamedExpr(name_: string, value_: Expr),
     Yield(value_: Option[Expr], line_: int),
     YieldFrom(value_: Expr, line_: int),
+    ## `await value` (async functions only; parser.checkAsync enforces it).
+    Await(value_: Expr, line_: int),
 }
 
 pub enum Arg {
@@ -99,6 +103,8 @@ pub enum DictItem {
 
 pub enum CompFor {
     For(target_: Expr, iter_: Expr, ifs_: list[Expr]),
+    ## `async for` in a comprehension.
+    AsyncFor(target_: Expr, iter_: Expr, ifs_: list[Expr]),
 }
 
 pub enum Param {
@@ -162,6 +168,8 @@ pub enum Stmt {
     Assert(test_: Expr, msg_: Option[Expr], line_: int),
     Delete(targets_: list[Expr], line_: int),
     With(items_: list[WithItem], body_: list[Stmt], line_: int),
+    AsyncFor(target_: Expr, iter_: Expr, body_: list[Stmt], orelse_: list[Stmt], line_: int),
+    AsyncWith(items_: list[WithItem], body_: list[Stmt], line_: int),
     Match(subject_: Expr, cases_: list[MatchCase], line_: int),
     ## Generator bodies only: a statement that contains `yield` somewhere in it
     ## (compound statements have their own bodies marked the same way).
@@ -190,6 +198,13 @@ pub class FuncDef {
     pub var vmIdx: int = 0;
     ## Generator functions: 0 = not compiled yet, k > 0 = Interp.genCodes[k - 1].
     pub var genIdx: int = 0;
+    ## `async def`: calling it makes a coroutine, or an async generator when
+    ## isGen is also set.
+    pub var isAsync: bool = false;
+    ## How many leading parameters are positional-only (before `/`).
+    pub var posOnly: int = 0;
+    ## 0 = no code object made yet, k > 0 = Interp.funcCodes[k - 1].
+    pub var codeIdx: int = 0;
 
     pub modifier func setAnnotations(names: list[string], exprs: list[Expr]): void {
         this.annNames = names;
@@ -203,6 +218,18 @@ pub class FuncDef {
     pub modifier func setGenIdx(k: int): void {
         this.genIdx = k;
     }
+
+    pub modifier func setAsync(a: bool): void {
+        this.isAsync = a;
+    }
+
+    pub modifier func setPosOnly(n: int): void {
+        this.posOnly = n;
+    }
+
+    pub modifier func setCodeIdx(k: int): void {
+        this.codeIdx = k;
+    }
 }
 
 pub class ClassDef {
@@ -211,6 +238,14 @@ pub class ClassDef {
     pub let keywords: list[Arg];
     pub let body: list[Stmt];
     pub let line: int;
+    ## __static_attributes__, worked out on the first run of the statement.
+    pub var staticAttrs: list[string] = [];
+    pub var staticDone: bool = false;
+
+    pub modifier func setStaticAttrs(names: list[string]): void {
+        this.staticAttrs = names;
+        this.staticDone = true;
+    }
 }
 
 ## The parsed program: its statements and the file name used in tracebacks.

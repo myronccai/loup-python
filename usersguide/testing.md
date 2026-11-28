@@ -68,14 +68,20 @@ extension.
 
 | Case | Covers |
 |---|---|
+| `async_coroutines` | Coroutines: `await` on coroutines, `__await__` objects and `types.coroutine` generators, `send`/`throw`/`close`, `coroutine_wrapper`, the errors and messages, a round-robin scheduler, `await` inside every kind of expression and statement in CPython's order |
+| `async_iteration` | Async generators (`asend`, `athrow`, `aclose`), `async for`, `async with` (also parenthesized, like plain `with`), asynchronous comprehensions and generator expressions, `aiter`/`anext`, the protocol errors, and the async SyntaxErrors |
 | `builtins_misc` | Builtin functions, `print`, `sorted`, `format`, `iter`/`next`, … |
 | `classes` | Inheritance, MRO, `super`, properties, descriptors, slots, dunders |
 | `closures_scope` | Closures, `global`/`nonlocal`, LEGB |
+| `code_objects` | Functions' `__code__` (scope analysis for `co_cellvars`/`co_freevars`, flags, `replace`, assignment), positional-only binding and its errors, `__defaults__`/`__kwdefaults__`, the `types`/`_types` types and `MappingProxyType`, the `builtins` module, class `__qualname__`, PEP 758 |
+| `bytes_ops` | bytes and bytearray: literals, operators, every method, constructors, the codecs and their errors, `int.to_bytes`/`from_bytes`, `%`-formatting, binary files, `io.BytesIO`, `json.loads` of bytes, and 3.15's unhashable-key messages |
+| `complex_numbers` | The complex type: literals, signed-zero reprs, mixed-mode arithmetic, division, powers and their overflow, hashes, the constructor's string syntax, `format()`, errors |
 | `collections_ops` | `list`, `tuple`, `dict`, `set` operations and errors |
 | `exceptions` | Raising, chaining, `finally`, tracebacks, exception attributes |
 | `generator_frames` | Generators as paused frames: `try`/`finally`/`with` around `yield`, `break`/`continue`/`return` through cleanup, `close`/`throw` (also through `yield from`), `match`, PEP 479, `yield` inside expressions |
 | `generators` | `send`/`throw`/`close`, `yield from`, generator expressions |
 | `imports_local` | Local modules, packages, relative imports, `sys.modules` |
+| `lazy_imports` | PEP 810 lazy imports: when a name resolves and is rebound, packages and submodules, failures and retries, `resolve()`, `types.LazyImportType`, the SyntaxErrors |
 | `lib_abc` | `abc`, `collections.abc` structural checks and mixins, `UserDict`/`UserList`/`UserString`, `compile` |
 | `lib_collections` | `deque`, `Counter`, `OrderedDict`, `defaultdict`, `namedtuple`, `ChainMap` |
 | `lib_dataclasses` | `dataclasses` |
@@ -85,6 +91,7 @@ extension.
 | `loup_extensions` | The Loup extension interface (`_loupext_demo`, src/ext/loupext_demo.loup): argument binding and its errors, conversions, callbacks, exceptions both ways, an extension type |
 | `loup_ext_bindings` | Generated bindings of plain Loup (`_loupext_api`, src/ext/loupext_api.loup): functions, defaults, `Option` and `list` types, a bound class |
 | `match_stmt` | Structural pattern matching |
+| `metaclasses` | Metaclasses: `__prepare__` namespaces, `__new__`/`__init__`/`__call__` order, inheritance and conflicts, metaclass methods and properties, hooks on the class, function metaclasses, singletons, `__instancecheck__`/`__subclasscheck__`; `abc` and `enum` on real metaclasses; `__static_attributes__`; the descriptor protocol |
 | `math_random` | `math`, `random` |
 | `numeric` | Big ints, float formatting and hashing, exact int/float comparison |
 | `strings` | `str` methods, formatting, f-strings |
@@ -109,7 +116,9 @@ a probe passes, turn the interesting part into a golden case.
 ## Regex fuzzing
 
 `tools/fuzz_regex.py` generates random patterns from a grammar of the
-supported syntax. The grammar covers:
+supported syntax. The grammar covers: It runs the native build (`--bin PATH`, default `build/loup-python`), or the
+sources under `loup run` with `--loup PATH`, which must be the self-hosted
+driver: it never falls back to Stage0.
 
 - classes, anchors and word boundaries;
 - greedy, lazy and possessive quantifiers;
@@ -122,7 +131,7 @@ loup-python, comparing `finditer` spans, groups, `lastindex`, `fullmatch`,
 `sub` and `split`, and reports every differing line.
 
 ```sh
-python3 tools/fuzz_regex.py --seed 1 --count 150             # one batch
+python3 tools/fuzz_regex.py --seed 1 --count 150             # one batch, on build/loup-python
 python3 tools/fuzz_regex.py --seed 7 --depth 3 --keep /tmp/fz  # keep the script and outputs
 python3 tools/fuzz_regex.py --loup /path/to/loup-bootstrap     # another toolchain
 ```

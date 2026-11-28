@@ -10,11 +10,12 @@
 ## compile to generator-mode code (compiler.loup) that Interp.genRun runs
 ## until the next yield, saving the frame in the PyGen.
 
-from values import (Value, vget, OK_SCOPED, VmStack, PyLazyImport, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+from values import (Value, vget, OK_SCOPED, VmStack, PyLazyImport, PyFuncCode, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
     PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
     PyWrapper, PySuper, PyGen, CodeObj, BigInt, SC_MODULE, SC_FUNC, SC_CLASS, SC_COMP,
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
-    BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT);
+    BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
+    GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
     UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT, CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT,
@@ -22,7 +23,7 @@ from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, P
     PARAM_NORMAL, PARAM_STAR, PARAM_KWONLY, PARAM_DSTAR, OP_ADD, OP_SUB, OP_MUL, OP_MOD,
     OP_FLOORDIV);
 from lexer import (SyntaxErr);
-from parser import (parseProgram);
+from parser import (parseProgram, compIsAsync, scopeVarsOf, staticAttrsOf);
 from runtime import (PyExc, Flow);
 from builtins import (Builtins);
 from strutil import (strRepr, asciiRepr, asciiEscape, stripChars, intText);
@@ -31,6 +32,10 @@ from compiler import (compileFunction, compileModule, compileGenFunction, compil
     OPC_YIELD_FROM);
 
 pub class Interp : Builtins {
+    ## The result of the iterator subSend or subThrow just exhausted.
+    pub var subResult: Value = Value.VNone;
+    ## Functions' code objects, one per definition (FuncDef.codeIdx).
+    pub var funcCodes: list[Value] = [];
     pub var sources: dict[string, list[string]] = {};
     pub var handlingTb: list[list[string]] = [];
     ## Bytecode VM for ordinary functions and module bodies: on unless
@@ -349,8 +354,19 @@ pub class Interp : Builtins {
                 try {
                     v = Some(this.importModule(module + "." + name));
                 } catch (PyExc as e) {
-                    if (!this.excIs(e.pyval, "ImportError")) {
+                    # Only a submodule that does not exist means "cannot
+                    # import name"; an error inside one propagates.
+                    if (!this.excIs(e.pyval, "ModuleNotFoundError")) {
                         throw e;
+                    }
+                    let missing = this.getAttrOpt(e.pyval, "name") ?? Value.VNone;
+                    match missing {
+                        Value.VStr(mn) => {
+                            if (mn != module + "." + name) {
+                                throw e;
+                            }
+                        },
+                        _ => {},
                     }
                 }
             },
@@ -385,6 +401,15 @@ pub class Interp : Builtins {
     }
 
     pub safe modifier func store(name: string, v: Value, scope: Scope): void {
+        if (scope.kind == SC_CLASS) {
+            match scope.nsMap {
+                Value.VNone => {},
+                _ => {
+                    this.setItem(scope.nsMap, Value.VStr(s_ = name), v);
+                    return;
+                },
+            }
+        }
         match scope.fd {
             Some(fd) => {
                 if (fd.globalsDecl.len() > 0 or fd.nonlocalsDecl.len() > 0) {
@@ -522,7 +547,7 @@ pub class Interp : Builtins {
         }
         let scope = Scope(SC_FUNC, Some(pfn.closure), Some(fd), Some(pfn.globals), Some(pfn));
         this.bindArgs(pfn, scope, args, kwargs);
-        if (fd.isGen) {
+        if (fd.isGen or fd.isAsync) {
             return this.makeGenerator(pfn, scope);
         }
         this.pushFrame(pfn.name, pfn.filename, fd.line);
@@ -851,9 +876,44 @@ pub class Interp : Builtins {
         return code;
     }
 
+    ## The generator, coroutine or async generator a call of pfn makes.
     pub safe modifier func makeGenerator(pfn: PyFunction, scope: Scope): Value {
         let g = PyGen(this.newId(), pfn.name);
         g.setFrame(this.genCodeFor(pfn.fd, pfn.filename), scope, [], pfn.fd.line);
+        var kind = GK_GEN;
+        if (pfn.fd.isAsync) {
+            kind = if (pfn.fd.isGen) { GK_AGEN } else { GK_CORO };
+        }
+        g.setKind(kind, pfn.qualname);
+        if (pfn.iterCoro) {
+            # types.coroutine flagged the code CO_ITERABLE_COROUTINE
+            g.setIterCoro(true);
+        }
+        return Value.VGen(o_ = g);
+    }
+
+    ## The frame of a comprehension compiled with its own code (an
+    ## asynchronous one, or a generator expression whose first iterator
+    ## pauses). A list, set or dict comprehension starts with its empty
+    ## result below the iterator.
+    pub safe modifier func makeCompFrame(code: CodeObj, kind: int, isAsync: bool, it: Value, scope: Scope): Value {
+        let cscope = Scope(SC_COMP, Some(scope), None, Some(this.moduleOf(scope)), None);
+        let g = PyGen(this.newId(), code.name);
+        var stack: list[Value] = [];
+        if (kind == COMP_LIST) {
+            stack.push(this.mkList([]));
+        } else if (kind == COMP_SET) {
+            stack.push(this.mkSet(false));
+        } else if (kind == COMP_DICT) {
+            stack.push(Value.VDict(o_ = this.newDict()));
+        }
+        stack.push(it);
+        g.setFrame(code, cscope, stack, this.curLine);
+        var gk = GK_CORO;
+        if (kind == COMP_GEN) {
+            gk = if (isAsync) { GK_AGEN } else { GK_GEN };
+        }
+        g.setKind(gk, this.qualPrefix(scope) + code.name);
         return Value.VGen(o_ = g);
     }
 
@@ -868,14 +928,20 @@ pub class Interp : Builtins {
                 return None;
             },
         };
+        if (g.kind >= GK_CWRAP) {
+            return this.stepResume(g, sent, exc, hasThrow);
+        }
         if (g.finished) {
             if (hasThrow) {
                 this.raiseValue(exc);
             }
+            if (g.kind == GK_CORO) {
+                this.raiseErr("RuntimeError", "cannot reuse already awaited coroutine");
+            }
             return None;
         }
         if (g.running) {
-            this.raiseErr("ValueError", "generator already executing");
+            this.raiseErr("ValueError", this.genWord(g) + " already executing");
         }
         if (!g.started) {
             if (hasThrow) {
@@ -884,7 +950,7 @@ pub class Interp : Builtins {
             }
             match sent {
                 Value.VNone => {},
-                _ => { this.typeError("can't send non-None value to a just-started generator"); },
+                _ => { this.typeError("can't send non-None value to a just-started " + this.genWord(g)); },
             }
         }
         g.setStarted(true);
@@ -923,6 +989,18 @@ pub class Interp : Builtins {
             Value.VGen(x) => x,
             _ => { return; },
         };
+        if (g.kind == GK_CWRAP) {
+            match g.target {
+                Some(t) => { this.genClose(Value.VGen(o_ = t)); },
+                None => {},
+            }
+            return;
+        }
+        if (g.kind > GK_CWRAP) {
+            let gs = g;
+            gs.setStepState(2);
+            return;
+        }
         if (g.finished) {
             return;
         }
@@ -943,8 +1021,244 @@ pub class Interp : Builtins {
             }
         }
         if (ignored) {
-            this.raiseErr("RuntimeError", "generator ignored GeneratorExit");
+            this.raiseErr("RuntimeError", this.genWord(g) + " ignored GeneratorExit");
         }
+    }
+
+    ## Resumes a step object (coroutine_wrapper, async_generator_asend or
+    ## athrow, anext_awaitable): Some(v) passes a value up to whatever
+    ## drives the await (an inner await of the async generator); None means
+    ## the step is done, with its result in retval (StopIteration's value).
+    ## An async generator's own `yield` completes an asend; its end raises
+    ## StopAsyncIteration.
+    pub safe modifier func stepResume(st: PyGen, sent: Value, exc: Value, hasThrow: bool): Option[Value] {
+        let ss = st;
+        let k = st.kind;
+        if (k == GK_ANEXT_DEFAULT) {
+            if (st.stepState == 2) {
+                this.raiseErr("RuntimeError", "cannot reuse already awaited anext()");
+            }
+            ss.setStepState(1);
+            try {
+                let r = if (hasThrow) { this.subThrow(st.inner, exc) } else { this.subSend(st.inner, sent) };
+                match r {
+                    None => {
+                        ss.setStepState(2);
+                        ss.setRetval(this.subResult);
+                    },
+                    Some(_) => {},
+                }
+                return r;
+            } catch (PyExc as e) {
+                if (this.excIs(e.pyval, "StopAsyncIteration")) {
+                    ss.setStepState(2);
+                    ss.setRetval(st.stepArg);
+                    return None;
+                }
+                throw e;
+            }
+        }
+        let target = match st.target {
+            Some(t) => t,
+            None => { return None; },
+        };
+        let tv = Value.VGen(o_ = target);
+        if (k == GK_CWRAP) {
+            let r = this.genResume(tv, sent, exc, hasThrow);
+            match r {
+                None => { ss.setRetval(target.retval); },
+                Some(_) => {},
+            }
+            return r;
+        }
+        let ag = target;
+        if (st.stepState == 2) {
+            if (k == GK_ASEND) {
+                this.raiseErr("RuntimeError", "cannot reuse already awaited __anext__()/asend()");
+            }
+            this.raiseErr("RuntimeError", "cannot reuse already awaited aclose()/athrow()");
+        }
+        var sendv = sent;
+        var thrv = exc;
+        var throwing = hasThrow;
+        if (st.stepState == 0) {
+            if (k == GK_ATHROW and ag.finished) {
+                # aclose() and athrow() of a finished async generator give None
+                ss.setStepState(2);
+                ss.setRetval(Value.VNone);
+                return None;
+            }
+            if (ag.stepping) {
+                let what = if (k == GK_ASEND) { "anext()" } else if (st.isClose) { "aclose()" } else { "athrow()" };
+                this.raiseErr("RuntimeError", what + ": asynchronous generator is already running");
+            }
+            if (k == GK_ATHROW and ag.agClosed) {
+                ss.setStepState(2);
+                this.raiseValue(this.makeExcArgs("StopAsyncIteration", []));
+            }
+            ss.setStepState(1);
+            if (k == GK_ASEND) {
+                if (!hasThrow) {
+                    match sent {
+                        Value.VNone => { sendv = st.stepArg; },
+                        _ => {},
+                    }
+                }
+            } else {
+                if (st.isClose) {
+                    ag.setAgClosed(true);
+                    if (!ag.started) {
+                        ag.clearFrame();
+                        ss.setStepState(2);
+                        ss.setRetval(Value.VNone);
+                        return None;
+                    }
+                }
+                if (!hasThrow) {
+                    throwing = true;
+                    thrv = st.stepArg;
+                }
+            }
+            ag.setStepping(true);
+        }
+        var r: Option[Value] = None;
+        try {
+            r = this.genResume(tv, sendv, thrv, throwing);
+        } catch (PyExc as e) {
+            ss.setStepState(2);
+            ag.setStepping(false);
+            if (st.isClose and (this.excIs(e.pyval, "StopAsyncIteration") or this.excIs(e.pyval, "GeneratorExit"))) {
+                ss.setRetval(Value.VNone);
+                return None;
+            }
+            throw e;
+        }
+        match r {
+            None => {
+                ss.setStepState(2);
+                ag.setStepping(false);
+                if (st.isClose) {
+                    ss.setRetval(Value.VNone);
+                    return None;
+                }
+                this.raiseValue(this.makeExcArgs("StopAsyncIteration", []));
+                return None;
+            },
+            Some(v) => {
+                if (ag.lastYielded) {
+                    ss.setStepState(2);
+                    ag.setStepping(false);
+                    if (st.isClose) {
+                        this.raiseErr("RuntimeError", "async generator ignored GeneratorExit");
+                    }
+                    ss.setRetval(v);
+                    return None;
+                }
+                return Some(v);
+            },
+        }
+    }
+
+    ## One step of the iterator a `yield from` or `await` delegates to,
+    ## sending sv: Some(value it yields), or None once it is exhausted,
+    ## with its result (StopIteration's value) in subResult.
+    pub safe modifier func subSend(sub: Value, sv: Value): Option[Value] {
+        this.subResult = Value.VNone;
+        match sub {
+            Value.VGen(sg) => {
+                let r = this.genNext(sub, sv);
+                match r {
+                    None => { this.subResult = sg.retval; },
+                    Some(_) => {},
+                }
+                return r;
+            },
+            Value.VIter(_) => {
+                match sv {
+                    Value.VNone => { return this.iterNext(sub); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        try {
+            match sv {
+                Value.VNone => { return Some(this.callMethod(sub, "__next__", [], {})); },
+                _ => { return Some(this.callMethod(sub, "send", [sv], {})); },
+            }
+        } catch (PyExc as e) {
+            if (this.excIs(e.pyval, "StopIteration")) {
+                this.subResult = this.stopValue(e.pyval);
+                return None;
+            }
+            throw e;
+        }
+    }
+
+    ## Throws exc into the delegated-to iterator (closing it for
+    ## GeneratorExit), as subSend.
+    pub safe modifier func subThrow(sub: Value, exc: Value): Option[Value] {
+        this.subResult = Value.VNone;
+        match sub {
+            Value.VGen(sg) => {
+                if (this.excIs(exc, "GeneratorExit")) {
+                    this.genClose(sub);
+                    this.raiseValue(exc);
+                }
+                let r = this.genResume(sub, Value.VNone, exc, true);
+                match r {
+                    None => { this.subResult = sg.retval; },
+                    Some(_) => {},
+                }
+                return r;
+            },
+            _ => {},
+        }
+        if (this.excIs(exc, "GeneratorExit")) {
+            match this.getAttrOpt(sub, "close") {
+                Some(m) => { this.callValue(m, [], {}); },
+                None => {},
+            }
+            this.raiseValue(exc);
+        }
+        match this.getAttrOpt(sub, "throw") {
+            Some(m) => {
+                try {
+                    return Some(this.callValue(m, [exc], {}));
+                } catch (PyExc as e) {
+                    if (this.excIs(e.pyval, "StopIteration")) {
+                        this.subResult = this.stopValue(e.pyval);
+                        return None;
+                    }
+                    throw e;
+                }
+            },
+            None => {},
+        }
+        this.raiseValue(exc);
+        return None;
+    }
+
+    ## StopIteration's value: its first argument, or None.
+    pub safe modifier func stopValue(ev: Value): Value {
+        match this.getAttrOpt(ev, "value") {
+            Some(v) => { return v; },
+            None => {},
+        }
+        match this.getAttrOpt(ev, "args") {
+            Some(a) => {
+                match a {
+                    Value.VTuple(t) => {
+                        if (t.items.len() > 0) {
+                            return t.items[0];
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return Value.VNone;
     }
 
     # ------------------------------------------------------------ scopes
@@ -1062,6 +1376,22 @@ pub class Interp : Builtins {
             Some(v) => { return v; },
             None => {},
         }
+        if (k == SC_CLASS) {
+            match scope.nsMap {
+                Value.VNone => {},
+                _ => {
+                    # A __prepare__ namespace: a missing key falls through to
+                    # the globals and builtins, as LOAD_NAME does.
+                    try {
+                        return this.getItem(scope.nsMap, Value.VStr(s_ = name));
+                    } catch (PyExc as e) {
+                        if (!this.excIs(e.pyval, "KeyError")) {
+                            throw e;
+                        }
+                    }
+                },
+            }
+        }
         return this.lookupFree(name, scope.parent, scope);
     }
 
@@ -1169,6 +1499,15 @@ pub class Interp : Builtins {
     }
 
     pub safe modifier func deleteName(name: string, scope: Scope): void {
+        if (scope.kind == SC_CLASS) {
+            match scope.nsMap {
+                Value.VNone => {},
+                _ => {
+                    this.delItem(scope.nsMap, Value.VStr(s_ = name));
+                    return;
+                },
+            }
+        }
         var target = scope;
         if (scope.kind == SC_FUNC) {
             match scope.fd {
@@ -1357,6 +1696,16 @@ pub class Interp : Builtins {
                     MatchCase.C(_, _, body, _) => { return this.execBlock(body, scope); },
                 }
             },
+            Stmt.AsyncFor(_, _, _, _, line) => {
+                this.curLine = line;
+                this.raiseErr("SyntaxError", "'async for' outside async function");
+                return Flow.Normal;
+            },
+            Stmt.AsyncWith(_, _, line) => {
+                this.curLine = line;
+                this.raiseErr("SyntaxError", "'async with' outside async function");
+                return Flow.Normal;
+            },
             Stmt.YieldStmt(_, _) => {
                 this.raiseErr("SyntaxError", "'yield' outside function");
                 return Flow.Normal;
@@ -1380,7 +1729,7 @@ pub class Interp : Builtins {
 
     ## list[int] and friends: a types.GenericAlias.
     pub safe modifier override func makeGenericAlias(origin: Value, idx: Value): Value {
-        let mod = this.importModule("types");
+        let mod = this.importModule("_types");
         match this.getAttrOpt(mod, "GenericAlias") {
             Some(ga) => { return this.callValue(ga, [origin, idx], {}); },
             None => { return origin; },
@@ -1537,29 +1886,78 @@ pub class Interp : Builtins {
         }
         bases = resolved;
         var kw: dict[string, Value] = {};
+        var metaV = Value.VNone;
         for (a in cd.keywords) {
             match a {
                 Arg.Kw(name, e) => {
                     let v = this.evalExpr(e, scope);
-                    if (name != "metaclass") {
+                    if (name == "metaclass") {
+                        metaV = v;
+                    } else {
                         kw[name] = v;
                     }
                 },
                 _ => {},
             }
         }
+        # The metaclass: metaclass=, else the most derived of the bases'.
+        var meta: Option[PyClass] = None;
+        var metaFn = Value.VNone;
+        match metaV {
+            Value.VNone => {
+                let w = this.winnerMeta(this.types["type"], bases);
+                if (w.kind != BK_TYPE) {
+                    meta = Some(w);
+                }
+            },
+            Value.VClass(mc) => {
+                let w = this.winnerMeta(mc, bases);
+                if (w.kind != BK_TYPE) {
+                    meta = Some(w);
+                }
+            },
+            _ => { metaFn = metaV; },
+        }
+        let viaMeta = match meta {
+            Some(_) => true,
+            None => match metaFn {
+                Value.VNone => false,
+                _ => true,
+            },
+        };
         let modName = this.moduleName(scope);
         let cscope = Scope(SC_CLASS, Some(scope), None, Some(this.moduleOf(scope)), None);
-        cscope.setVar("__module__", Value.VStr(s_ = modName));
-        cscope.setVar("__qualname__", Value.VStr(s_ = this.qualPrefix(scope) + cd.name));
+        let qualname = this.qualPrefix(scope) + cd.name;
+        var nsv = Value.VNone;
+        if (viaMeta) {
+            # __prepare__ gives the namespace the body runs in.
+            nsv = Value.VDict(o_ = this.newDict());
+            match meta {
+                Some(mc) => {
+                    match this.metaLookup(mc, "__prepare__") {
+                        Some(pf) => {
+                            nsv = this.callValue(this.bindAttr(pf, Value.VClass(o_ = mc), mc), [Value.VStr(s_ = cd.name), this.mkTuple(bases)], kw);
+                        },
+                        None => {},
+                    }
+                },
+                None => {},
+            }
+            cscope.setNsMap(nsv);
+            # qualPrefix of a nested class reads it from the scope itself.
+            cscope.setVar("__qualname__", Value.VStr(s_ = qualname));
+        }
+        this.store("__module__", Value.VStr(s_ = modName), cscope);
+        this.store("__qualname__", Value.VStr(s_ = qualname), cscope);
+        this.store("__firstlineno__", Value.VInt(i_ = cd.line), cscope);
         if (changed) {
-            cscope.setVar("__orig_bases__", this.mkTuple(origBases));
+            this.store("__orig_bases__", this.mkTuple(origBases), cscope);
         }
         if (cd.body.len() > 0) {
             match cd.body[0] {
                 Stmt.ExprS(e, _) => {
                     match e {
-                        Expr.StrLit(doc) => { cscope.setVar("__doc__", Value.VStr(s_ = doc)); },
+                        Expr.StrLit(doc) => { this.store("__doc__", Value.VStr(s_ = doc), cscope); },
                         _ => {},
                     }
                 },
@@ -1567,13 +1965,31 @@ pub class Interp : Builtins {
             }
         }
         this.execBlock(cd.body, cscope);
-        var names: list[string] = [];
-        var vals: list[Value] = [];
-        for ((k, v) in cscope.vars.entries()) {
-            names.push(k);
-            vals.push(v);
+        if (!cd.staticDone) {
+            let cdm = cd;
+            cdm.setStaticAttrs(staticAttrsOf(cd.body));
         }
-        var cls = this.newClass(cd.name, bases, names, vals, modName, kw);
+        var sa: list[Value] = [];
+        for (an in cd.staticAttrs) {
+            sa.push(Value.VStr(s_ = an));
+        }
+        this.store("__static_attributes__", this.mkTuple(sa), cscope);
+        var cls = Value.VNone;
+        if (viaMeta) {
+            let callee = match meta {
+                Some(mc) => Value.VClass(o_ = mc),
+                None => metaFn,
+            };
+            cls = this.callValue(callee, [Value.VStr(s_ = cd.name), this.mkTuple(bases), nsv], kw);
+        } else {
+            var names: list[string] = [];
+            var vals: list[Value] = [];
+            for ((k, v) in cscope.vars.entries()) {
+                names.push(k);
+                vals.push(v);
+            }
+            cls = this.newClass(cd.name, bases, names, vals, modName, kw);
+        }
         var i = decos.len() - 1;
         while (i >= 0) {
             cls = this.callValue(decos[i], [cls], {});
@@ -1582,7 +1998,7 @@ pub class Interp : Builtins {
         this.store(cd.name, cls, scope);
     }
 
-    pub safe modifier func makeExceptionValue(v: Value): Value {
+    pub safe modifier override func makeExceptionValue(v: Value): Value {
         match v {
             Value.VClass(c) => {
                 if (!c.isExc) {
@@ -1904,8 +2320,9 @@ pub class Interp : Builtins {
                 return r;
             },
             Expr.FloatLit(f) => { return Value.VFloat(f_ = f); },
+            Expr.ImagLit(f) => { return Value.VComplex(re_ = 0.0, im_ = f); },
             Expr.BigLit(digits) => { return this.parseIntStr(digits, 0); },
-            Expr.BytesLit(s) => { return Value.VStr(s_ = s); },
+            Expr.BytesLit(s) => { return Value.VBytes(b_ = s); },
             Expr.NoneLit => { return Value.VNone; },
             Expr.TrueLit => { return Value.VBool(b_ = true); },
             Expr.FalseLit => { return Value.VBool(b_ = false); },
@@ -2021,6 +2438,9 @@ pub class Interp : Builtins {
             },
             Expr.YieldFrom(_, _) => {
                 return this.raiseErr("SyntaxError", "loup-python supports 'yield from' only as a statement");
+            },
+            Expr.Await(_, _) => {
+                return this.raiseErr("SyntaxError", "loup-python does not support 'await' in this position");
             },
         }
     }
@@ -2229,12 +2649,17 @@ pub class Interp : Builtins {
                 return this.raiseErr("SyntaxError", "invalid syntax");
             }
         }
-        if (!this.types.contains_key("code")) {
-            this.mkClass("code", BK_OBJECT, Some(this.types["object"]));
-        }
-        let code = PyInstance(this.newId(), this.types["code"]);
+        let code = PyInstance(this.newId(), this.codeClass());
         code.setAttr("co_filename", Value.VStr(s_ = filename));
         code.setAttr("co_name", Value.VStr(s_ = "<module>"));
+        code.setAttr("co_qualname", Value.VStr(s_ = "<module>"));
+        code.setAttr("co_firstlineno", Value.VInt(i_ = 1));
+        for (cn in ["co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_flags"]) {
+            code.setAttr(cn, Value.VInt(i_ = 0));
+        }
+        for (cn in ["co_varnames", "co_cellvars", "co_freevars"]) {
+            code.setAttr(cn, this.mkTuple([]));
+        }
         code.setAttr("co_mode", Value.VStr(s_ = mode));
         code.setAttr("co_source", Value.VStr(s_ = src));
         return Value.VInst(o_ = code);
@@ -2244,6 +2669,12 @@ pub class Interp : Builtins {
         var d = this.newDict();
         for ((k, v) in scope.vars.entries()) {
             this.dictSet(edits: d, Value.VStr(s_ = k), v);
+        }
+        if (scope.kind == SC_MODULE) {
+            # globals() writes through to the module, as CPython's live dict
+            # does (a function's locals() stays a snapshot, PEP 667).
+            let dl = d;
+            dl.setLinked(scope);
         }
         return Value.VDict(o_ = d);
     }
@@ -2632,12 +3063,15 @@ pub class Interp : Builtins {
     pub safe modifier func evalComp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], scope: Scope): Value {
         let first = match gens[0] {
             CompFor.For(_, iterE, _) => this.getIter(this.evalExpr(iterE, scope)),
+            CompFor.AsyncFor(_, iterE, _) => this.aiterOf(this.evalExpr(iterE, scope), true),
         };
         let cscope = Scope(SC_COMP, Some(scope), None, Some(this.moduleOf(scope)), None);
         if (kind == COMP_GEN) {
             let g = PyGen(this.newId(), "<genexpr>");
             let line = this.curLine;
             g.setFrame(compileGenExp(elt, gens, line, this.fileOf(scope)), cscope, [first], line);
+            let gk = if (compIsAsync(elt, value, gens)) { GK_AGEN } else { GK_GEN };
+            g.setKind(gk, this.qualPrefix(scope) + "<genexpr>");
             return Value.VGen(o_ = g);
         }
         let keys = PyList(this.newId(), []);
@@ -2654,6 +3088,9 @@ pub class Interp : Builtins {
 
     pub safe modifier func compLevel(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int, first: Value, scope: Scope, keys: PyList, vals: PyList): void {
         match gens[level] {
+            CompFor.AsyncFor(_, _, _) => {
+                this.raiseErr("SyntaxError", "asynchronous comprehension outside of an asynchronous function");
+            },
             CompFor.For(target, iterE, ifs) => {
                 let itv = if (level == 0) { first } else { this.getIter(this.evalExpr(iterE, scope)) };
                 let last = level + 1 == gens.len();
@@ -2770,7 +3207,22 @@ pub class Interp : Builtins {
             scope.setVar(starName, this.mkTuple([]));
         }
         var extra = this.newDict();
+        let posOnly = pfn.fd.posOnly;
         for ((k, v) in kwargs.entries()) {
+            if (posOnly > 0 and this.isPosOnlyName(normalNames, posOnly, k)) {
+                # A positional-only name passed by keyword belongs in **kwargs.
+                if (hasDstar) {
+                    this.dictSet(edits: extra, Value.VStr(s_ = k), v);
+                    continue;
+                }
+                var names: list[string] = [];
+                for (kk in kwargs.keys()) {
+                    if (this.isPosOnlyName(normalNames, posOnly, kk)) {
+                        names.push(kk);
+                    }
+                }
+                this.typeError(i"{$ fname $}() got some positional-only arguments passed as keyword arguments: '{$ names.join(", ") $}'");
+            }
             if (normalNames.contains(k) or kwonlyNames.contains(k)) {
                 if (bound.contains(k)) {
                     this.typeError(i"{$ fname $}() got multiple values for argument '{$ k $}'");
@@ -2809,6 +3261,198 @@ pub class Interp : Builtins {
         if (missing.len() > 0) {
             this.typeError(i"{$ fname $}() missing {$ missing.len() $} required keyword-only argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ this.nameList(missing) $}");
         }
+    }
+
+    pub safe modifier func isPosOnlyName(normalNames: list[string], posOnly: int, k: string): bool {
+        var i = 0;
+        while (i < posOnly and i < normalNames.len()) {
+            if (normalNames[i] == k) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    # ---------------------------------------------------- code objects
+
+    ## A function's __code__: one code object per definition, with CPython's
+    ## co_* attributes (no bytecode: loup-python's is its own).
+    pub safe modifier override func funcCodeOf(f: PyFunction): Value {
+        match f.codeOverride {
+            Value.VNone => {},
+            _ => { return f.codeOverride; },
+        }
+        let fd = f.fd;
+        if (fd.codeIdx > 0) {
+            return this.funcCodes[fd.codeIdx - 1];
+        }
+        # The enclosing function scopes, from the closure's chain.
+        var outer: list[set[string]] = [];
+        var nested = false;
+        var sc: Option[Scope] = Some(f.closure);
+        while (true) {
+            match sc {
+                Some(s) => {
+                    if (s.kind == SC_FUNC or s.kind == SC_COMP) {
+                        nested = true;
+                        match s.fd {
+                            Some(efd) => { outer.push(efd.locals); },
+                            None => {},
+                        }
+                    }
+                    sc = s.parent;
+                },
+                None => { break; },
+            }
+        }
+        let (cells, free, compVars) = scopeVarsOf(fd, outer);
+        var varnames: list[string] = [];
+        var argc = 0;
+        var kwc = 0;
+        var star = "";
+        var dstar = "";
+        for (p in fd.params) {
+            match p {
+                Param.P(name, _, kind) => {
+                    if (kind == PARAM_NORMAL) {
+                        varnames.push(name);
+                        argc += 1;
+                    } else if (kind == PARAM_STAR) {
+                        star = name;
+                    } else if (kind == PARAM_DSTAR) {
+                        dstar = name;
+                    }
+                },
+            }
+        }
+        for (p in fd.params) {
+            match p {
+                Param.P(name, _, kind) => {
+                    if (kind == PARAM_KWONLY) {
+                        varnames.push(name);
+                        kwc += 1;
+                    }
+                },
+            }
+        }
+        var flags = 3;
+        if (star != "") {
+            varnames.push(star);
+            flags = flags | 4;
+        }
+        if (dstar != "") {
+            varnames.push(dstar);
+            flags = flags | 8;
+        }
+        for (n in fd.locals) {
+            if (!varnames.contains(n) and !cells.contains(n)) {
+                varnames.push(n);
+            }
+        }
+        for (n in compVars) {
+            if (!varnames.contains(n) and !cells.contains(n)) {
+                varnames.push(n);
+            }
+        }
+        if (nested) {
+            flags = flags | 16;
+        }
+        if (f.closure.kind == SC_CLASS) {
+            # CO_METHOD (3.14): defined directly in a class body
+            flags = flags | 134217728;
+        }
+        if (fd.isAsync) {
+            flags = flags | (if (fd.isGen) { 512 } else { 128 });
+        } else if (fd.isGen) {
+            flags = flags | 32;
+        }
+        if (!fd.isLambda and fd.body.len() > 0) {
+            match fd.body[0] {
+                Stmt.ExprS(e, _) => {
+                    match e {
+                        Expr.StrLit(_) => { flags = flags | 67108864; },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        }
+        let inst = PyInstance(this.newId(), this.codeClass());
+        inst.setAttr("co_name", Value.VStr(s_ = fd.name));
+        inst.setAttr("co_qualname", Value.VStr(s_ = f.qualname));
+        inst.setAttr("co_filename", Value.VStr(s_ = f.filename));
+        inst.setAttr("co_firstlineno", Value.VInt(i_ = fd.line));
+        inst.setAttr("co_argcount", Value.VInt(i_ = argc));
+        inst.setAttr("co_posonlyargcount", Value.VInt(i_ = fd.posOnly));
+        inst.setAttr("co_kwonlyargcount", Value.VInt(i_ = kwc));
+        inst.setAttr("co_nlocals", Value.VInt(i_ = varnames.len()));
+        inst.setAttr("co_varnames", this.strTuple(varnames));
+        inst.setAttr("co_cellvars", this.strTuple(cells));
+        inst.setAttr("co_freevars", this.strTuple(free));
+        inst.setAttr("co_flags", Value.VInt(i_ = flags));
+        inst.setExt(PyFuncCode(fd));
+        let code = Value.VInst(o_ = inst);
+        this.funcCodes.push(code);
+        let fdm = fd;
+        fdm.setCodeIdx(this.funcCodes.len());
+        return code;
+    }
+
+    pub safe modifier func strTuple(xs: list[string]): Value {
+        var vs: list[Value] = [];
+        for (x in xs) {
+            vs.push(Value.VStr(s_ = x));
+        }
+        return this.mkTuple(vs);
+    }
+
+    ## The `code` class (compile() and functions), with replace() and repr.
+    pub safe modifier func codeClass(): PyClass {
+        if (!this.types.contains_key("code")) {
+            let c = this.mkClass("code", BK_OBJECT, Some(this.types["object"]));
+            c.setAttr("replace", this.mkBuiltin("code.replace", Value.VNone, false, BK_TUPLE));
+            c.setAttr("__repr__", this.mkBuiltin("code.__repr__", Value.VNone, false, BK_TUPLE));
+        }
+        return this.types["code"];
+    }
+
+    ## func.__code__ = code: loup-python accepts a code object made from the
+    ## function's own (by replace()); its CO_ITERABLE_COROUTINE flag is what
+    ## types.coroutine sets.
+    pub safe modifier override func setFuncCode(f: PyFunction, v: Value): void {
+        match v {
+            Value.VInst(o) => {
+                if (o.cls.name == "code") {
+                    match o.ext {
+                        Some(bx) => {
+                            if (bx.obj is PyFuncCode) {
+                                let pc = bx.obj as PyFuncCode;
+                                if (pc.fd.codeIdx > 0 and pc.fd.codeIdx == f.fd.codeIdx) {
+                                    var flags = 0;
+                                    match vget(o.attrs, "co_flags") {
+                                        Some(fv) => {
+                                            match fv {
+                                                Value.VInt(n) => { flags = n; },
+                                                _ => {},
+                                            }
+                                        },
+                                        None => {},
+                                    }
+                                    let ff = f;
+                                    ff.setCodeOverride(v, (flags & 256) != 0);
+                                    return;
+                                }
+                            }
+                        },
+                        None => {},
+                    }
+                    this.raiseErr("ValueError", "loup-python can set __code__ only to a code object made from the function's own");
+                }
+            },
+            _ => {},
+        }
+        this.typeError("__code__ must be set to a code object");
     }
 
     pub safe modifier func nameList(names: list[string]): string {
@@ -3779,6 +4423,7 @@ pub class Interp : Builtins {
                         43 => {
                             # YIELD_VALUE
                             let v = fr.stack.pop();
+                            fr.setLastYielded(true);
                             this.genPause(g, ip, retreg, hbase);
                             return Some(v);
                         },
@@ -3790,33 +4435,19 @@ pub class Interp : Builtins {
                             var r: Option[Value] = None;
                             if (throwing) {
                                 throwing = false;
-                                match sub {
-                                    Value.VGen(_) => {
-                                        if (this.excIs(thr, "GeneratorExit")) {
-                                            this.genClose(sub);
-                                            this.raiseValue(thr);
-                                        }
-                                        r = this.genResume(sub, Value.VNone, thr, true);
-                                    },
-                                    _ => { this.raiseValue(thr); },
-                                }
+                                r = this.subThrow(sub, thr);
                             } else {
-                                match sub {
-                                    Value.VGen(_) => { r = this.genNext(sub, sv); },
-                                    _ => { r = this.iterNext(sub); },
-                                }
+                                r = this.subSend(sub, sv);
                             }
                             match r {
                                 Some(v) => {
+                                    fr.setLastYielded(false);
                                     this.genPause(g, cur, retreg, hbase);
                                     return Some(v);
                                 },
                                 None => {
                                     fr.stack.pop();
-                                    match sub {
-                                        Value.VGen(sg) => { fr.stack.push(sg.retval); },
-                                        _ => { fr.stack.push(Value.VNone); },
-                                    }
+                                    fr.stack.push(this.subResult);
                                 },
                             }
                         },
@@ -4048,6 +4679,91 @@ pub class Interp : Builtins {
                             # BAD_FLOW
                             this.raiseErr("SystemError", "unexpected break, continue or return in a generator");
                         },
+                        63 => {
+                            # GET_AWAITABLE
+                            let v = fr.stack.pop();
+                            fr.stack.push(this.getAwaitable(v, arg));
+                        },
+                        64 => {
+                            # GET_AITER
+                            let v = fr.stack.pop();
+                            fr.stack.push(this.aiterOf(v, true));
+                        },
+                        65 => {
+                            # GET_ANEXT
+                            let ait = fr.stack[fr.stack.len() - 1];
+                            fr.stack.push(this.anextAwaitable(ait, true));
+                        },
+                        66 => {
+                            # END_ASYNC_FOR
+                            let ev = fr.stack[fr.stack.len() - 1];
+                            if (!this.excIs(ev, "StopAsyncIteration")) {
+                                let e = fr.excs[fr.excs.len() - 1];
+                                throw e;
+                            }
+                            fr.stack.pop();
+                            fr.excs.pop();
+                            fr.stack.pop();
+                        },
+                        67 => {
+                            # ASYNC_WITH_ENTER
+                            let mgr = fr.stack[fr.stack.len() - 1];
+                            fr.stack.push(this.asyncEnter(mgr));
+                        },
+                        68 => {
+                            # ASYNC_WITH_EXIT
+                            let mgr = fr.stack.pop();
+                            fr.stack.push(this.callMethod(mgr, "__aexit__", [Value.VNone, Value.VNone, Value.VNone], {}));
+                        },
+                        69 => {
+                            # ASYNC_WITH_EXC
+                            let ev = fr.stack[fr.stack.len() - 1];
+                            let mgr = fr.stack[fr.stack.len() - 2];
+                            match ev {
+                                Value.VNone => {
+                                    let e = fr.excs[fr.excs.len() - 1];
+                                    throw e;
+                                },
+                                _ => {},
+                            }
+                            fr.stack.push(this.callMethod(mgr, "__aexit__", [Value.VClass(o_ = this.typeOf(ev)), ev, Value.VNone], {}));
+                        },
+                        70 => {
+                            # ASYNC_WITH_EXC_END
+                            let res = fr.stack.pop();
+                            if (!this.truthy(res)) {
+                                let e = fr.excs[fr.excs.len() - 1];
+                                throw e;
+                            }
+                            fr.stack.pop();
+                            fr.stack.pop();
+                            fr.excs.pop();
+                            ip = arg;
+                        },
+                        71 => {
+                            # MAKE_ASYNC_COMP
+                            let it = fr.stack.pop();
+                            fr.stack.push(this.makeCompFrame(code.subcodes[arg / 16], arg % 8, (arg / 8) % 2 == 1, it, scope));
+                        },
+                        72 => {
+                            # COMP_ADD
+                            let ck = arg % 8;
+                            let depth = arg / 8;
+                            let v = fr.stack.pop();
+                            if (ck == COMP_DICT) {
+                                let kv = fr.stack.pop();
+                                match fr.stack[fr.stack.len() - depth] {
+                                    Value.VDict(d) => { this.dictSet(edits: d, kv, v); },
+                                    _ => {},
+                                }
+                            } else {
+                                match fr.stack[fr.stack.len() - depth] {
+                                    Value.VList(l) => { l.push(v); },
+                                    Value.VSet(st) => { this.setAdd(edits: st.d, v); },
+                                    _ => {},
+                                }
+                            }
+                        },
                         _ => {
                             this.raiseErr("SystemError", i"unknown generator opcode {$ op $}");
                         },
@@ -4070,9 +4786,15 @@ pub class Interp : Builtins {
             let h = code.eh[cur];
             if (h < 0) {
                 this.genEnd(g, hbase);
+                var stopName = "";
                 if (this.excIs(pendVal, "StopIteration")) {
-                    # PEP 479
-                    let re = this.makeExc("RuntimeError", "generator raised StopIteration");
+                    stopName = "StopIteration";
+                } else if (g.kind == GK_AGEN and this.excIs(pendVal, "StopAsyncIteration")) {
+                    stopName = "StopAsyncIteration";
+                }
+                if (stopName != "") {
+                    # PEP 479 (and PEP 525 for StopAsyncIteration)
+                    let re = this.makeExc("RuntimeError", this.genWord(g) + " raised " + stopName);
                     match re {
                         Value.VInst(o) => {
                             o.setAttr("__cause__", pendVal);

@@ -1,0 +1,767 @@
+@mode(host.native)
+
+## Helpers for bytes values, which loup-python holds as strings whose
+## characters are the bytes (U+0000 to U+00FF): repr, hex, the ASCII
+## character classes bytes methods use, and the codecs str.encode and
+## bytes.decode run (UTF-8, ASCII, Latin-1, UTF-16, UTF-32) with CPython's
+## error messages and its strict, ignore, replace, backslashreplace and
+## xmlcharrefreplace handlers.
+
+from strutil import (codeOf, charOf);
+
+const HEX_DIGITS: string = "0123456789abcdef";
+
+## Two lowercase hex digits of a byte.
+pub func byteHex(n: int): string {
+    let hi = n / 16;
+    let lo = n % 16;
+    return HEX_DIGITS.slice(hi, hi + 1) + HEX_DIGITS.slice(lo, lo + 1);
+}
+
+## The value of a hex digit, or -1.
+pub func hexDigitValue(c: string): int {
+    if (c >= "0" and c <= "9") {
+        return codeOf(c) - 48;
+    }
+    if (c >= "a" and c <= "f") {
+        return codeOf(c) - 87;
+    }
+    if (c >= "A" and c <= "F") {
+        return codeOf(c) - 55;
+    }
+    return -1;
+}
+
+## The bytes of a list of ints (each 0 to 255).
+pub func latin1FromInts(xs: list[int]): string {
+    var parts: list[string] = [];
+    for (x in xs) {
+        parts.push(charOf(x));
+    }
+    return parts.join("");
+}
+
+## The ints of bytes.
+pub func intsFromLatin1(s: string): list[int] {
+    var out: list[int] = [];
+    for (c in s.chars()) {
+        out.push(codeOf(c));
+    }
+    return out;
+}
+
+## repr() of bytes: b'...' with \t, \n, \r, \\ and \xhh escapes, quoted as
+## CPython chooses.
+pub func bytesRepr(s: string): string {
+    let q = if (s.contains("'") and !s.contains("\"")) { "\"" } else { "'" };
+    var out: list[string] = ["b", q];
+    for (c in s.chars()) {
+        if (c == q or c == "\\") {
+            out.push("\\" + c);
+        } else if (c == "\n") {
+            out.push("\\n");
+        } else if (c == "\t") {
+            out.push("\\t");
+        } else if (c == "\r") {
+            out.push("\\r");
+        } else if (c < " " or c > "~") {
+            out.push("\\x" + byteHex(codeOf(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(q);
+    return out.join("");
+}
+
+## bytes.hex(sep, bytes_per_sep): a separator every `per` bytes, counted
+## from the right when `per` is positive and from the left when negative.
+pub func bytesHex(s: string, sep: string, per: int): string {
+    let cs = s.chars();
+    let n = cs.len();
+    var out: list[string] = [];
+    if (sep == "" or per == 0) {
+        for (c in cs) {
+            out.push(byteHex(codeOf(c)));
+        }
+        return out.join("");
+    }
+    let group = if (per < 0) { 0 - per } else { per };
+    var i = 0;
+    while (i < n) {
+        if (i > 0) {
+            let boundary = if (per < 0) { i % group == 0 } else { (n - i) % group == 0 };
+            if (boundary) {
+                out.push(sep);
+            }
+        }
+        out.push(byteHex(codeOf(cs[i])));
+        i += 1;
+    }
+    return out.join("");
+}
+
+## bytes.fromhex(text): the bytes and the position of the first bad
+## character: -1 when the text is valid, -2 when its last pair is missing
+## its second digit. ASCII whitespace may separate the byte pairs.
+pub func bytesFromHex(text: string): (string, int) {
+    let cs = text.chars();
+    let n = cs.len();
+    var out: list[string] = [];
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        if (isAsciiSpace(c)) {
+            i += 1;
+            continue;
+        }
+        let hi = hexDigitValue(c);
+        if (hi < 0) {
+            return ("", i);
+        }
+        if (i + 1 >= n) {
+            return ("", -2);
+        }
+        let lo = hexDigitValue(cs[i + 1]);
+        if (lo < 0) {
+            return ("", i + 1);
+        }
+        out.push(charOf(hi * 16 + lo));
+        i += 2;
+    }
+    return (out.join(""), -1);
+}
+
+# ------------------------------------------------------ ASCII classes
+
+pub func isAsciiSpace(c: string): bool {
+    return c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{b}" or c == "\u{c}";
+}
+
+pub func isAsciiDigit(c: string): bool {
+    return c >= "0" and c <= "9";
+}
+
+pub func isAsciiLower(c: string): bool {
+    return c >= "a" and c <= "z";
+}
+
+pub func isAsciiUpper(c: string): bool {
+    return c >= "A" and c <= "Z";
+}
+
+pub func isAsciiAlpha(c: string): bool {
+    return isAsciiLower(c) or isAsciiUpper(c);
+}
+
+pub func asciiLower(c: string): string {
+    if (isAsciiUpper(c)) {
+        return charOf(codeOf(c) + 32);
+    }
+    return c;
+}
+
+pub func asciiUpper(c: string): string {
+    if (isAsciiLower(c)) {
+        return charOf(codeOf(c) - 32);
+    }
+    return c;
+}
+
+## bytes.lower(), upper(), swapcase(), title() and capitalize().
+pub func bytesCase(s: string, how: string): string {
+    var out: list[string] = [];
+    var prevCased = false;
+    var first = true;
+    for (c in s.chars()) {
+        var r = c;
+        if (how == "lower") {
+            r = asciiLower(c);
+        } else if (how == "upper") {
+            r = asciiUpper(c);
+        } else if (how == "swapcase") {
+            r = if (isAsciiLower(c)) { asciiUpper(c) } else { asciiLower(c) };
+        } else if (how == "title") {
+            r = if (prevCased) { asciiLower(c) } else { asciiUpper(c) };
+            prevCased = isAsciiAlpha(c);
+        } else {
+            r = if (first) { asciiUpper(c) } else { asciiLower(c) };
+        }
+        first = false;
+        out.push(r);
+    }
+    return out.join("");
+}
+
+## bytes.istitle(): cased runs start upper and continue lower, with at
+## least one cased byte.
+pub func bytesIsTitle(s: string): bool {
+    var cased = false;
+    var prevCased = false;
+    for (c in s.chars()) {
+        if (isAsciiUpper(c)) {
+            if (prevCased) {
+                return false;
+            }
+            prevCased = true;
+            cased = true;
+        } else if (isAsciiLower(c)) {
+            if (!prevCased) {
+                return false;
+            }
+            prevCased = true;
+            cased = true;
+        } else {
+            prevCased = false;
+        }
+    }
+    return cased;
+}
+
+## bytes.split() with no separator: runs of ASCII whitespace split, at most
+## maxsplit times (-1: no limit).
+pub func bytesSplitWhitespace(s: string, maxsplit: int): list[string] {
+    let cs = s.chars();
+    let n = cs.len();
+    var out: list[string] = [];
+    var i = 0;
+    while (i < n) {
+        while (i < n and isAsciiSpace(cs[i])) {
+            i += 1;
+        }
+        if (i >= n) {
+            break;
+        }
+        if (maxsplit >= 0 and out.len() == maxsplit) {
+            out.push(s.slice(i, n));
+            return out;
+        }
+        let start = i;
+        while (i < n and !isAsciiSpace(cs[i])) {
+            i += 1;
+        }
+        out.push(s.slice(start, i));
+    }
+    return out;
+}
+
+## bytes.rsplit() with no separator.
+pub func bytesRsplitWhitespace(s: string, maxsplit: int): list[string] {
+    let cs = s.chars();
+    var rev: list[string] = [];
+    var i = cs.len();
+    while (i > 0) {
+        while (i > 0 and isAsciiSpace(cs[i - 1])) {
+            i -= 1;
+        }
+        if (i <= 0) {
+            break;
+        }
+        if (maxsplit >= 0 and rev.len() == maxsplit) {
+            rev.push(s.slice(0, i));
+            break;
+        }
+        let end = i;
+        while (i > 0 and !isAsciiSpace(cs[i - 1])) {
+            i -= 1;
+        }
+        rev.push(s.slice(i, end));
+    }
+    var out: list[string] = [];
+    var k = rev.len() - 1;
+    while (k >= 0) {
+        out.push(rev[k]);
+        k -= 1;
+    }
+    return out;
+}
+
+## bytes.splitlines(): only \n, \r and \r\n end lines.
+pub func bytesSplitLines(s: string, keep: bool): list[string] {
+    let cs = s.chars();
+    let n = cs.len();
+    var out: list[string] = [];
+    var start = 0;
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        if (c == "\n" or c == "\r") {
+            var end = i + 1;
+            if (c == "\r" and end < n and cs[end] == "\n") {
+                end += 1;
+            }
+            out.push(s.slice(start, if (keep) { end } else { i }));
+            start = end;
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    if (start < n) {
+        out.push(s.slice(start, n));
+    }
+    return out;
+}
+
+# ------------------------------------------------------------- codecs
+
+## The codec an encoding name names, as CPython's encodings package
+## normalizes and aliases it ("UTF8", "latin_1", "us-ascii"), or "".
+pub func codecName(name: string): string {
+    var parts: list[string] = [];
+    var pendingSep = false;
+    for (c in name.toLowerCase().chars()) {
+        let alnum = (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c == ".";
+        if (alnum) {
+            if (pendingSep and parts.len() > 0) {
+                parts.push("_");
+            }
+            pendingSep = false;
+            parts.push(c);
+        } else {
+            pendingSep = true;
+        }
+    }
+    let key = parts.join("");
+    if (key == "utf_8" or key == "utf8" or key == "u8" or key == "utf" or key == "cp65001"
+            or key == "utf8_ucs2" or key == "utf8_ucs4") {
+        return "utf-8";
+    }
+    if (key == "utf_8_sig" or key == "utf8_sig") {
+        return "utf-8-sig";
+    }
+    if (key == "ascii" or key == "us_ascii" or key == "646" or key == "us" or key == "cp367"
+            or key == "csascii" or key == "ibm367" or key == "iso646_us" or key == "iso_ir_6"
+            or key == "ansi_x3.4_1968" or key == "ansi_x3_4_1968" or key == "ansi_x3.4_1986"
+            or key == "iso_646.irv_1991") {
+        return "ascii";
+    }
+    if (key == "latin_1" or key == "latin1" or key == "latin" or key == "l1" or key == "iso8859_1"
+            or key == "iso_8859_1" or key == "iso8859" or key == "8859" or key == "cp819"
+            or key == "ibm819" or key == "csisolatin1" or key == "iso_ir_100"
+            or key == "iso_8859_1_1987") {
+        return "latin-1";
+    }
+    if (key == "utf_16" or key == "utf16" or key == "u16") {
+        return "utf-16";
+    }
+    if (key == "utf_16_le" or key == "utf_16le" or key == "unicodelittleunmarked") {
+        return "utf-16-le";
+    }
+    if (key == "utf_16_be" or key == "utf_16be" or key == "unicodebigunmarked") {
+        return "utf-16-be";
+    }
+    if (key == "utf_32" or key == "utf32" or key == "u32") {
+        return "utf-32";
+    }
+    if (key == "utf_32_le" or key == "utf_32le") {
+        return "utf-32-le";
+    }
+    if (key == "utf_32_be" or key == "utf_32be") {
+        return "utf-32-be";
+    }
+    return "";
+}
+
+## Whether an error handler is one the codecs here know.
+pub func knownErrorHandler(errors: string, encoding: bool): bool {
+    if (errors == "strict" or errors == "ignore" or errors == "replace" or errors == "backslashreplace"
+            or errors == "surrogateescape" or errors == "surrogatepass") {
+        return true;
+    }
+    return encoding and errors == "xmlcharrefreplace";
+}
+
+## The result of a codec: the output, and for a failure under the strict
+## handler the range of input it could not convert and why.
+pub struct CodecResult {
+    pub text: string,
+    pub errStart: int,
+    pub errEnd: int,
+    pub reason: string,
+}
+
+func codecOk(text: string): CodecResult {
+    return CodecResult(text = text, errStart = -1, errEnd = -1, reason = "");
+}
+
+func codecFail(start: int, end: int, reason: string): CodecResult {
+    return CodecResult(text = "", errStart = start, errEnd = end, reason = reason);
+}
+
+func pushUtf8(edits out: list[string], n: int): void {
+    if (n < 0x80) {
+        out.push(charOf(n));
+    } else if (n < 0x800) {
+        out.push(charOf(0xC0 + n / 64));
+        out.push(charOf(0x80 + n % 64));
+    } else if (n < 0x10000) {
+        out.push(charOf(0xE0 + n / 4096));
+        out.push(charOf(0x80 + (n / 64) % 64));
+        out.push(charOf(0x80 + n % 64));
+    } else {
+        out.push(charOf(0xF0 + n / 262144));
+        out.push(charOf(0x80 + (n / 4096) % 64));
+        out.push(charOf(0x80 + (n / 64) % 64));
+        out.push(charOf(0x80 + n % 64));
+    }
+}
+
+func pushUnit(edits out: list[string], n: int, width: int, little: bool): void {
+    var k = 0;
+    while (k < width) {
+        let shift = if (little) { k } else { width - 1 - k };
+        var v = n;
+        var s = 0;
+        while (s < shift) {
+            v = v / 256;
+            s += 1;
+        }
+        out.push(charOf(v % 256));
+        k += 1;
+    }
+}
+
+## str.encode: text to bytes.
+pub func encodeText(s: string, codec: string, errors: string): CodecResult {
+    var out: list[string] = [];
+    if (codec == "utf-8" or codec == "utf-8-sig") {
+        if (codec == "utf-8-sig") {
+            pushUtf8(edits: out, 0xFEFF);
+        }
+        for (c in s.chars()) {
+            pushUtf8(edits: out, codeOf(c));
+        }
+        return codecOk(out.join(""));
+    }
+    if (codec == "utf-16" or codec == "utf-16-le" or codec == "utf-16-be") {
+        let little = codec != "utf-16-be";
+        if (codec == "utf-16") {
+            pushUnit(edits: out, 0xFEFF, 2, true);
+        }
+        for (c in s.chars()) {
+            let n = codeOf(c);
+            if (n >= 0x10000) {
+                let m = n - 0x10000;
+                pushUnit(edits: out, 0xD800 + m / 1024, 2, little);
+                pushUnit(edits: out, 0xDC00 + m % 1024, 2, little);
+            } else {
+                pushUnit(edits: out, n, 2, little);
+            }
+        }
+        return codecOk(out.join(""));
+    }
+    if (codec == "utf-32" or codec == "utf-32-le" or codec == "utf-32-be") {
+        let little = codec != "utf-32-be";
+        if (codec == "utf-32") {
+            pushUnit(edits: out, 0xFEFF, 4, true);
+        }
+        for (c in s.chars()) {
+            pushUnit(edits: out, codeOf(c), 4, little);
+        }
+        return codecOk(out.join(""));
+    }
+    # ascii and latin-1
+    let limit = if (codec == "ascii") { 128 } else { 256 };
+    let reason = if (codec == "ascii") { "ordinal not in range(128)" } else { "ordinal not in range(256)" };
+    let cs = s.chars();
+    let n = cs.len();
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        let code = codeOf(c);
+        if (code < limit) {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        var end = i + 1;
+        while (end < n and codeOf(cs[end]) >= limit) {
+            end += 1;
+        }
+        if (errors == "ignore") {
+        } else if (errors == "replace") {
+            var k = i;
+            while (k < end) {
+                out.push("?");
+                k += 1;
+            }
+        } else if (errors == "backslashreplace") {
+            var k = i;
+            while (k < end) {
+                out.push(escapeCodePoint(codeOf(cs[k])));
+                k += 1;
+            }
+        } else if (errors == "xmlcharrefreplace") {
+            var k = i;
+            while (k < end) {
+                out.push("&#" + str(codeOf(cs[k])) + ";");
+                k += 1;
+            }
+        } else {
+            return codecFail(i, end, reason);
+        }
+        i = end;
+    }
+    return codecOk(out.join(""));
+}
+
+## \xhh, \uhhhh or \Uhhhhhhhh for a code point (backslashreplace).
+pub func escapeCodePoint(n: int): string {
+    if (n < 256) {
+        return "\\x" + byteHex(n);
+    }
+    if (n < 65536) {
+        return "\\u" + byteHex(n / 256) + byteHex(n % 256);
+    }
+    return "\\U" + byteHex(n / 16777216) + byteHex((n / 65536) % 256) + byteHex((n / 256) % 256) + byteHex(n % 256);
+}
+
+## The length of a valid UTF-8 sequence starting at i (0 when the lead
+## byte is invalid), and how many bytes of it are valid when it is not:
+## (need, valid). valid == need means the sequence is good; valid < need
+## at the end of the data means it was cut short.
+func utf8Scan(bs: list[int], i: int): (int, int) {
+    let n = bs.len();
+    let b0 = bs[i];
+    if (b0 < 0x80) {
+        return (1, 1);
+    }
+    var need = 0;
+    var lo = 0x80;
+    var hi = 0xBF;
+    if (b0 >= 0xC2 and b0 <= 0xDF) {
+        need = 2;
+    } else if (b0 >= 0xE0 and b0 <= 0xEF) {
+        need = 3;
+        if (b0 == 0xE0) {
+            lo = 0xA0;
+        } else if (b0 == 0xED) {
+            hi = 0x9F;
+        }
+    } else if (b0 >= 0xF0 and b0 <= 0xF4) {
+        need = 4;
+        if (b0 == 0xF0) {
+            lo = 0x90;
+        } else if (b0 == 0xF4) {
+            hi = 0x8F;
+        }
+    } else {
+        return (0, 0);
+    }
+    var valid = 1;
+    while (valid < need) {
+        if (i + valid >= n) {
+            return (need, valid);
+        }
+        let b = bs[i + valid];
+        let low = if (valid == 1) { lo } else { 0x80 };
+        let high = if (valid == 1) { hi } else { 0xBF };
+        if (b < low or b > high) {
+            return (need, valid);
+        }
+        valid += 1;
+    }
+    return (need, need);
+}
+
+## Applies a decode error handler to the bytes [start, end): false when
+## the handler is strict (or unsupported) and decoding must fail.
+func decodeHandle(edits out: list[string], bs: list[int], start: int, end: int, errors: string): bool {
+    if (errors == "ignore") {
+        return true;
+    }
+    if (errors == "replace") {
+        out.push(charOf(0xFFFD));
+        return true;
+    }
+    if (errors == "backslashreplace") {
+        var k = start;
+        while (k < end) {
+            out.push("\\x" + byteHex(bs[k]));
+            k += 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+## bytes.decode: bytes to text.
+pub func decodeBytes(s: string, codec: string, errors: string): CodecResult {
+    if (codec == "latin-1") {
+        return codecOk(s);
+    }
+    if (codec == "utf-8-sig") {
+        # The BOM is dropped and the rest decoded as UTF-8 (decodeWith
+        # reports an error against the rest, as CPython does).
+        return decodeBytes(utf8SigBody(s), "utf-8", errors);
+    }
+    let bs = intsFromLatin1(s);
+    let n = bs.len();
+    var out: list[string] = [];
+    if (codec == "ascii") {
+        var i = 0;
+        while (i < n) {
+            if (bs[i] < 128) {
+                out.push(charOf(bs[i]));
+            } else if (!decodeHandle(edits: out, bs, i, i + 1, errors)) {
+                return codecFail(i, i + 1, "ordinal not in range(128)");
+            }
+            i += 1;
+        }
+        return codecOk(out.join(""));
+    }
+    if (codec == "utf-8") {
+        var i = 0;
+        while (i < n) {
+            let b0 = bs[i];
+            if (b0 < 0x80) {
+                out.push(charOf(b0));
+                i += 1;
+                continue;
+            }
+            let (need, valid) = utf8Scan(bs, i);
+            if (need > 0 and valid == need) {
+                var cp = 0;
+                if (need == 2) {
+                    cp = (b0 - 0xC0) * 64 + (bs[i + 1] - 0x80);
+                } else if (need == 3) {
+                    cp = (b0 - 0xE0) * 4096 + (bs[i + 1] - 0x80) * 64 + (bs[i + 2] - 0x80);
+                } else {
+                    cp = (b0 - 0xF0) * 262144 + (bs[i + 1] - 0x80) * 4096 + (bs[i + 2] - 0x80) * 64 + (bs[i + 3] - 0x80);
+                }
+                out.push(charOf(cp));
+                i += need;
+                continue;
+            }
+            var end = i + 1;
+            var reason = "invalid start byte";
+            if (need > 0) {
+                end = i + valid;
+                reason = if (i + valid >= n) { "unexpected end of data" } else { "invalid continuation byte" };
+            }
+            if (!decodeHandle(edits: out, bs, i, end, errors)) {
+                return codecFail(i, end, reason);
+            }
+            i = end;
+        }
+        return codecOk(out.join(""));
+    }
+    if (codec == "utf-16" or codec == "utf-16-le" or codec == "utf-16-be") {
+        var little = codec != "utf-16-be";
+        var i = 0;
+        if (codec == "utf-16" and n >= 2) {
+            if (bs[0] == 0xFF and bs[1] == 0xFE) {
+                i = 2;
+            } else if (bs[0] == 0xFE and bs[1] == 0xFF) {
+                little = false;
+                i = 2;
+            }
+        }
+        while (i < n) {
+            if (i + 1 >= n) {
+                if (!decodeHandle(edits: out, bs, i, n, errors)) {
+                    return codecFail(i, n, "truncated data");
+                }
+                break;
+            }
+            let u = if (little) { bs[i] + bs[i + 1] * 256 } else { bs[i] * 256 + bs[i + 1] };
+            if (u < 0xD800 or u > 0xDFFF) {
+                out.push(charOf(u));
+                i += 2;
+                continue;
+            }
+            if (u >= 0xDC00) {
+                if (!decodeHandle(edits: out, bs, i, i + 2, errors)) {
+                    return codecFail(i, i + 2, "illegal encoding");
+                }
+                i += 2;
+                continue;
+            }
+            if (i + 3 >= n) {
+                if (!decodeHandle(edits: out, bs, i, n, errors)) {
+                    return codecFail(i, n, "unexpected end of data");
+                }
+                break;
+            }
+            let u2 = if (little) { bs[i + 2] + bs[i + 3] * 256 } else { bs[i + 2] * 256 + bs[i + 3] };
+            if (u2 < 0xDC00 or u2 > 0xDFFF) {
+                if (!decodeHandle(edits: out, bs, i, i + 2, errors)) {
+                    return codecFail(i, i + 2, "illegal UTF-16 surrogate");
+                }
+                i += 2;
+                continue;
+            }
+            out.push(charOf(0x10000 + (u - 0xD800) * 1024 + (u2 - 0xDC00)));
+            i += 4;
+        }
+        return codecOk(out.join(""));
+    }
+    if (codec == "utf-32" or codec == "utf-32-le" or codec == "utf-32-be") {
+        var little = codec != "utf-32-be";
+        var i = 0;
+        if (codec == "utf-32" and n >= 4) {
+            if (bs[0] == 0xFF and bs[1] == 0xFE and bs[2] == 0 and bs[3] == 0) {
+                i = 4;
+            } else if (bs[0] == 0 and bs[1] == 0 and bs[2] == 0xFE and bs[3] == 0xFF) {
+                little = false;
+                i = 4;
+            }
+        }
+        while (i < n) {
+            if (i + 3 >= n) {
+                if (!decodeHandle(edits: out, bs, i, n, errors)) {
+                    return codecFail(i, n, "truncated data");
+                }
+                break;
+            }
+            let u = if (little) {
+                bs[i] + bs[i + 1] * 256 + bs[i + 2] * 65536 + bs[i + 3] * 16777216
+            } else {
+                bs[i] * 16777216 + bs[i + 1] * 65536 + bs[i + 2] * 256 + bs[i + 3]
+            };
+            if (u > 0x10FFFF) {
+                if (!decodeHandle(edits: out, bs, i, i + 4, errors)) {
+                    return codecFail(i, i + 4, "code point not in range(0x110000)");
+                }
+            } else if (u >= 0xD800 and u <= 0xDFFF) {
+                if (!decodeHandle(edits: out, bs, i, i + 4, errors)) {
+                    return codecFail(i, i + 4, "code point in surrogate code point range(0xd800, 0xe000)");
+                }
+            } else {
+                out.push(charOf(u));
+            }
+            i += 4;
+        }
+        return codecOk(out.join(""));
+    }
+    return codecFail(0, 0, "unknown codec");
+}
+
+## UTF-8-with-signature data without its BOM.
+pub func utf8SigBody(s: string): string {
+    if (s.startsWith("\u{ef}\u{bb}\u{bf}")) {
+        return s.slice(3);
+    }
+    return s;
+}
+
+## The codec name a UTF-16 or UTF-32 decode error names: CPython reports
+## the byte order it settled on.
+pub func decodeErrorCodec(s: string, codec: string): string {
+    if (codec == "utf-8-sig") {
+        return "utf-8";
+    }
+    if (codec == "utf-16" or codec == "utf-32") {
+        let width = if (codec == "utf-16") { 2 } else { 4 };
+        let bs = intsFromLatin1(s.slice(0, if (s.len() < width) { s.len() } else { width }));
+        if (bs.len() >= 2 and bs[0] == 0xFE and bs[1] == 0xFF) {
+            return codec + "-be";
+        }
+        if (width == 4 and bs.len() == 4 and bs[0] == 0 and bs[1] == 0 and bs[2] == 0xFE and bs[3] == 0xFF) {
+            return codec + "-be";
+        }
+        return codec + "-le";
+    }
+    return codec;
+}

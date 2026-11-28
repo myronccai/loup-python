@@ -17,12 +17,18 @@ from values import (Value, vget, OK_SCOPED, ExtObject, PyList, PyTuple, PyDict, 
     BK_STATICMETHOD, BK_CLASSMETHOD, BK_SUPER, BK_GENERATOR, BK_EXCEPTION,
     BK_NOTIMPL, BK_ELLIPSIS, BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED,
     IT_LIST, IT_SEQ, IT_RANGE, IT_ENUM, IT_ZIP, IT_MAP, IT_FILTER, IT_CALLABLE,
-    IT_COUNT, IT_DONE, IT_SENTINEL, WR_STATIC, WR_CLASS, WR_PROPERTY);
+    IT_COUNT, IT_DONE, IT_SENTINEL, WR_STATIC, WR_CLASS, WR_PROPERTY,
+    BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP, GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, BK_COMPLEX,
+    BK_BYTES, BK_BYTEARRAY, PyByteArray);
+from bytesutil import (bytesRepr, latin1FromInts, intsFromLatin1, byteHex, escapeCodePoint);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
-    CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT);
+    CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
+    Param, PARAM_KWONLY);
+from complexmath import (complexRepr, complexHash, complexPartRepr, cProd, cQuot, cPow, cAbs,
+    CX_OK, CX_EDOM, CX_ERANGE);
 from strutil import (floatRepr, strRepr, intToBase, parseSpec, FmtSpec, FormatError,
-    formatStrSpec, formatIntSpec, formatFloatSpec, isNanF, isInfF, charOf, codeOf, MAX_INT, intText, asciiEscape);
+    formatStrSpec, formatIntSpec, formatFloatSpec, isNanF, isInfF, charOf, codeOf, MAX_INT, intText, asciiEscape, padFormatted);
 from bigint import (pyHashInt, pyHashBig, pyHashFloat, pyHashTuple, bigBitOp, bigFromFloat, bigFromInt, bigToIntOpt, bigToFloat, bigCmp, bigAdd, bigSub,
     bigMul, bigDivmod, bigPow, bigToString, bigNeg, bigAbs, bigIsOdd);
 from core.math import (floor, pow, isNan);
@@ -180,6 +186,8 @@ pub class PyRuntime {
     pub var scriptDir: string = ".";
     pub var mainFile: string = "<string>";
     pub var reprActive: set[int] = {};
+    ## Set while `%` formats bytes: %s and %b take bytes, %r is ascii().
+    pub var pctBytes: bool = false;
 
     # ------------------------------------------------------------- basics
 
@@ -254,6 +262,45 @@ pub class PyRuntime {
     ## overrides it).
     pub safe modifier func lazyTarget(v: Value): string {
         return "";
+    }
+
+    ## type.__repr__: <class 'module.Qualname'>.
+    pub safe modifier func classReprDefault(c: PyClass): string {
+        let qn = this.classQualname(c);
+        if (c.module != "builtins") {
+            return i"<class '{$ c.module $}.{$ qn $}'>";
+        }
+        return i"<class '{$ qn $}'>";
+    }
+
+    ## type.__dir__ (Builtins overrides it with dirOf).
+    pub safe modifier func classDirDefault(c: PyClass): Value {
+        return this.mkList([]);
+    }
+
+    ## A class's __qualname__: the one its body was given (Outer.Inner,
+    ## f.<locals>.C), else its name.
+    pub safe modifier func classQualname(c: PyClass): string {
+        match vget(c.attrs, "__qualname__") {
+            Some(q) => {
+                match q {
+                    VStr(s) => { return s; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return c.name;
+    }
+
+    ## A function's __code__ (Interp overrides it).
+    pub safe modifier func funcCodeOf(f: PyFunction): Value {
+        return Value.VNone;
+    }
+
+    ## func.__code__ = v (Interp overrides it).
+    pub safe modifier func setFuncCode(f: PyFunction, v: Value): void {
+        this.typeError("__code__ must be set to a code object");
     }
 
     ## Loads the module `full` if a lazy import named it and it has not been
@@ -439,6 +486,9 @@ pub class PyRuntime {
         let intC = this.mkClass("int", BK_INT, o);
         this.mkClass("bool", BK_BOOL, Some(intC));
         this.mkClass("float", BK_FLOAT, o);
+        this.mkClass("complex", BK_COMPLEX, o);
+        this.mkClass("bytes", BK_BYTES, o);
+        this.mkClass("bytearray", BK_BYTEARRAY, o);
         let strC = this.mkClass("str", BK_STR, o);
         strC.setAttr("__str__", this.mkBuiltin("__str__", Value.VNone, false, BK_STR));
         this.mkClass("list", BK_LIST, o);
@@ -460,6 +510,11 @@ pub class PyRuntime {
         this.mkClass("classmethod", BK_CLASSMETHOD, o);
         this.mkClass("super", BK_SUPER, o);
         this.mkClass("generator", BK_GENERATOR, o);
+        this.mkClass("coroutine", BK_COROUTINE, o);
+        this.mkClass("async_generator", BK_ASYNC_GENERATOR, o);
+        for (stepName in ["coroutine_wrapper", "async_generator_asend", "async_generator_athrow", "anext_awaitable"]) {
+            this.mkClass(stepName, BK_AWAIT_STEP, o);
+        }
         this.mkClass("NotImplementedType", BK_NOTIMPL, o);
         this.mkClass("ellipsis", BK_ELLIPSIS, o);
         this.mkClass("enumerate", BK_ENUMERATE, o);
@@ -467,7 +522,7 @@ pub class PyRuntime {
         this.mkClass("map", BK_MAP, o);
         this.mkClass("filter", BK_FILTER, o);
         this.mkClass("reversed", BK_REVERSED, o);
-        for (name in ["object", "int", "bool", "float", "str", "list", "tuple", "dict", "set",
+        for (name in ["object", "int", "bool", "float", "complex", "str", "bytes", "bytearray", "list", "tuple", "dict", "set",
             "frozenset", "type", "range", "property", "staticmethod", "classmethod", "super",
             "enumerate", "zip", "map", "filter", "reversed", "slice"]) {
             this.builtinsDict[name] = Value.VClass(o_ = this.types[name]);
@@ -582,13 +637,25 @@ pub class PyRuntime {
     # ---------------------------------------------------------- typing
 
     pub safe modifier func typeOf(v: Value): PyClass {
+        match v {
+            VClass(c) => {
+                match c.meta {
+                    Some(m) => { return m; },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
         let name = match v {
             VNone => "NoneType",
             VBool(_) => "bool",
             VInt(_) => "int",
             VBig(_) => "int",
+            VComplex(_, _) => "complex",
             VFloat(_) => "float",
             VStr(_) => "str",
+            VBytes(_) => "bytes",
+            VByteArray(_) => "bytearray",
             VList(_) => "list",
             VTuple(_) => "tuple",
             VDict(_) => "dict",
@@ -604,7 +671,7 @@ pub class PyRuntime {
             VSlice(_) => "slice",
             VWrap(w) => if (w.kind == WR_PROPERTY) { "property" } else if (w.kind == WR_STATIC) { "staticmethod" } else { "classmethod" },
             VSuper(_) => "super",
-            VGen(_) => "generator",
+            VGen(g) => if (g.kind == GK_CORO) { "coroutine" } else if (g.kind == GK_AGEN) { "async_generator" } else if (g.kind >= GK_CWRAP) { g.name } else { "generator" },
             VNotImpl => "NotImplementedType",
             VEllipsis => "ellipsis",
         };
@@ -638,16 +705,22 @@ pub class PyRuntime {
     pub safe modifier func isInstanceSpec(v: Value, spec: Value): bool {
         match spec {
             VClass(c) => {
-                if (this.isInstanceOf(v, c)) {
-                    return true;
+                match c.meta {
+                    Some(_) => {
+                        match this.metaDunder(c, "__instancecheck__") {
+                            Some(h) => {
+                                # CPython skips the hook for an exact type match.
+                                if (this.typeOf(v).id == c.id) {
+                                    return true;
+                                }
+                                return this.truthy(this.callValue(h, [v], {}));
+                            },
+                            None => {},
+                        }
+                    },
+                    None => {},
                 }
-                if (c.checkHook) {
-                    match this.classHook(c, "__class_instancecheck__") {
-                        Some(h) => { return this.truthy(this.callValue(h, [v], {})); },
-                        None => {},
-                    }
-                }
-                return false;
+                return this.isInstanceOf(v, c);
             },
             VTuple(t) => {
                 for (x in t.items) {
@@ -732,16 +805,16 @@ pub class PyRuntime {
         };
         match spec {
             VClass(c) => {
-                if (this.isSubclass(ac, c)) {
-                    return true;
+                match c.meta {
+                    Some(_) => {
+                        match this.metaDunder(c, "__subclasscheck__") {
+                            Some(h) => { return this.truthy(this.callValue(h, [a], {})); },
+                            None => {},
+                        }
+                    },
+                    None => {},
                 }
-                if (c.checkHook) {
-                    match this.classHook(c, "__class_subclasscheck__") {
-                        Some(h) => { return this.truthy(this.callValue(h, [a], {})); },
-                        None => {},
-                    }
-                }
-                return false;
+                return this.isSubclass(ac, c);
             },
             VTuple(t) => {
                 for (x in t.items) {
@@ -763,7 +836,8 @@ pub class PyRuntime {
     pub safe modifier func nativeBaseKind(c: PyClass): int {
         for (k in c.mro) {
             if (k.kind == BK_DICT or k.kind == BK_LIST or k.kind == BK_SET or k.kind == BK_STR
-                or k.kind == BK_INT or k.kind == BK_FLOAT or k.kind == BK_TUPLE) {
+                or k.kind == BK_INT or k.kind == BK_FLOAT or k.kind == BK_TUPLE or k.kind == BK_BYTES
+                or k.kind == BK_BYTEARRAY) {
                 return k.kind;
             }
         }
@@ -946,6 +1020,11 @@ pub class PyRuntime {
                 return "f" + floatRepr(f) + ";";
             },
             VStr(s) => { return "s" + str(s.len()) + ":" + s; },
+            VBytes(s) => { return "y" + str(s.len()) + ":" + s; },
+            VByteArray(_) => {
+                this.typeError("unhashable type: 'bytearray'");
+                return "";
+            },
             VTuple(t) => {
                 var parts: list[string] = ["t", str(t.items.len()), "("];
                 for (x in t.items) {
@@ -1005,8 +1084,8 @@ pub class PyRuntime {
                 match o.native {
                     VNone => {},
                     _ => {
-                        if (this.nativeBaseKind(o.cls) != BK_INT and this.nativeBaseKind(o.cls) != BK_STR
-                            and this.nativeBaseKind(o.cls) != BK_FLOAT and this.nativeBaseKind(o.cls) != BK_TUPLE) {
+                        let nk = this.nativeBaseKind(o.cls);
+                        if (nk != BK_INT and nk != BK_STR and nk != BK_FLOAT and nk != BK_TUPLE and nk != BK_BYTES) {
                             this.typeError(i"unhashable type: '{$ o.cls.name $}'");
                         }
                         return this.hashKey(o.native);
@@ -1027,7 +1106,10 @@ pub class PyRuntime {
             VBool(b) => if (b) { 3 } else { 2 },
             VInt(i) => i * 2 + 1000000,
             VFloat(f) => if (f > -1.0e15 and f < 1.0e15) { (f * 1000.0) as int } else { this.strHash(floatRepr(f)) },
+            VComplex(r, i) => this.strHash(complexRepr(r, i)),
             VStr(s) => this.strHash(s),
+            VBytes(s) => this.strHash(s) + 11,
+            VByteArray(o) => o.id,
             VList(o) => o.id,
             VTuple(o) => o.id,
             VDict(o) => o.id,
@@ -1071,6 +1153,7 @@ pub class PyRuntime {
             VInt(i) => { return pyHashInt(i); },
             VBool(b) => { return if (b) { 1 } else { 0 }; },
             VFloat(f) => { return pyHashFloat(f); },
+            VComplex(r, i) => { return complexHash(pyHashFloat(r), pyHashFloat(i)); },
             VBig(b) => { return pyHashBig(b); },
             VTuple(t) => {
                 var hashes: list[int] = [];
@@ -1080,6 +1163,11 @@ pub class PyRuntime {
                 return pyHashTuple(hashes);
             },
             VStr(s) => { return this.strHash(s); },
+            VBytes(s) => { return this.strHash(s); },
+            VByteArray(_) => {
+                this.typeError("unhashable type: 'bytearray'");
+                return 0;
+            },
             VInst(o) => {
                 match this.userMethod(o.cls, "__hash__") {
                     Some(h) => {
@@ -1137,6 +1225,27 @@ pub class PyRuntime {
         }
     }
 
+    ## The hash key of a key of d: a TypeError from hashing it names the
+    ## key's type and what it was used as, as CPython 3.15 does.
+    pub safe modifier func hashKeyIn(d: PyDict, k: Value, c: Value): string {
+        try {
+            return this.hashKeySlow(c);
+        } catch (PyExc as e) {
+            if (this.excIs(e.pyval, "TypeError")) {
+                let what = if (d.isSet) { "a set element" } else { "a dict key" };
+                let msg = this.excStr(e.pyval);
+                this.typeError(i"cannot use '{$ this.typeName(k) $}' as {$ what $} ({$ msg $})");
+            }
+            throw e;
+        }
+    }
+
+    pub safe modifier func newSetDict(): PyDict {
+        var d = PyDict(this.newId());
+        d.markSet();
+        return d;
+    }
+
     pub safe modifier func dictFindSlow(d: PyDict, k: Value): int {
         let c = this.canonKey(k);
         match c {
@@ -1144,7 +1253,7 @@ pub class PyRuntime {
             VInt(n) => { return d.findInt(n); },
             _ => {},
         }
-        let hk = this.hashKeySlow(c);
+        let hk = this.hashKeyIn(d, k, c);
         if (!hk.startsWith("h")) {
             return d.findGen(hk);
         }
@@ -1161,6 +1270,14 @@ pub class PyRuntime {
     ## subclass without its own __hash__ or __eq__), else the key itself.
     pub safe modifier func canonKey(k: Value): Value {
         match k {
+            VComplex(r, i) => {
+                # A complex with no imaginary part is the same key as its
+                # real part (1+0j == 1, with the same hash).
+                if (i == 0.0) {
+                    return this.canonKey(Value.VFloat(f_ = r));
+                }
+                return k;
+            },
             VBool(b) => { return Value.VInt(i_ = if (b) { 1 } else { 0 }); },
             VFloat(f) => {
                 if (f == floor(f) and f > -9.2e18 and f < 9.2e18) {
@@ -1188,7 +1305,7 @@ pub class PyRuntime {
                     None => {},
                 }
                 let bk = this.nativeBaseKind(o.cls);
-                if (bk == BK_INT or bk == BK_STR or bk == BK_FLOAT or bk == BK_TUPLE) {
+                if (bk == BK_INT or bk == BK_STR or bk == BK_FLOAT or bk == BK_TUPLE or bk == BK_BYTES) {
                     return this.canonKey(o.native);
                 }
                 return k;
@@ -1213,6 +1330,10 @@ pub class PyRuntime {
                     d.setVal(slot, v);
                 } else {
                     d.addStr(s, k, v);
+                }
+                match d.linked {
+                    Some(sc) => { sc.setVar(s, v); },
+                    None => {},
                 }
                 return;
             },
@@ -1252,7 +1373,7 @@ pub class PyRuntime {
             },
             _ => {},
         }
-        let hk = this.hashKeySlow(c);
+        let hk = this.hashKeyIn(d, k, c);
         if (!hk.startsWith("h")) {
             let slot = d.findGen(hk);
             if (slot >= 0) {
@@ -1277,6 +1398,19 @@ pub class PyRuntime {
             return false;
         }
         d.removeSlot(slot);
+        match d.linked {
+            Some(sc) => {
+                match k {
+                    VStr(s) => {
+                        if (sc.vars.contains_key(s)) {
+                            sc.delVar(s);
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
         return true;
     }
 
@@ -1295,7 +1429,7 @@ pub class PyRuntime {
     }
 
     pub safe modifier func setFromList(xs: list[Value], frozen: bool): Value {
-        var d = this.newDict();
+        var d = this.newSetDict();
         for (x in xs) {
             this.dictSet(edits: d, x, Value.VNone);
         }
@@ -1325,6 +1459,183 @@ pub class PyRuntime {
                 0.0
             },
         };
+    }
+
+    # ------------------------------------------------------------- complex
+
+    ## A real number's value as a float (None for anything else).
+    pub safe modifier func realPart(v: Value): Option[float] {
+        match v {
+            VInt(i) => { return Some(i as float); },
+            VBool(b) => { return Some(if (b) { 1.0 } else { 0.0 }); },
+            VFloat(f) => { return Some(f); },
+            VBig(b) => { return Some(bigToFloat(b)); },
+            _ => { return None; },
+        }
+    }
+
+    ## a op b with a complex operand, using CPython 3.14's mixed-mode rules:
+    ## a real operand is not widened to complex, so signed zeros and
+    ## infinities come out as in C. None for an operand or operator complex
+    ## does not support.
+    pub safe modifier func complexBinop(op: int, a: Value, b: Value): Option[Value] {
+        var ar = 0.0;
+        var ai = 0.0;
+        var br = 0.0;
+        var bi = 0.0;
+        var aC = false;
+        var bC = false;
+        match a {
+            VComplex(r, i) => {
+                ar = r;
+                ai = i;
+                aC = true;
+            },
+            _ => {
+                match this.realPart(a) {
+                    Some(f) => { ar = f; },
+                    None => { return None; },
+                }
+            },
+        }
+        match b {
+            VComplex(r, i) => {
+                br = r;
+                bi = i;
+                bC = true;
+            },
+            _ => {
+                match this.realPart(b) {
+                    Some(f) => { br = f; },
+                    None => { return None; },
+                }
+            },
+        }
+        if (op == OP_ADD) {
+            if (aC and bC) {
+                return Some(Value.VComplex(re_ = ar + br, im_ = ai + bi));
+            }
+            if (aC) {
+                return Some(Value.VComplex(re_ = ar + br, im_ = ai));
+            }
+            return Some(Value.VComplex(re_ = ar + br, im_ = bi));
+        }
+        if (op == OP_SUB) {
+            if (aC and bC) {
+                return Some(Value.VComplex(re_ = ar - br, im_ = ai - bi));
+            }
+            if (aC) {
+                return Some(Value.VComplex(re_ = ar - br, im_ = ai));
+            }
+            return Some(Value.VComplex(re_ = ar - br, im_ = -bi));
+        }
+        if (op == OP_MUL) {
+            if (aC and bC) {
+                let (pr, pi) = cProd(ar, ai, br, bi);
+                return Some(Value.VComplex(re_ = pr, im_ = pi));
+            }
+            if (aC) {
+                return Some(Value.VComplex(re_ = ar * br, im_ = ai * br));
+            }
+            return Some(Value.VComplex(re_ = ar * br, im_ = ar * bi));
+        }
+        if (op == OP_DIV) {
+            if (!bC) {
+                if (br == 0.0) {
+                    this.raiseErr("ZeroDivisionError", "division by zero");
+                }
+                return Some(Value.VComplex(re_ = ar / br, im_ = ai / br));
+            }
+            let (qr, qi, zero) = cQuot(ar, ai, br, bi);
+            if (zero) {
+                this.raiseErr("ZeroDivisionError", "division by zero");
+            }
+            return Some(Value.VComplex(re_ = qr, im_ = qi));
+        }
+        if (op == OP_POW) {
+            let (pr, pi, err) = cPow(ar, ai, br, bi);
+            if (err == CX_EDOM) {
+                this.raiseErr("ZeroDivisionError", "zero to a negative or complex power");
+            }
+            if (err == CX_ERANGE) {
+                this.raiseErr("OverflowError", "complex exponentiation");
+            }
+            return Some(Value.VComplex(re_ = pr, im_ = pi));
+        }
+        return None;
+    }
+
+    ## format(z, spec), as CPython's complex_format: no type is str()'s form
+    ## (precision makes it 'g'); with a type both parts use it, unbracketed.
+    pub safe modifier func complexFormat(r: float, i: float, spec: string): string {
+        if (spec == "") {
+            return complexRepr(r, i);
+        }
+        let fs = this.parseFmtSpec(spec);
+        if (fs.zero) {
+            this.raiseErr("ValueError", "Zero padding is not allowed in complex format specifier");
+        }
+        if (fs.align == "=") {
+            this.raiseErr("ValueError", "Alignment flag is not allowed in complex format specifier");
+        }
+        var t = fs.ftype;
+        var parens = false;
+        var skipRe = false;
+        if (t == "") {
+            t = if (fs.precision >= 0) { "g" } else { "r" };
+            if (r == 0.0 and 1.0 / r > 0.0) {
+                skipRe = true;
+            } else {
+                parens = true;
+            }
+        }
+        if (t == "n") {
+            t = "g";
+        }
+        if (t.len() != 1 or !"eEfFgGr".contains(t)) {
+            this.raiseErr("ValueError", i"Unknown format code '{$ t $}' for object of type 'complex'");
+        }
+        var reText = "";
+        var imText = "";
+        if (t == "r") {
+            reText = complexPartRepr(r);
+            imText = complexPartRepr(i);
+            if (fs.sign == "+" and !reText.startsWith("-")) {
+                reText = "+" + reText;
+            } else if (fs.sign == " " and !reText.startsWith("-")) {
+                reText = " " + reText;
+            }
+        } else {
+            let partSpec = FmtSpec(fill = " ", align = "", sign = fs.sign, alt = fs.alt, zero = false,
+                width = -1, grouping = fs.grouping, precision = fs.precision, ftype = t);
+            reText = formatFloatSpec(r, partSpec);
+            let imSpec = FmtSpec(fill = " ", align = "", sign = "+", alt = fs.alt, zero = false,
+                width = -1, grouping = fs.grouping, precision = fs.precision, ftype = t);
+            imText = formatFloatSpec(i, imSpec);
+        }
+        if (!imText.startsWith("-") and !imText.startsWith("+")) {
+            imText = "+" + imText;
+        }
+        var body = if (skipRe) { imText + "j" } else { reText + imText + "j" };
+        if (skipRe and fs.sign != "+" and fs.sign != " " and body.startsWith("+")) {
+            body = body.slice(1);
+        }
+        if (parens) {
+            body = "(" + body + ")";
+        }
+        let padSpec = FmtSpec(fill = fs.fill, align = fs.align, sign = "", alt = false, zero = false,
+            width = fs.width, grouping = "", precision = -1, ftype = "");
+        return padFormatted("", body, padSpec, ">");
+    }
+
+    ## The parsed format spec, with CPython's error for a malformed one.
+    pub safe modifier func parseFmtSpec(spec: string): FmtSpec {
+        try {
+            return parseSpec(spec);
+        } catch (FormatError as e) {
+            this.raiseErr("ValueError", e.message);
+        }
+        return parseSpec("");
     }
 
     ## Normalizes a BigInt result back to a native int when it fits.
@@ -1557,6 +1868,40 @@ pub class PyRuntime {
     # ---------------------------------------------------------- operators
 
     pub safe modifier func binopSlow(op: int, a: Value, b: Value): Value {
+        match a {
+            VComplex(_, _) => {
+                match this.complexBinop(op, a, b) {
+                    Some(r) => { return r; },
+                    None => {},
+                }
+            },
+            _ => {
+                match b {
+                    VComplex(_, _) => {
+                        match this.complexBinop(op, a, b) {
+                            Some(r) => { return r; },
+                            None => {},
+                        }
+                    },
+                    _ => {},
+                }
+            },
+        }
+        match a {
+            VBytes(x) => {
+                match this.bytesBinop(op, x, false, b) {
+                    Some(r) => { return r; },
+                    None => {},
+                }
+            },
+            VByteArray(o) => {
+                match this.bytesBinop(op, latin1FromInts(o.data), true, b) {
+                    Some(r) => { return r; },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
         # Fast paths for the common builtin cases.
         match a {
             VInt(x) => {
@@ -1740,6 +2085,11 @@ pub class PyRuntime {
                 VInt(n) => {
                     match b {
                         VStr(s) => { return Value.VStr(s_ = if (n > 0) { s.repeat(n) } else { "" }); },
+                        VBytes(s) => { return Value.VBytes(b_ = if (n > 0) { s.repeat(n) } else { "" }); },
+                        VByteArray(o) => {
+                            let s = latin1FromInts(o.data);
+                            return this.mkBytesLike(if (n > 0) { s.repeat(n) } else { "" }, true);
+                        },
                         VList(l) => { return this.mkList(this.repeatItems(l.items, n)); },
                         VTuple(t) => { return this.mkTuple(this.repeatItems(t.items, n)); },
                         _ => {},
@@ -1764,7 +2114,7 @@ pub class PyRuntime {
     }
 
     pub safe modifier func setOp(op: int, x: PySet, y: PySet): Value {
-        var d = this.newDict();
+        var d = this.newSetDict();
         if (op == OP_BITOR) {
             for (k in x.d.liveKeys()) { this.setAdd(edits: d, k); }
             for (k in y.d.liveKeys()) { this.setAdd(edits: d, k); }
@@ -1852,6 +2202,12 @@ pub class PyRuntime {
         }
         let ta = this.typeName(a);
         let tb = this.typeName(b);
+        if (op == OP_ADD and (ta == "bytes" or ta == "bytearray")) {
+            return this.typeError(i"can't concat {$ tb $} to {$ ta $}");
+        }
+        if (op == OP_MUL and (ta == "bytes" or ta == "bytearray")) {
+            return this.typeError(i"can't multiply sequence by non-int of type '{$ tb $}'");
+        }
         if (op == OP_ADD and (ta == "str" or ta == "list" or ta == "tuple")) {
             return this.typeError(i"can only concatenate {$ ta $} (not \"{$ tb $}\") to {$ ta $}");
         }
@@ -1863,6 +2219,40 @@ pub class PyRuntime {
 
     ## `a op= b`: in-place dunder or list extension, else the binary op.
     pub safe modifier func inplaceOpSlow(op: int, a: Value, b: Value): Value {
+        match a {
+            VByteArray(o) => {
+                if (op == OP_ADD) {
+                    match this.bytesLike(b) {
+                        Some(y) => {
+                            for (x in intsFromLatin1(y)) {
+                                o.push(x);
+                            }
+                            return a;
+                        },
+                        None => {},
+                    }
+                }
+                if (op == OP_MUL) {
+                    match b {
+                        VInt(n) => {
+                            var out: list[int] = [];
+                            var k = 0;
+                            while (k < n) {
+                                for (x in o.data) {
+                                    out.push(x);
+                                }
+                                k += 1;
+                            }
+                            let ob = o;
+                            ob.replace(out);
+                            return a;
+                        },
+                        _ => {},
+                    }
+                }
+            },
+            _ => {},
+        }
         match a {
             VList(l) => {
                 if (op == OP_ADD) {
@@ -1945,6 +2335,7 @@ pub class PyRuntime {
             },
             VBool(b) => { return Value.VInt(i_ = if (b) { -1 } else { 0 }); },
             VFloat(f) => { return Value.VFloat(f_ = -f); },
+            VComplex(r, i) => { return Value.VComplex(re_ = -r, im_ = -i); },
             VBig(b) => { return this.bigValue(bigNeg(b)); },
             _ => {
                 match this.callDunder(v, "__neg__", []) {
@@ -1966,6 +2357,7 @@ pub class PyRuntime {
             VInt(_) => { return v; },
             VBool(b) => { return Value.VInt(i_ = if (b) { 1 } else { 0 }); },
             VFloat(_) => { return v; },
+            VComplex(_, _) => { return v; },
             VBig(_) => { return v; },
             _ => {
                 match this.callDunder(v, "__pos__", []) {
@@ -1994,11 +2386,30 @@ pub class PyRuntime {
 
     pub safe modifier func truthySlow(v: Value): bool {
         match v {
+            VComplex(r, i) => { return r != 0.0 or i != 0.0; },
+            VClass(c) => {
+                match c.meta {
+                    Some(_) => {
+                        match this.metaDunder(c, "__bool__") {
+                            Some(h) => { return this.truthy(this.callValue(h, [], {})); },
+                            None => {},
+                        }
+                        match this.metaDunder(c, "__len__") {
+                            Some(h) => { return this.toIndex(this.callValue(h, [], {})) != 0; },
+                            None => {},
+                        }
+                    },
+                    None => {},
+                }
+                return true;
+            },
             VNone => { return false; },
             VBool(b) => { return b; },
             VInt(i) => { return i != 0; },
             VFloat(f) => { return f != 0.0; },
             VStr(s) => { return s.len() > 0; },
+            VBytes(s) => { return s.len() > 0; },
+            VByteArray(b) => { return b.data.len() > 0; },
             VList(l) => { return l.items.len() > 0; },
             VTuple(t) => { return t.items.len() > 0; },
             VDict(d) => { return d.size > 0; },
@@ -2065,6 +2476,30 @@ pub class PyRuntime {
 
     pub safe modifier func numEq(a: Value, b: Value): Option[bool] {
         match a {
+            VComplex(ar, ai) => {
+                match this.realPart(b) {
+                    Some(br) => { return Some(ai == 0.0 and ar == br); },
+                    None => {},
+                }
+                match b {
+                    VComplex(br, bi) => { return Some(ar == br and ai == bi); },
+                    _ => {},
+                }
+                return None;
+            },
+            _ => {},
+        }
+        match b {
+            VComplex(br, bi) => {
+                match this.realPart(a) {
+                    Some(ar) => { return Some(bi == 0.0 and ar == br); },
+                    None => {},
+                }
+                return None;
+            },
+            _ => {},
+        }
+        match a {
             VInt(x) => {
                 match b {
                     VInt(y) => { return Some(x == y); },
@@ -2109,6 +2544,11 @@ pub class PyRuntime {
         match this.numEq(a, b) {
             Some(r) => { return r; },
             None => {},
+        }
+        match a {
+            VBytes(x) => { return this.bytesEq(x, b); },
+            VByteArray(o) => { return this.bytesEq(latin1FromInts(o.data), b); },
+            _ => {},
         }
         match a {
             VStr(x) => {
@@ -2268,6 +2708,18 @@ pub class PyRuntime {
             None => {},
         }
         match a {
+            VBytes(_) => {
+                match this.bytesCompare(op, a, b) {
+                    Some(r) => { return r; },
+                    None => {},
+                }
+            },
+            VByteArray(_) => {
+                match this.bytesCompare(op, a, b) {
+                    Some(r) => { return r; },
+                    None => {},
+                }
+            },
             VStr(x) => {
                 match b {
                     VStr(y) => { return Value.VBool(b_ = this.cmpResult(op, x.compareTo(y))); },
@@ -2521,12 +2973,15 @@ pub class PyRuntime {
 
     pub safe modifier func pyRepr(v: Value): string {
         match v {
+            VComplex(r, i) => { return complexRepr(r, i); },
             VNone => { return "None"; },
             VBool(b) => { return if (b) { "True" } else { "False" }; },
             VInt(i) => { return intText(i); },
             VBig(b) => { return this.bigDecimal(b); },
             VFloat(f) => { return floatRepr(f); },
             VStr(s) => { return strRepr(s); },
+            VBytes(s) => { return bytesRepr(s); },
+            VByteArray(b) => { return "bytearray(" + bytesRepr(latin1FromInts(b.data)) + ")"; },
             VList(l) => {
                 if (this.reprActive.contains(l.id)) {
                     return "[...]";
@@ -2604,7 +3059,7 @@ pub class PyRuntime {
                 return i"<built-in function {$ short $}>";
             },
             VClass(c) => {
-                match this.classHook(c, "__class_repr__") {
+                match this.metaDunder(c, "__repr__") {
                     Some(h) => {
                         match this.callValue(h, [], {}) {
                             VStr(rs) => { return rs; },
@@ -2613,10 +3068,7 @@ pub class PyRuntime {
                     },
                     None => {},
                 }
-                if ((c.kind == BK_USER and c.id != this.lazyClsId) or c.module != "builtins") {
-                    return i"<class '{$ c.module $}.{$ c.name $}'>";
-                }
-                return i"<class '{$ c.name $}'>";
+                return this.classReprDefault(c);
             },
             VInst(o) => {
                 match this.userMethod(o.cls, "__repr__") {
@@ -2634,6 +3086,10 @@ pub class PyRuntime {
                 }
                 match o.native {
                     VNone => {},
+                    VByteArray(b) => {
+                        # bytearray's repr names the subclass: BA(b'...').
+                        return o.cls.name + "(" + bytesRepr(latin1FromInts(b.data)) + ")";
+                    },
                     _ => { return this.pyRepr(o.native); },
                 }
                 return i"<{$ o.cls.module $}.{$ o.cls.name $} object at {$ this.addr(v) $}>";
@@ -2647,13 +3103,27 @@ pub class PyRuntime {
                 return i"<bound method {$ fname $} of {$ this.pyRepr(m.selfv) $}>";
             },
             VModule(m) => {
-                if (m.name == "__main__" or this.modules.contains_key(m.name)) {
-                    return i"<module '{$ m.name $}'>";
+                # CPython's form: a module loaded from a file names it.
+                match vget(m.scope.vars, "__file__") {
+                    Some(fv) => {
+                        match fv {
+                            VStr(fs) => { return i"<module {$ strRepr(m.name) $} from {$ strRepr(fs) $}>"; },
+                            _ => {},
+                        }
+                    },
+                    None => {},
                 }
-                return i"<module '{$ m.name $}' (built-in)>";
+                return i"<module {$ strRepr(m.name) $} (built-in)>";
             },
             VIter(it) => { return i"<{$ it.typeName $} object at {$ this.addr(v) $}>"; },
-            VGen(g) => { return i"<generator object {$ g.name $} at {$ this.addr(v) $}>"; },
+            VGen(g) => {
+                let tn = this.typeOf(v).name;
+                if (g.kind >= GK_CWRAP) {
+                    return i"<{$ tn $} object at {$ this.addr(v) $}>";
+                }
+                let qn = if (g.qualname != "") { g.qualname } else { g.name };
+                return i"<{$ tn $} object {$ qn $} at {$ this.addr(v) $}>";
+            },
             VSlice(s) => { return i"slice({$ this.pyRepr(s.start) $}, {$ this.pyRepr(s.stop) $}, {$ this.pyRepr(s.step) $})"; },
             VWrap(w) => { return i"<{$ this.typeName(v) $} object at {$ this.addr(v) $}>"; },
             VSuper(s) => { return i"<super: <class '{$ s.cls.name $}'>, <{$ s.objCls.name $} object>>"; },
@@ -2688,10 +3158,78 @@ pub class PyRuntime {
         return this.typeName(v) + "(" + parts.join(", ") + ")";
     }
 
+    ## Sets an exception's args, and for UnicodeDecodeError and
+    ## UnicodeEncodeError (encoding, object, start, end, reason) the
+    ## attributes of the same names.
+    pub safe modifier func initExcArgs(o: PyInstance, args: list[Value]): void {
+        o.setAttr("args", this.mkTuple(args));
+        if (args.len() == 5 and (this.isSubclass(o.cls, this.types["UnicodeDecodeError"])
+                or this.isSubclass(o.cls, this.types["UnicodeEncodeError"]))) {
+            o.setAttr("encoding", args[0]);
+            o.setAttr("object", args[1]);
+            o.setAttr("start", args[2]);
+            o.setAttr("end", args[3]);
+            o.setAttr("reason", args[4]);
+        }
+    }
+
+    ## A codec error raised by str.encode or bytes.decode.
+    pub safe modifier func raiseCodecError(decoding: bool, codec: string, obj: Value, start: int, end: int, reason: string): Value {
+        let clsName = if (decoding) { "UnicodeDecodeError" } else { "UnicodeEncodeError" };
+        let inst = PyInstance(this.newId(), this.types[clsName]);
+        this.initExcArgs(inst, [Value.VStr(s_ = codec), obj, Value.VInt(i_ = start), Value.VInt(i_ = end), Value.VStr(s_ = reason)]);
+        return this.raiseValue(Value.VInst(o_ = inst));
+    }
+
+    ## str() of a UnicodeDecodeError or UnicodeEncodeError made with its
+    ## five arguments, as CPython words it.
+    pub safe modifier func codecErrorStr(v: Value, args: list[Value]): Option[string] {
+        if (args.len() != 5) {
+            return None;
+        }
+        let decoding = this.excIs(v, "UnicodeDecodeError");
+        if (!decoding and !this.excIs(v, "UnicodeEncodeError")) {
+            return None;
+        }
+        let codec = this.pyStr(args[0]);
+        let reason = this.pyStr(args[4]);
+        let start = this.toIndex(args[2]);
+        let end = this.toIndex(args[3]);
+        if (decoding) {
+            match this.bytesLike(args[1]) {
+                Some(s) => {
+                    if (end == start + 1 and start >= 0 and start < s.len()) {
+                        let b = codeOf(s.slice(start, start + 1));
+                        return Some(i"'{$ codec $}' codec can't decode byte 0x{$ byteHex(b) $} in position {$ start $}: {$ reason $}");
+                    }
+                    return Some(i"'{$ codec $}' codec can't decode bytes in position {$ start $}-{$ end - 1 $}: {$ reason $}");
+                },
+                None => { return None; },
+            }
+        }
+        match args[1] {
+            VStr(s) => {
+                if (end == start + 1 and start >= 0 and start < s.len()) {
+                    let n = codeOf(s.slice(start, start + 1));
+                    let shown = if (n < 256) { "\\x" + byteHex(n) } else { escapeCodePoint(n) };
+                    return Some(i"'{$ codec $}' codec can't encode character '{$ shown $}' in position {$ start $}: {$ reason $}");
+                }
+                return Some(i"'{$ codec $}' codec can't encode characters in position {$ start $}-{$ end - 1 $}: {$ reason $}");
+            },
+            _ => { return None; },
+        }
+    }
+
     pub safe modifier func excStr(v: Value): string {
         let args = this.excArgs(v);
         if (args.len() == 0) {
             return "";
+        }
+        if (args.len() == 5) {
+            match this.codecErrorStr(v, args) {
+                Some(text) => { return text; },
+                None => {},
+            }
         }
         if (args.len() == 1) {
             if (this.excIs(v, "KeyError")) {
@@ -2733,6 +3271,7 @@ pub class PyRuntime {
                 }
                 match o.native {
                     VNone => {},
+                    VByteArray(_) => {},
                     _ => {
                         match this.userMethod(o.cls, "__repr__") {
                             Some(_) => {},
@@ -2750,6 +3289,7 @@ pub class PyRuntime {
 
     pub safe modifier func formatValue(v: Value, spec: string): string {
         match v {
+            VComplex(r, i) => { return this.complexFormat(r, i, spec); },
             VInst(o) => {
                 match this.userMethod(o.cls, "__format__") {
                     Some(m) => {
@@ -2873,7 +3413,10 @@ pub class PyRuntime {
                 }
                 keyName = cs.slice(i + 1, j - 1).join("");
                 match mapping {
-                    Some(m) => { keyArg = Some(this.getItem(m, Value.VStr(s_ = keyName))); },
+                    Some(m) => {
+                        let keyV = if (this.pctBytes) { Value.VBytes(b_ = keyName) } else { Value.VStr(s_ = keyName) };
+                        keyArg = Some(this.getItem(m, keyV));
+                    },
                     None => { this.typeError(i"format requires a mapping, not {$ this.typeName(args) $}"); },
                 }
                 usedKey = true;
@@ -2969,7 +3512,15 @@ pub class PyRuntime {
             let zero = flagStr.contains("0") and !flagStr.contains("-");
             let alt = if (flagStr.contains("#")) { "#" } else { "" };
             var spec = "";
-            if (conv == "s" or conv == "r" or conv == "a") {
+            if (this.pctBytes and (conv == "s" or conv == "b" or conv == "r" or conv == "a")) {
+                let text = if (conv == "s" or conv == "b") { this.pctBytesArg(arg, argName) } else { asciiEscape(this.pyRepr(arg)) };
+                spec = align + width + (if (hasPrec) { "." + prec } else { "" });
+                out.push(this.formatValue(Value.VStr(s_ = text), if (align == "" and width != "") { ">" + spec } else { spec }));
+            } else if (this.pctBytes and conv == "c") {
+                let ch = this.pctBytesChar(arg, argName);
+                spec = align + width;
+                out.push(this.formatValue(Value.VStr(s_ = ch), if (align == "" and width != "") { ">" + spec } else { spec }));
+            } else if (conv == "s" or conv == "r" or conv == "a") {
                 let text = if (conv == "s") { this.pyStr(arg) } else if (conv == "r") { this.pyRepr(arg) } else { asciiEscape(this.pyRepr(arg)) };
                 spec = align + width + (if (hasPrec) { "." + prec } else { "" });
                 out.push(this.formatValue(Value.VStr(s_ = text), if (align == "" and width != "") { ">" + spec } else { spec }));
@@ -2997,7 +3548,8 @@ pub class PyRuntime {
             Some(_) => {},
             None => {
                 if (ai < argList.len()) {
-                    this.typeError(i"not all arguments converted during string formatting (required {$ ai $}, got {$ argList.len() $})");
+                    let what = if (this.pctBytes) { "bytes" } else { "string" };
+                    this.typeError(i"not all arguments converted during {$ what $} formatting (required {$ ai $}, got {$ argList.len() $})");
                 }
             },
         }
@@ -3237,6 +3789,307 @@ pub class PyRuntime {
         return out;
     }
 
+    # --------------------------------------------------------------- bytes
+
+    ## The bytes of a bytes-like value (bytes, bytearray, or an instance of
+    ## a subclass of either), else None.
+    pub safe modifier func bytesLike(v: Value): Option[string] {
+        match v {
+            VBytes(s) => { return Some(s); },
+            VByteArray(b) => { return Some(latin1FromInts(b.data)); },
+            VInst(o) => {
+                match o.native {
+                    VBytes(s) => { return Some(s); },
+                    VByteArray(b) => { return Some(latin1FromInts(b.data)); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return None;
+    }
+
+    ## Bytes as a bytes value, or as a new bytearray.
+    pub safe modifier func mkBytesLike(s: string, asArray: bool): Value {
+        if (asArray) {
+            return Value.VByteArray(o_ = PyByteArray(this.newId(), intsFromLatin1(s)));
+        }
+        return Value.VBytes(b_ = s);
+    }
+
+    ## The bytes of bytes as int values.
+    pub safe modifier func byteValues(s: string): list[Value] {
+        var items: list[Value] = [];
+        for (x in intsFromLatin1(s)) {
+            items.push(Value.VInt(i_ = x));
+        }
+        return items;
+    }
+
+    ## An int from 0 to 255 for a byte (bytearray items, `in`, bytes()).
+    pub safe modifier func byteValue(v: Value): int {
+        let n = this.toIndex(v);
+        if (n < 0 or n > 255) {
+            this.raiseErr("ValueError", "byte must be in range(0, 256)");
+        }
+        return n;
+    }
+
+    ## The position an integer index of a bytes or bytearray names.
+    pub safe modifier func byteIndex(idx: Value, length: int, tn: string): int {
+        match idx {
+            VInt(_) => {},
+            VBool(_) => {},
+            VBig(_) => {},
+            VInst(_) => {},
+            _ => {
+                let what = if (tn == "bytes") { "byte" } else { tn };
+                this.typeError(i"{$ what $} indices must be integers or slices, not {$ this.typeName(idx) $}");
+            },
+        }
+        var k = this.toIndex(idx);
+        if (k < 0) {
+            k += length;
+        }
+        if (k < 0 or k >= length) {
+            let what = if (tn == "bytes") { "index" } else { tn + " index" };
+            this.raiseErr("IndexError", what + " out of range");
+        }
+        return k;
+    }
+
+    ## bytes[i] (an int) and bytes[a:b:c] (bytes, or a bytearray).
+    pub safe modifier func bytesGetItem(s: string, asArray: bool, idx: Value): Value {
+        match idx {
+            VSlice(_) => {
+                match this.getItemSlow(Value.VStr(s_ = s), idx) {
+                    VStr(r) => { return this.mkBytesLike(r, asArray); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        let k = this.byteIndex(idx, s.len(), if (asArray) { "bytearray" } else { "bytes" });
+        return Value.VInt(i_ = codeOf(s.slice(k, k + 1)));
+    }
+
+    ## `item in bytes`: an int byte, or a bytes-like subsequence.
+    pub safe modifier func bytesContains(s: string, item: Value): bool {
+        match this.bytesLike(item) {
+            Some(sub) => { return s.contains(sub); },
+            None => {},
+        }
+        match item {
+            VInt(_) => {},
+            VBool(_) => {},
+            VBig(_) => {},
+            _ => {
+                match this.getAttrOpt(item, "__index__") {
+                    Some(_) => {},
+                    None => {
+                        this.typeError(i"a bytes-like object is required, not '{$ this.typeName(item) $}'");
+                        return false;
+                    },
+                }
+            },
+        }
+        let n = this.byteValue(item);
+        return s.contains(charOf(n));
+    }
+
+    pub safe modifier func bytesEq(x: string, b: Value): bool {
+        match b {
+            VBytes(y) => { return x == y; },
+            VByteArray(o) => { return x == latin1FromInts(o.data); },
+            VInst(o) => {
+                match o.native {
+                    VBytes(y) => { return x == y; },
+                    VByteArray(ob) => { return x == latin1FromInts(ob.data); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return false;
+    }
+
+    ## <, <=, >, >= between bytes-like values; None for other operands.
+    pub safe modifier func bytesCompare(op: int, a: Value, b: Value): Option[Value] {
+        match this.bytesLike(a) {
+            Some(x) => {
+                match b {
+                    VInst(_) => { return None; },
+                    _ => {},
+                }
+                match this.bytesLike(b) {
+                    Some(y) => { return Some(Value.VBool(b_ = this.cmpResult(op, x.compareTo(y)))); },
+                    None => {},
+                }
+            },
+            None => {},
+        }
+        return None;
+    }
+
+    ## bytes + bytes, bytes * n and bytes % args; the result has the type
+    ## of the left operand. None for other operands.
+    pub safe modifier func bytesBinop(op: int, x: string, asArray: bool, b: Value): Option[Value] {
+        if (op == OP_ADD) {
+            match this.bytesLike(b) {
+                Some(y) => { return Some(this.mkBytesLike(x + y, asArray)); },
+                None => {},
+            }
+            return None;
+        }
+        if (op == OP_MUL) {
+            match b {
+                VInt(n) => { return Some(this.mkBytesLike(if (n > 0) { x.repeat(n) } else { "" }, asArray)); },
+                VBool(n) => { return Some(this.mkBytesLike(if (n) { x } else { "" }, asArray)); },
+                _ => {},
+            }
+            return None;
+        }
+        if (op == OP_MOD) {
+            match this.instUserMethod(b, "__rmod__") {
+                Some(_) => { return None; },
+                None => {},
+            }
+            return Some(this.mkBytesLike(this.bytesPercent(x, b), asArray));
+        }
+        return None;
+    }
+
+    ## printf-style formatting of bytes: percentFormat run on the bytes as
+    ## text, with pctBytes set.
+    pub safe modifier func bytesPercent(fmt: string, args: Value): string {
+        let was = this.pctBytes;
+        this.pctBytes = true;
+        var out = "";
+        try {
+            out = this.percentFormat(fmt, args);
+        } finally {
+            this.pctBytes = was;
+        }
+        return out;
+    }
+
+    ## The bytes %s and %b format: a bytes-like value, or what __bytes__
+    ## returns.
+    pub safe modifier func pctBytesArg(v: Value, argName: string): string {
+        match this.bytesLike(v) {
+            Some(s) => { return s; },
+            None => {},
+        }
+        match this.callDunder(v, "__bytes__", []) {
+            Some(r) => {
+                match this.bytesLike(r) {
+                    Some(s) => { return s; },
+                    None => {
+                        this.typeError(i"__bytes__ returned non-bytes (type {$ this.typeName(r) $})");
+                    },
+                }
+            },
+            None => {},
+        }
+        this.typeError(i"{$ argName $}: %b requires a bytes-like object, or an object that implements __bytes__, not {$ this.typeName(v) $}");
+        return "";
+    }
+
+    ## The byte %c formats in bytes: an int from 0 to 255 or one byte.
+    pub safe modifier func pctBytesChar(v: Value, argName: string): string {
+        match this.bytesLike(v) {
+            Some(s) => {
+                if (s.len() == 1) {
+                    return s;
+                }
+            },
+            None => {},
+        }
+        match v {
+            VInt(n) => {
+                if (n >= 0 and n < 256) {
+                    return charOf(n);
+                }
+                this.raiseErr("OverflowError", i"{$ argName $}: %c argument not in range(256)");
+            },
+            VBool(b) => { return charOf(if (b) { 1 } else { 0 }); },
+            _ => {},
+        }
+        this.typeError(i"{$ argName $}: %c requires an integer in range(256) or a single byte, not {$ this.typeName(v) $}");
+        return "";
+    }
+
+    ## The ints a bytearray slice assignment takes: bytes-like, or an
+    ## iterable of ints from 0 to 255.
+    pub safe modifier func byteItemsFor(v: Value): list[Value] {
+        match this.bytesLike(v) {
+            Some(s) => { return this.byteValues(s); },
+            None => {},
+        }
+        match v {
+            VInt(_) => { this.typeError("can assign only bytes, buffers, or iterables of ints in range(0, 256)"); },
+            VStr(_) => { this.typeError("can assign only bytes, buffers, or iterables of ints in range(0, 256)"); },
+            _ => {},
+        }
+        var items: list[Value] = [];
+        for (x in this.toList(v)) {
+            items.push(Value.VInt(i_ = this.byteValue(x)));
+        }
+        return items;
+    }
+
+    ## A bytearray as a list of int values, for the list slice operations.
+    pub safe modifier func byteArrayAsList(o: PyByteArray): PyList {
+        var items: list[Value] = [];
+        for (x in o.data) {
+            items.push(Value.VInt(i_ = x));
+        }
+        return PyList(this.newId(), items);
+    }
+
+    pub safe modifier func byteArrayFromList(o: PyByteArray, l: PyList): void {
+        var out: list[int] = [];
+        for (x in l.items) {
+            match x {
+                VInt(n) => { out.push(n); },
+                _ => {},
+            }
+        }
+        let ob = o;
+        ob.replace(out);
+    }
+
+    ## bytearray[i] = n and bytearray[a:b] = bytes.
+    pub safe modifier func byteArraySetItem(o: PyByteArray, idx: Value, v: Value): void {
+        match idx {
+            VSlice(sl) => {
+                let items = this.byteItemsFor(v);
+                let tmp = this.byteArrayAsList(o);
+                this.assignSlice(Value.VList(o_ = tmp), sl, this.mkList(items));
+                this.byteArrayFromList(o, tmp);
+                return;
+            },
+            _ => {},
+        }
+        let k = this.byteIndex(idx, o.data.len(), "bytearray");
+        o.setAt(k, this.byteValue(v));
+    }
+
+    ## del bytearray[i] and del bytearray[a:b].
+    pub safe modifier func byteArrayDelItem(o: PyByteArray, idx: Value): void {
+        match idx {
+            VSlice(_) => {
+                let tmp = this.byteArrayAsList(o);
+                this.delItem(Value.VList(o_ = tmp), idx);
+                this.byteArrayFromList(o, tmp);
+                return;
+            },
+            _ => {},
+        }
+        let k = this.byteIndex(idx, o.data.len(), "bytearray");
+        o.removeAt(k);
+    }
+
     pub safe modifier func normIndex(i: int, length: int, what: string): int {
         var k = i;
         if (k < 0) {
@@ -3275,6 +4128,16 @@ pub class PyRuntime {
                             _ => { return this.typeError(i"tuple indices must be integers or slices, not {$ this.typeName(idx) $}"); },
                         }
                         return t.items[this.normIndex(this.toIndex(idx), t.items.len(), "tuple")];
+                    },
+                }
+            },
+            VBytes(s) => { return this.bytesGetItem(s, false, idx); },
+            VByteArray(b) => {
+                match idx {
+                    VSlice(_) => { return this.bytesGetItem(latin1FromInts(b.data), true, idx); },
+                    _ => {
+                        let i = this.byteIndex(idx, b.data.len(), "bytearray");
+                        return Value.VInt(i_ = b.data[i]);
                     },
                 }
             },
@@ -3359,6 +4222,10 @@ pub class PyRuntime {
                 }
             },
             VClass(c) => {
+                match this.metaDunder(c, "__getitem__") {
+                    Some(h) => { return this.callValue(h, [idx], {}); },
+                    None => {},
+                }
                 match this.classLookup(c, "__class_getitem__") {
                     Some(m) => { return this.callValue(this.bindAttr(m, obj, c), [idx], {}); },
                     None => {},
@@ -3374,6 +4241,10 @@ pub class PyRuntime {
 
     pub safe modifier func setItem(obj: Value, idx: Value, v: Value): void {
         match obj {
+            VByteArray(o) => {
+                this.byteArraySetItem(o, idx, v);
+                return;
+            },
             VList(l) => {
                 match idx {
                     VSlice(s) => {
@@ -3465,6 +4336,10 @@ pub class PyRuntime {
 
     pub safe modifier func delItem(obj: Value, idx: Value): void {
         match obj {
+            VByteArray(o) => {
+                this.byteArrayDelItem(o, idx);
+                return;
+            },
             VList(l) => {
                 match idx {
                     VSlice(s) => {
@@ -3531,7 +4406,7 @@ pub class PyRuntime {
     pub safe modifier func contains(container: Value, item: Value): bool {
         match container {
             VClass(c) => {
-                match this.classHook(c, "__class_contains__") {
+                match this.metaDunder(c, "__contains__") {
                     Some(h) => { return this.truthy(this.callValue(h, [item], {})); },
                     None => {},
                 }
@@ -3552,6 +4427,8 @@ pub class PyRuntime {
                 }
                 return false;
             },
+            VBytes(s) => { return this.bytesContains(s, item); },
+            VByteArray(b) => { return this.bytesContains(latin1FromInts(b.data), item); },
             VStr(s) => {
                 match item {
                     VStr(sub) => { return s.contains(sub); },
@@ -3605,12 +4482,14 @@ pub class PyRuntime {
     pub safe modifier func length(v: Value): int {
         match v {
             VClass(c) => {
-                match this.classHook(c, "__class_len__") {
+                match this.metaDunder(c, "__len__") {
                     Some(h) => { return this.toIndex(this.callValue(h, [], {})); },
                     None => {},
                 }
             },
             VStr(s) => { return s.len(); },
+            VBytes(s) => { return s.len(); },
+            VByteArray(b) => { return b.data.len(); },
             VList(l) => { return l.items.len(); },
             VTuple(t) => { return t.items.len(); },
             VDict(d) => { return d.size; },
@@ -3651,7 +4530,7 @@ pub class PyRuntime {
     pub safe modifier func getIter(v: Value): Value {
         match v {
             VClass(c) => {
-                match this.classHook(c, "__class_iter__") {
+                match this.metaDunder(c, "__iter__") {
                     Some(h) => { return this.getIter(this.callValue(h, [], {})); },
                     None => {},
                 }
@@ -3663,6 +4542,14 @@ pub class PyRuntime {
                 return Value.VIter(o_ = it);
             },
             VTuple(t) => { return this.seqIter(t.items, "tuple_iterator"); },
+            VBytes(s) => { return this.seqIter(this.byteValues(s), "bytes_iterator"); },
+            VByteArray(b) => {
+                var items: list[Value] = [];
+                for (x in b.data) {
+                    items.push(Value.VInt(i_ = x));
+                }
+                return this.seqIter(items, "bytearray_iterator");
+            },
             VStr(s) => {
                 var items: list[Value] = [];
                 for (c in s.chars()) {
@@ -3679,7 +4566,12 @@ pub class PyRuntime {
                 return Value.VIter(o_ = it);
             },
             VIter(_) => { return v; },
-            VGen(_) => { return v; },
+            VGen(g) => {
+                if (g.kind == GK_CORO or g.kind == GK_AGEN) {
+                    return this.typeError(i"'{$ this.typeName(v) $}' object is not iterable");
+                }
+                return v;
+            },
             VInst(o) => {
                 match this.userMethod(o.cls, "__iter__") {
                     Some(m) => {
@@ -3846,7 +4738,12 @@ pub class PyRuntime {
                 }
                 return None;
             },
-            VGen(_) => { return this.genNext(itv, Value.VNone); },
+            VGen(g) => {
+                if (g.kind == GK_CORO or g.kind == GK_AGEN) {
+                    this.typeError(i"'{$ this.typeName(itv) $}' object is not an iterator");
+                }
+                return this.genNext(itv, Value.VNone);
+            },
             VInst(o) => {
                 match this.userMethod(o.cls, "__next__") {
                     Some(m) => {
@@ -4052,7 +4949,7 @@ pub class PyRuntime {
             },
             VClass(c) => {
                 if (name == "__name__") { return Some(Value.VStr(s_ = c.name)); }
-                if (name == "__qualname__") { return Some(Value.VStr(s_ = c.name)); }
+                if (name == "__qualname__") { return Some(Value.VStr(s_ = this.classQualname(c))); }
                 if (name == "__module__") { return Some(Value.VStr(s_ = c.module)); }
                 if (name == "__mro__") {
                     var xs: list[Value] = [];
@@ -4079,6 +4976,26 @@ pub class PyRuntime {
                     for ((k, val) in c.attrs.entries()) {
                         this.dictSet(edits: d, Value.VStr(s_ = k), val);
                     }
+                    # A builtin class lists its methods, as CPython's do (enum
+                    # finds a data type by '__new__' in base.__dict__).
+                    if (c.kind != BK_USER and c.kind != BK_EXCEPTION and c.kind != BK_OBJECT) {
+                        let tn = this.kindName(c.kind);
+                        if (tn != "") {
+                            if (!c.attrs.contains_key("__new__")) {
+                                this.dictSet(edits: d, Value.VStr(s_ = "__new__"), this.mkBuiltin("__new__", Value.VNone, false, c.kind));
+                            }
+                            match this.methodNames.get(tn) {
+                                Some(mnames) => {
+                                    for (mn in mnames) {
+                                        if (!c.attrs.contains_key(mn)) {
+                                            this.dictSet(edits: d, Value.VStr(s_ = mn), this.mkBuiltin(mn, Value.VNone, false, c.kind));
+                                        }
+                                    }
+                                },
+                                None => {},
+                            }
+                        }
+                    }
                     return Some(Value.VDict(o_ = d));
                 }
                 if (name == "__doc__") {
@@ -4087,7 +5004,24 @@ pub class PyRuntime {
                 if (name == "__new__" and c.kind != BK_USER and c.kind != BK_EXCEPTION and c.kind != BK_OBJECT) {
                     return Some(this.mkBuiltin("__new__", Value.VNone, false, c.kind));
                 }
-                match this.classLookup(c, name) {
+                # The metaclass: its data descriptors win over the class's own
+                # attributes; its other attributes come after them.
+                var metaAttr: Option[Value] = None;
+                match c.meta {
+                    Some(mc) => {
+                        match this.metaLookup(mc, name) {
+                            Some(ma) => {
+                                if (this.isDataDescriptor(ma)) {
+                                    return Some(this.bindAttr(ma, v, mc));
+                                }
+                                metaAttr = Some(ma);
+                            },
+                            None => {},
+                        }
+                    },
+                    None => {},
+                }
+                match this.classAttrLookup(c, name) {
                     Some(attr) => {
                         match attr {
                             VInst(d) => {
@@ -4110,28 +5044,65 @@ pub class PyRuntime {
                     },
                     None => {},
                 }
-                if (c.kind != BK_USER and c.kind != BK_EXCEPTION) {
-                    let tn = this.kindName(c.kind);
+                match metaAttr {
+                    Some(ma) => {
+                        match c.meta {
+                            Some(mc) => { return Some(this.bindAttr(ma, v, mc)); },
+                            None => {},
+                        }
+                    },
+                    None => {},
+                }
+                # The methods of the builtin type the class is or derives
+                # from (str.upper, a dict subclass's fromkeys).
+                var builtinKind = 0;
+                for (k in c.mro) {
+                    if (k.kind == BK_EXCEPTION) {
+                        break;
+                    }
+                    if (k.kind != BK_USER and k.kind != BK_OBJECT) {
+                        builtinKind = k.kind;
+                        break;
+                    }
+                }
+                if (builtinKind != 0) {
+                    let tn = this.kindName(builtinKind);
                     match this.methodNames.get(tn) {
                         Some(names) => {
                             if (names.contains(name)) {
-                                if (name == "fromkeys" or name == "maketrans" or name == "fromhex") {
-                                    return Some(this.mkBuiltin(name, v, true, c.kind));
+                                if (name == "fromkeys" or name == "maketrans" or name == "fromhex" or name == "from_bytes") {
+                                    return Some(this.mkBuiltin(name, v, true, builtinKind));
                                 }
-                                return Some(this.mkBuiltin(name, Value.VNone, false, c.kind));
+                                return Some(this.mkBuiltin(name, Value.VNone, false, builtinKind));
                             }
                         },
                         None => {},
                     }
                 }
+                # Last, type's own methods, bound to the class. Only the ones
+                # programs call on classes: loup-python's structural checks
+                # (collections.abc) use getattr, and would take a class's
+                # type.__call__ for its instances' __call__.
+                if (name == "mro" or name == "__subclasses__" or name == "__instancecheck__"
+                    or name == "__subclasscheck__" or name == "__prepare__") {
+                    return Some(this.mkBuiltin(name, v, true, BK_TYPE));
+                }
                 return None;
             },
             VModule(m) => {
+                if (m.name == "builtins") {
+                    match vget(this.builtinsDict, name) {
+                        Some(bx) => { return Some(bx); },
+                        None => {},
+                    }
+                }
                 if (name == "__dict__") {
                     var d = this.newDict();
                     for ((k, val) in m.scope.vars.entries()) {
                         this.dictSet(edits: d, Value.VStr(s_ = k), val);
                     }
+                    let dl = d;
+                    dl.setLinked(m.scope);
                     return Some(Value.VDict(o_ = d));
                 }
                 match vget(m.scope.vars, name) {
@@ -4202,15 +5173,33 @@ pub class PyRuntime {
                     f.setAttr(name, built);
                     return Some(built);
                 }
-                if (name == "__defaults__") {
-                    if (f.defaults.len() == 0) {
-                        return Some(Value.VNone);
-                    }
+                if (name == "__defaults__" or name == "__kwdefaults__") {
+                    # positional defaults as a tuple, keyword-only ones as a dict
                     var xs: list[Value] = [];
-                    for (val in f.defaults.values()) {
-                        xs.push(val);
+                    var kd = this.newDict();
+                    for (p in f.fd.params) {
+                        match p {
+                            Param.P(pn, _, pk) => {
+                                match vget(f.defaults, pn) {
+                                    Some(dv) => {
+                                        if (pk == PARAM_KWONLY) {
+                                            this.dictSet(edits: kd, Value.VStr(s_ = pn), dv);
+                                        } else {
+                                            xs.push(dv);
+                                        }
+                                    },
+                                    None => {},
+                                }
+                            },
+                        }
                     }
-                    return Some(this.mkTuple(xs));
+                    if (name == "__defaults__") {
+                        return Some(if (xs.len() == 0) { Value.VNone } else { this.mkTuple(xs) });
+                    }
+                    return Some(if (kd.size == 0) { Value.VNone } else { Value.VDict(o_ = kd) });
+                }
+                if (name == "__code__") {
+                    return Some(this.funcCodeOf(f));
                 }
                 if (name == "__get__") {
                     return Some(this.mkBuiltin("function.__get__", v, true, BK_FUNCTION));
@@ -4242,13 +5231,18 @@ pub class PyRuntime {
                     if (name == "fset") { return Some(w.fset); }
                     if (name == "fdel") { return Some(w.fdel); }
                     if (name == "__doc__") { return Some(w.doc); }
-                    if (name == "setter" or name == "getter" or name == "deleter") {
+                    if (name == "setter" or name == "getter" or name == "deleter"
+                        or name == "__get__" or name == "__set__" or name == "__delete__") {
                         return Some(this.mkBuiltin("property." + name, v, true, BK_PROPERTY));
                     }
                     return None;
                 }
                 if (name == "__func__" or name == "__wrapped__") {
                     return Some(w.fnv);
+                }
+                if (name == "__get__") {
+                    let wk = if (w.kind == WR_STATIC) { "staticmethod" } else { "classmethod" };
+                    return Some(this.mkBuiltin(wk + ".__get__", v, true, BK_PROPERTY));
                 }
                 return this.getAttrOpt(w.fnv, name);
             },
@@ -4277,12 +5271,39 @@ pub class PyRuntime {
                 if (name == "imag") { return Some(Value.VInt(i_ = 0)); }
                 if (name == "denominator") { return Some(Value.VInt(i_ = 1)); }
             },
+            VComplex(r, i) => {
+                if (name == "real") { return Some(Value.VFloat(f_ = r)); }
+                if (name == "imag") { return Some(Value.VFloat(f_ = i)); }
+            },
             VFloat(_) => {
                 if (name == "real") { return Some(v); }
                 if (name == "imag") { return Some(Value.VFloat(f_ = 0.0)); }
             },
             VGen(g) => {
                 if (name == "__name__") { return Some(Value.VStr(s_ = g.name)); }
+                if (name == "__qualname__") { return Some(Value.VStr(s_ = if (g.qualname != "") { g.qualname } else { g.name })); }
+                let pre = if (g.kind == GK_CORO) { "cr_" } else if (g.kind == GK_AGEN) { "ag_" } else if (g.kind == GK_GEN) { "gi_" } else { "" };
+                if (pre != "") {
+                    if (name == pre + "running") {
+                        return Some(Value.VBool(b_ = g.running));
+                    }
+                    if (name == pre + "suspended") {
+                        return Some(Value.VBool(b_ = g.started and !g.finished and !g.running));
+                    }
+                    let awaitName = if (g.kind == GK_GEN) { "gi_yieldfrom" } else { pre + "await" };
+                    if (name == awaitName) {
+                        # The iterator the paused frame delegates to.
+                        match g.code {
+                            Some(c) => {
+                                if (!g.finished and g.ip < c.ops.len() and c.ops[g.ip] == 44 and g.stack.len() > 0) {
+                                    return Some(g.stack[g.stack.len() - 1]);
+                                }
+                            },
+                            None => {},
+                        }
+                        return Some(Value.VNone);
+                    }
+                }
             },
             _ => {},
         }
@@ -4366,18 +5387,210 @@ pub class PyRuntime {
         return None;
     }
 
-    ## Class-level hooks (__class_iter__, __class_len__, __class_contains__,
-    ## __class_repr__, __class_reversed__) stand in for metaclass methods: a
-    ## user class may define them as classmethods to make iter(C), len(C),
-    ## x in C, repr(C) and reversed(C) work (the enum module uses them).
-    pub safe modifier func classHook(c: PyClass, name: string): Option[Value] {
-        if (c.kind != BK_USER) {
-            return None;
+    # ---------------------------------------------------------- metaclasses
+
+    ## name in a metaclass's own MRO, above type (whose methods the runtime
+    ## supplies itself).
+    pub safe modifier func metaLookup(mc: PyClass, name: string): Option[Value] {
+        for (k in mc.mro) {
+            if (k.kind != BK_USER) {
+                return None;
+            }
+            match vget(k.attrs, name) {
+                Some(a) => { return Some(a); },
+                None => {},
+            }
         }
-        match this.classLookup(c, name) {
-            Some(_) => { return this.getAttrOpt(Value.VClass(o_ = c), name); },
-            None => { return None; },
+        return None;
+    }
+
+    ## A special method of the class's metaclass, bound to the class.
+    pub safe modifier func metaDunder(c: PyClass, name: string): Option[Value] {
+        match c.meta {
+            Some(mc) => {
+                match this.metaLookup(mc, name) {
+                    Some(f) => { return Some(this.bindAttr(f, Value.VClass(o_ = c), mc)); },
+                    None => {},
+                }
+            },
+            None => {},
         }
+        return None;
+    }
+
+    ## A data descriptor (a property, or an object with __set__ or
+    ## __delete__) wins over instance attributes.
+    pub safe modifier func isDataDescriptor(a: Value): bool {
+        match a {
+            VWrap(w) => { return w.kind == WR_PROPERTY; },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__set__") {
+                    Some(_) => { return true; },
+                    None => {},
+                }
+                match this.userMethod(o.cls, "__delete__") {
+                    Some(_) => { return true; },
+                    None => { return false; },
+                }
+            },
+            _ => { return false; },
+        }
+    }
+
+    ## name on a class, in MRO order, with the methods a builtin class defines
+    ## itself found at its place in the MRO (CPython: int.__repr__ is int's,
+    ## int.__str__ is object's).
+    pub safe modifier func classAttrLookup(c: PyClass, name: string): Option[Value] {
+        for (k in c.mro) {
+            match vget(k.attrs, name) {
+                Some(a) => { return Some(a); },
+                None => {},
+            }
+            if (k.kind != BK_USER and k.kind != BK_OBJECT and k.kind != BK_EXCEPTION and this.kindOwnsDunder(k.kind, name)) {
+                if (name == "__init__") {
+                    return Some(this.mkBuiltin(this.kindName(k.kind) + ".__init__", Value.VNone, false, k.kind));
+                }
+                return Some(this.mkBuiltin(name, Value.VNone, false, k.kind));
+            }
+        }
+        return None;
+    }
+
+    ## Which of object's methods a builtin type defines itself, as in CPython.
+    pub safe modifier func kindOwnsDunder(kind: int, name: string): bool {
+        if (name == "__repr__" or name == "__hash__" or name == "__eq__" or name == "__ne__"
+            or name == "__lt__" or name == "__le__" or name == "__gt__" or name == "__ge__") {
+            return this.kindName(kind) != "";
+        }
+        if (name == "__format__") {
+            return kind == BK_INT or kind == BK_FLOAT or kind == BK_STR;
+        }
+        if (name == "__str__") {
+            return kind == BK_STR;
+        }
+        if (name == "__init__") {
+            return kind == BK_LIST or kind == BK_DICT or kind == BK_SET;
+        }
+        return false;
+    }
+
+    ## object.__new__ refuses a class whose __abstractmethods__ is not empty.
+    pub safe modifier func checkAbstract(c: PyClass): void {
+        if (!c.abstractSet) {
+            return;
+        }
+        match vget(c.attrs, "__abstractmethods__") {
+            Some(am) => {
+                var names: list[string] = [];
+                for (x in this.toList(am)) {
+                    names.push(this.pyStr(x));
+                }
+                if (names.len() == 0) {
+                    return;
+                }
+                # sorted, as CPython lists them
+                var rest = names;
+                var quoted: list[string] = [];
+                while (rest.len() > 0) {
+                    var mi = 0;
+                    var i = 1;
+                    while (i < rest.len()) {
+                        if (rest[i] < rest[mi]) {
+                            mi = i;
+                        }
+                        i += 1;
+                    }
+                    quoted.push("'" + rest[mi] + "'");
+                    var next: list[string] = [];
+                    var j = 0;
+                    while (j < rest.len()) {
+                        if (j != mi) {
+                            next.push(rest[j]);
+                        }
+                        j += 1;
+                    }
+                    rest = next;
+                }
+                let plural = if (quoted.len() > 1) { "s" } else { "" };
+                this.typeError(i"Can't instantiate abstract class {$ c.name $} without an implementation for abstract method{$ plural $} {$ quoted.join(", ") $}");
+            },
+            None => {},
+        }
+    }
+
+    ## The metaclass of a class (type for most).
+    pub safe modifier func metaOf(c: PyClass): PyClass {
+        match c.meta {
+            Some(m) => { return m; },
+            None => { return this.types["type"]; },
+        }
+    }
+
+    ## CPython's _PyType_CalculateMetaclass: the most derived of start and
+    ## the bases' metaclasses, or a conflict error.
+    pub safe modifier func winnerMeta(start: PyClass, bases: list[Value]): PyClass {
+        var winner = start;
+        for (b in bases) {
+            match b {
+                VClass(bc) => {
+                    let bm = this.metaOf(bc);
+                    if (this.isSubclass(winner, bm)) {
+                        continue;
+                    }
+                    if (this.isSubclass(bm, winner)) {
+                        winner = bm;
+                        continue;
+                    }
+                    this.typeError("metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases");
+                },
+                _ => {},
+            }
+        }
+        return winner;
+    }
+
+    ## Calling a metaclass makes a class: its __new__ (type.__new__ unless
+    ## overridden), then its __init__ when the result is an instance of it.
+    pub safe modifier func metaCall(mc: PyClass, mv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        var full: list[Value] = [mv];
+        for (a in args) {
+            full.push(a);
+        }
+        var cls = Value.VNone;
+        match this.metaLookup(mc, "__new__") {
+            Some(nf) => {
+                let fnv = match nf {
+                    VWrap(w) => w.fnv,
+                    _ => nf,
+                };
+                cls = this.callValue(fnv, full, kwargs);
+            },
+            None => { cls = this.typeNew(mc, args, kwargs); },
+        }
+        match cls {
+            VClass(_) => {
+                if (this.isSubclass(this.typeOf(cls), mc)) {
+                    match this.metaLookup(mc, "__init__") {
+                        Some(inf) => {
+                            var iargs: list[Value] = [cls];
+                            for (a in args) {
+                                iargs.push(a);
+                            }
+                            this.callValue(inf, iargs, kwargs);
+                        },
+                        None => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        return cls;
+    }
+
+    ## type.__new__(mcls, name, bases, namespace, **kwargs) (Builtins
+    ## overrides it).
+    pub safe modifier func typeNew(mcls: PyClass, args: list[Value], kwargs: dict[string, Value]): Value {
+        return this.typeError("classes cannot be built here");
     }
 
     ## origin[idx] for builtin classes; Interp builds a types.GenericAlias.
@@ -4486,7 +5699,36 @@ pub class PyRuntime {
                 return;
             },
             VClass(c) => {
-                c.setAttr(name, v);
+                match c.meta {
+                    Some(mc) => {
+                        match this.metaLookup(mc, "__setattr__") {
+                            Some(h) => {
+                                this.callValue(this.bindAttr(h, obj, mc), [Value.VStr(s_ = name), v], {});
+                                return;
+                            },
+                            None => {},
+                        }
+                        match this.metaLookup(mc, name) {
+                            Some(ma) => {
+                                match ma {
+                                    VWrap(w) => {
+                                        if (w.kind == WR_PROPERTY) {
+                                            match w.fset {
+                                                VNone => { this.raiseErr("AttributeError", i"property '{$ name $}' of '{$ mc.name $}' object has no setter"); },
+                                                _ => { this.callValue(w.fset, [obj, v], {}); },
+                                            }
+                                            return;
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                            },
+                            None => {},
+                        }
+                    },
+                    None => {},
+                }
+                this.classSetAttrDefault(c, obj, name, v);
                 return;
             },
             VFunc(f) => {
@@ -4504,16 +5746,51 @@ pub class PyRuntime {
                     }
                     return;
                 }
+                if (name == "__code__") {
+                    this.setFuncCode(f, v);
+                    return;
+                }
                 f.setAttr(name, v);
                 return;
             },
             VModule(m) => {
                 m.scope.setVar(name, v);
+                if (m.name == "builtins") {
+                    this.builtinsDict[name] = v;
+                }
                 return;
             },
             _ => {},
         }
         this.raiseErr("AttributeError", i"'{$ this.typeName(obj) $}' object has no attribute '{$ name $}'");
+    }
+
+    ## type.__setattr__: a class attribute set without the metaclass's hook.
+    pub safe modifier func classSetAttrDefault(c0: PyClass, obj: Value, name: string, v: Value): void {
+        let c = c0;
+        if (name == "__name__") {
+            match v {
+                VStr(s) => {
+                    # The qualified name stays (CPython keeps it apart).
+                    if (!c.attrs.contains_key("__qualname__")) {
+                        c.setAttr("__qualname__", Value.VStr(s_ = c.name));
+                    }
+                    c.setName(s);
+                    return;
+                },
+                _ => {
+                    this.typeError(i"can only assign string to {$ c.name $}.__name__, not '{$ this.typeName(v) $}'");
+                    return;
+                },
+            }
+        }
+        if (name == "__module__") {
+            match v {
+                VStr(s) => { c.setModule(s); },
+                _ => {},
+            }
+        }
+        c.setAttr(name, v);
     }
 
     pub safe modifier func delAttr(obj: Value, name: string): void {
@@ -4551,6 +5828,18 @@ pub class PyRuntime {
                 return;
             },
             VClass(c) => {
+                match c.meta {
+                    Some(mc) => {
+                        match this.metaLookup(mc, "__delattr__") {
+                            Some(h) => {
+                                this.callValue(this.bindAttr(h, obj, mc), [Value.VStr(s_ = name)], {});
+                                return;
+                            },
+                            None => {},
+                        }
+                    },
+                    None => {},
+                }
                 if (!c.attrs.contains_key(name)) {
                     this.attrError(obj, name);
                 }
@@ -4568,19 +5857,22 @@ pub class PyRuntime {
 
     pub safe modifier func kindOf(v: Value): int {
         return match v {
+            VComplex(_, _) => BK_COMPLEX,
             VNone => BK_NONE,
             VBool(_) => BK_BOOL,
             VInt(_) => BK_INT,
             VBig(_) => BK_INT,
             VFloat(_) => BK_FLOAT,
             VStr(_) => BK_STR,
+            VBytes(_) => BK_BYTES,
+            VByteArray(_) => BK_BYTEARRAY,
             VList(_) => BK_LIST,
             VTuple(_) => BK_TUPLE,
             VDict(_) => BK_DICT,
             VSet(s) => if (s.frozen) { BK_FROZENSET } else { BK_SET },
             VRange(_) => BK_RANGE,
             VIter(_) => BK_ITER,
-            VGen(_) => BK_GENERATOR,
+            VGen(g) => if (g.kind == GK_CORO) { BK_COROUTINE } else if (g.kind == GK_AGEN) { BK_ASYNC_GENERATOR } else if (g.kind >= GK_CWRAP) { BK_AWAIT_STEP } else { BK_GENERATOR },
             VSlice(_) => BK_SLICE,
             VFunc(_) => BK_FUNCTION,
             VBuiltin(_) => BK_BUILTIN,
@@ -4609,6 +5901,12 @@ pub class PyRuntime {
             13 => "range",
             19 => "iterator",
             24 => "generator",
+            33 => "coroutine",
+            34 => "async_generator",
+            35 => "await_step",
+            36 => "complex",
+            37 => "bytes",
+            38 => "bytearray",
             18 => "slice",
             11 => "type",
             12 => "NoneType",
@@ -4771,6 +6069,23 @@ pub class PyRuntime {
     ## Instantiates a class: builtin constructors, or __new__/__init__ for
     ## user classes.
     pub safe modifier func callClass(c: PyClass, cv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (c.isMeta) {
+            return this.metaCall(c, cv, args, kwargs);
+        }
+        match c.meta {
+            Some(mc) => {
+                match this.metaLookup(mc, "__call__") {
+                    Some(h) => { return this.callValue(this.bindAttr(h, cv, mc), args, kwargs); },
+                    None => {},
+                }
+            },
+            None => {},
+        }
+        return this.callClassInstance(c, cv, args, kwargs);
+    }
+
+    ## type.__call__ for an ordinary class: __new__, then __init__.
+    pub safe modifier func callClassInstance(c: PyClass, cv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (c.kind != BK_USER and c.kind != BK_EXCEPTION) {
             return this.callBuiltinType(c, args, kwargs);
         }
@@ -4791,6 +6106,7 @@ pub class PyRuntime {
                 }
             },
             None => {
+                this.checkAbstract(c);
                 let inst = PyInstance(this.newId(), c);
                 if (c.isExc) {
                     inst.setAttr("args", this.mkTuple(args));
@@ -4843,7 +6159,7 @@ pub class PyRuntime {
                             }
                         } else if (b.name == "BaseException.__init__") {
                             match instV {
-                                VInst(o) => { o.setAttr("args", this.mkTuple(args)); },
+                                VInst(o) => { this.initExcArgs(o, args); },
                                 _ => {},
                             }
                         } else {

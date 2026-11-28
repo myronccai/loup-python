@@ -1,0 +1,85 @@
+  agen done
+[0, 1, 2, 'else']
+async_generator <async_generator object agen True agen False
+async_generator_asend <async_generator_asend object
+tick
+asend done -> StopIteration: 0
+reuse anext -> RuntimeError: cannot reuse already awaited __anext__()/asend()
+  agen done
+  agen done
+  agen done
+([0, 2, 4], [0, 1, 4], {0: 0, 1: 1}, {0, 1}, [[0, 0], [0, 1], [0, 4]], [0, 2])
+   async_generator
+  agen done
+[1, 2]
+made in sync code: async_generator
+None
+enter a
+enter b
+body ab
+exit b -
+exit a -
+enter loop0
+exit loop0 -
+enter loop1
+exit loop1 -
+item 0
+item 2
+agen finally
+enter sup
+exit sup KeyError
+enter nosup
+exit nosup ZeroDivisionError
+caught division by zero
+try
+handled 49
+finally 64
+enter ret
+exit ret -
+inner finally
+inner returned 25
+async for over a list -> TypeError: 'async for' requires an object with __aiter__ method, got list
+__anext__ not awaitable -> TypeError: 'async for' received an invalid object from __anext__: int
+async with object() -> TypeError: 'object' object does not support the asynchronous context manager protocol (missed __aexit__ method)
+async with, no __aexit__ -> TypeError: 'OnlyAenter' object does not support the asynchronous context manager protocol (missed __aexit__ method)
+[1, 2]
+  got 1
+  finally ran
+aclose -> None
+aclose ignored -> StopAsyncIteration: 
+asend -> ('first', ('echo', 'hello'))
+athrow -> ValueError: thrown
+raises StopAsyncIteration -> RuntimeError: async generator raised StopAsyncIteration
+  agen done
+  first anext -> StopAsyncIteration: 
+anext after the end -> StopAsyncIteration: 
+  agen done
+(0, 1, 'default', 0)
+aiter(list) -> TypeError: 'list' object is not an async iterable
+anext(list) -> TypeError: 'list' object is not an async iterator
+  enter 1
+  enter 2
+  body 1 2
+  exit 2
+  exit 1
+  enter 3
+  parenthesized expression 3
+  exit 3
+['enter p1', 'enter p2', 'body p1', 'exit p2 -', 'exit p1 -']
+SyntaxError: 'await' outside function (line 1)
+SyntaxError: 'await' outside async function (line 2)
+SyntaxError: 'async for' outside async function (line 2)
+SyntaxError: 'async with' outside async function (line 1)
+SyntaxError: 'yield from' inside async function (line 2)
+SyntaxError: 'return' with value in async generator (line 3)
+SyntaxError: asynchronous comprehension outside of an asynchronous function (line 2)
+SyntaxError: asynchronous comprehension outside of an asynchronous function (line 1)
+SyntaxError: 'await' outside async function (line 2)
+SyntaxError: 'await' outside function (line 3)
+SyntaxError: 'await' outside async function (line 3)
+compiled
+compiled
+compiled
+compiled
+compiled
+--- exit 0

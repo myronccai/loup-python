@@ -156,28 +156,34 @@ def run_script(command: list, timeout: int) -> list:
     return lines
 
 
-def find_loup(requested: str) -> str:
+def loup_python_command(requested_loup: str, requested_bin: str, repo_root: str) -> list:
     """
-        Picks the Loup binary: the requested one, loup on PATH, or ~/.loup/bin/loup.
+        The command that runs a script on loup-python: the native build
+        (--bin, else build/loup-python), or `loup run` with the self-hosted
+        driver given by --loup. Stage0 (~/.loup/bin/loup) is never used.
 
-        :param requested: A path given on the command line, or "".
+        :param requested_loup: The --loup path, or "".
+        :param requested_bin: The --bin path, or "".
+        :param repo_root: The repository root.
 
-        :returns: The binary path.
+        :returns: The command, without the script.
         :raises: FileNotFoundError
     """
-    if requested != "":
-        return requested
-    on_path = shutil.which("loup")
-    if on_path is not None:
-        return on_path
-    default = os.path.expanduser("~/.loup/bin/loup")
-    if not os.path.exists(default):
-        err_msg_lines = ["No Loup binary found."]
-        err_msg_lines.append("SEARCHED: PATH and {}".format(default))
-        err_msg_lines.append("Pass --loup PATH.")
+    if requested_loup != "":
+        main_loup = os.path.join(repo_root, "src", "main.loup")
+        command = [requested_loup, "run", main_loup]
+        return command
+    native = requested_bin
+    if native == "":
+        native = os.path.join(repo_root, "build", "loup-python")
+    if not os.path.exists(native):
+        err_msg_lines = ["No loup-python to run."]
+        err_msg_lines.append("SEARCHED: {}".format(native))
+        err_msg_lines.append("Build it with tools/build_native.sh, or pass --bin PATH or --loup PATH (the self-hosted driver).")
         err_msg = os.linesep.join(err_msg_lines)
         raise FileNotFoundError(err_msg)
-    return default
+    command = [native]
+    return command
 
 
 def main() -> int:
@@ -190,14 +196,14 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1, help="random seed")
     parser.add_argument("--count", type=int, default=150, help="number of patterns")
     parser.add_argument("--depth", type=int, default=2, help="maximum group nesting")
-    parser.add_argument("--loup", default="", help="Loup binary")
+    parser.add_argument("--loup", default="", help="self-hosted loup driver: run the sources with `loup run`")
+    parser.add_argument("--bin", default="", help="native loup-python (default: build/loup-python)")
     parser.add_argument("--keep", default="", help="directory to keep the script and outputs in")
     parser.add_argument("--timeout", type=int, default=900, help="seconds allowed per run")
     args = parser.parse_args()
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    main_loup = os.path.join(repo_root, "src", "main.loup")
-    loup = find_loup(requested=args.loup)
+    command = loup_python_command(requested_loup=args.loup, requested_bin=args.bin, repo_root=repo_root)
     script = generate_script(seed=args.seed, count=args.count, depth=args.depth)
 
     work_dir = args.keep
@@ -209,7 +215,7 @@ def main() -> int:
         handle.write(script)
 
     expected = run_script(command=[sys.executable, script_path], timeout=args.timeout)
-    actual = run_script(command=[loup, "run", main_loup, script_path], timeout=args.timeout)
+    actual = run_script(command=command + [script_path], timeout=args.timeout)
 
     differences = 0
     total = max(len(expected), len(actual))

@@ -44,3 +44,10 @@ print(12345678901234567890 * 98765432109876543210, 2 ** 200 // 3 ** 50, -(10 ** 
 print(float(2 ** 100), int(1e20), 10 ** 20 / 10 ** 10, (2 ** 64) / 3)
 print(max(range(10), key=lambda v: (v % 3, v)), sorted([3, 1, 2], key=lambda v: -v))
 print(list(zip(*[(1, "a"), (2, "b")])), dict(zip("abc", range(3))))
+
+# globals() writes through to the module namespace.
+globals()["made_by_globals"] = 1
+globals().update({"also_made": 2})
+print(made_by_globals, also_made)
+del globals()["also_made"]
+print("also_made" in globals(), "made_by_globals" in dir())

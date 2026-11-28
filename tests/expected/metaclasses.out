@@ -1,0 +1,53 @@
+Meta.__new__ Meta A [] ['x'] {'flag': 1}
+Meta.__init__ A {'flag': 1}
+<class '__main__.Meta'> True True Meta <class '__main__.Meta'>
+meta_method of A prop of A <Meta class A> <Meta class A> 3 [1, 2, 3] True False 10
+Meta.__call__ A (10,)
+10 A True
+instance sees metaclass method -> AttributeError: 'A' object has no attribute 'meta_method'
+Meta.__new__ Meta B ['A'] [] {'extra': 2}
+A.__init_subclass__ B {}
+Meta.__init__ B {'extra': 2}
+<class '__main__.Meta'> Meta True
+Meta.__new__ Meta H ['A'] ['y'] {}
+A.__init_subclass__ H {}
+Meta.__init__ H {}
+<class '__main__.Meta'> 2
+prepare OrderedMeta C {'k': 1}
+  set __module__
+  set __qualname__
+  set __firstlineno__
+  set a
+  set b
+  set f
+  set __static_attributes__
+new got RecordingDict ['__module__', '__qualname__', '__firstlineno__', 'a', 'b', 'f', '__static_attributes__']
+1 OrderedMeta
+1
+set frozen -> AttributeError: frozen bad
+del frozen -> AttributeError: cannot delete _ok
+conflict -> TypeError: metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases
+M3
+made G ['q']
+S init once
+True
+True True False True
+2 2 static Counted
+Meta.__new__ Meta N [] ['n'] {}
+Meta.__init__ N {}
+<class '__main__.Meta'> 1
+(<class '__main__.Meta'>, <class 'type'>, <class 'object'>) <class 'type'> True
+type.__new__ bad -> TypeError: type.__new__(int): int is not a subtype of type
+ABCMeta True ran ['run']
+abstract -> TypeError: Can't instantiate abstract class Base without an implementation for abstract method 'run'
+metaclass=ABCMeta -> TypeError: Can't instantiate abstract class Plain without an implementation for abstract method 'f'
+True True False [<class '__main__.Impl'>]
+EnumType True [<Color.RED: 1>, <Color.GREEN: 2>] 2 Color.RED True
+284 ('alpha', 'delta', 'zeta')
+True True False True
+True [<Meta class B>, <Meta class H>]
+object() with arguments -> TypeError: object.__init__() takes exactly one argument (the instance to initialize)
+True True 7 True
+s K False staticmethod
+no setter -> AttributeError: property 'p' of 'K' object has no setter
+--- exit 0

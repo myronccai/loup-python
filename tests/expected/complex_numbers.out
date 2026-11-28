@@ -1,0 +1,53 @@
+1j 1j 0.0 1.0 1000003 True 1.0
+2.5j 2.5j 0.0 2.5 3458764513822540934 True 2.5
+(1+2j) (1+2j) 1.0 2.0 2000007 True 2.23606797749979
+(1-2j) (1-2j) 1.0 -2.0 -2000005 True 2.23606797749979
+(-1-2j) (-1-2j) -1.0 -2.0 -2000008 True 2.23606797749979
+-0j -0j 0.0 -0.0 0 False 0.0
+(-0+0j) (-0+0j) -0.0 0.0 0 False 0.0
+(-0-0j) (-0-0j) -0.0 -0.0 0 False 0.0
+(1e+20+1e-20j) (1e+20+1e-20j) 1e+20 1e-20 6611668929009592691 True 1e+20
+infj infj 0.0 inf 314159942477 True inf
+(3+0j) (3+0j) 3.0 0.0 3 True 3.0
+0j 0j 0.0 0.0 0 False 0.0
+(-0-0j) (-0-0j) -0.0 -0.0 0 False 0.0
+(-1+0j) (-1+0j) -1.0 0.0 -2 True 1.0
+1e+100j 1e+100j 0.0 1e+100 -8464859687743665098 True 1e+100
+1.5e-07j 1.5e-07j 0.0 1.5e-07 -5855297722901108190 True 1.5e-07
+1000j 1000j 0.0 1000.0 1000003000 True 1000.0
+0.5j 0.5j 0.0 0.5 3458764513820540928 True 0.5
+1000j 1000j 0.0 1000.0 1000003000 True 1000.0
+0j 0j 0.0 0.0 0 False 0.0
+(inf+nanj) inf
+(4+2j) (2+6j) (11-2j) (-1+2j) (-3-4j) (3+4j) (3-4j) False True True
+(4+4j) (4+4j) (7.5+10j) (7.5+10j) (1.5+2j) (0.24-0.32j) (2+4j) True True True
+(2-0j) (1+0j) (-0+2j) (inf+0j)
+(-7+24j) (2+1j) (-21.083139690689016-24.00021070941257j) (-1+0j) (0.7692389013639721+0.6389612763136348j) (1+0j) (0.12-0.16j) 32j (-117+44j)
+0j (1+0j) (1+2j) (1.5-2j) (1+2j) (3-4j) 1j -1500j (nan+infj) (1+0j) (1+2j) (0.001+250j) 1j -1j 10j
+ordering -> TypeError: '<' not supported between instances of 'complex' and 'complex'
+floordiv -> TypeError: unsupported operand type(s) for //: 'complex' and 'complex'
+mod -> TypeError: unsupported operand type(s) for %: 'complex' and 'complex'
+divmod -> TypeError: unsupported operand type(s) for divmod(): 'complex' and 'complex'
+zero div -> ZeroDivisionError: division by zero
+zero div c -> ZeroDivisionError: division by zero
+zero pow neg -> ZeroDivisionError: zero to a negative or complex power
+pow overflow -> OverflowError: complex exponentiation
+abs overflow -> 1.4142135623730951e+308
+int() -> TypeError: int() argument must be a string, a bytes-like object or a real number, not 'complex'
+float() -> TypeError: float() argument must be a string or a real number, not 'complex'
+round -> TypeError: type complex doesn't define __round__ method
+bad str -> ValueError: complex() arg is a malformed string
+bad str2 -> ValueError: complex() arg is a malformed string
+inner space -> ValueError: complex() arg is a malformed string
+str and imag -> TypeError: complex() argument 'real' must be a real number, not str
+imag str -> TypeError: complex() argument 'imag' must be a real number, not str
+bad type -> TypeError: complex() argument must be a string or a number, not list
+math -> TypeError: must be real number, not complex
+zero pad -> ValueError: Zero padding is not allowed in complex format specifier
+bad code -> ValueError: Unknown format code 'd' for object of type 'complex'
+(3+4j) (3+4j) 3.00+4.00j 3+4j 0.000e+00+1.000e+00j               (3+4j) +3.0+4.0j (1+0j) 1j    (3+4j)    (3+4j) 1j******
+True complex complex 0.0 3.0 (5.5+1j) [1j, 1j] True True
+(5+6j) (2.5+0j) 1000j 1j (-1+0j)
+__complex__ non-complex -> TypeError: Bad.__complex__() must return a complex, not int
+{1j: 'a', (1+0j): 'c'} 2 (0.0, 1.0) 5.0
+--- exit 0

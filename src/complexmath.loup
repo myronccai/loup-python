@@ -1,0 +1,217 @@
+@mode(host.native)
+
+## Complex arithmetic as CPython 3.15 does it (Objects/complexobject.c), so
+## that results, and so reprs, match bit for bit: Smith's division with
+## C11's recovery of infinities, integer powers by repeated squaring, the
+## polar form for other powers, and CPython's repr and hash.
+
+from core.math import (pow, floor, exp, log, sin, cos, atan2, hypot);
+from strutil import (floatRepr);
+
+# Error kinds of cPow and cAbs.
+pub const CX_OK: int = 0;
+## errno EDOM: zero to a negative or complex power.
+pub const CX_EDOM: int = 1;
+## errno ERANGE: the result overflowed.
+pub const CX_ERANGE: int = 2;
+
+func cxInf(): float {
+    return 1.0e308 * 10.0;
+}
+
+func cxNan(): float {
+    return cxInf() - cxInf();
+}
+
+func cxIsNan(x: float): bool {
+    return x != x;
+}
+
+func cxIsInf(x: float): bool {
+    return !cxIsNan(x) and x - x != 0.0;
+}
+
+func cxIsFinite(x: float): bool {
+    return x - x == 0.0;
+}
+
+func cxNegative(x: float): bool {
+    return x < 0.0 or (x == 0.0 and 1.0 / x < 0.0);
+}
+
+func cxCopysign(x: float, y: float): float {
+    let ax = if (x < 0.0 or (x == 0.0 and 1.0 / x < 0.0)) { -x } else { x };
+    return if (cxNegative(y)) { -ax } else { ax };
+}
+
+## a * b (_Py_c_prod).
+pub func cProd(ar: float, ai: float, br: float, bi: float): (float, float) {
+    return (ar * br - ai * bi, ar * bi + ai * br);
+}
+
+## a / b (_Py_c_quot): the quotient, and whether b was zero.
+pub func cQuot(ar: float, ai: float, br: float, bi: float): (float, float, bool) {
+    let absBr = if (br < 0.0) { -br } else { br };
+    let absBi = if (bi < 0.0) { -bi } else { bi };
+    var rr = 0.0;
+    var ri = 0.0;
+    if (absBr >= absBi) {
+        if (absBr == 0.0) {
+            return (0.0, 0.0, true);
+        }
+        let ratio = bi / br;
+        let denom = br + bi * ratio;
+        rr = (ar + ai * ratio) / denom;
+        ri = (ai - ar * ratio) / denom;
+    } else if (absBi >= absBr) {
+        let ratio = br / bi;
+        let denom = br * ratio + bi;
+        rr = (ar * ratio + ai) / denom;
+        ri = (ai * ratio - ar) / denom;
+    } else {
+        # one of b's parts is a NaN
+        rr = cxNan();
+        ri = cxNan();
+    }
+    # Recover infinities and zeros that computed as nan+nanj (C11 G.5.2).
+    if (cxIsNan(rr) and cxIsNan(ri)) {
+        if ((cxIsInf(ar) or cxIsInf(ai)) and cxIsFinite(br) and cxIsFinite(bi)) {
+            let x = cxCopysign(if (cxIsInf(ar)) { 1.0 } else { 0.0 }, ar);
+            let y = cxCopysign(if (cxIsInf(ai)) { 1.0 } else { 0.0 }, ai);
+            rr = cxInf() * (x * br + y * bi);
+            ri = cxInf() * (y * br - x * bi);
+        } else if ((cxIsInf(absBr) or cxIsInf(absBi)) and cxIsFinite(ar) and cxIsFinite(ai)) {
+            let x = cxCopysign(if (cxIsInf(br)) { 1.0 } else { 0.0 }, br);
+            let y = cxCopysign(if (cxIsInf(bi)) { 1.0 } else { 0.0 }, bi);
+            rr = 0.0 * (ar * x + ai * y);
+            ri = 0.0 * (ai * x - ar * y);
+        }
+    }
+    return (rr, ri, false);
+}
+
+## x ** n for n >= 0 by repeated squaring (c_powu as of CPython 3.14: it
+## starts from x, not 1, so x ** 2 is exactly x * x).
+func cPowu(xr: float, xi: float, n0: int): (float, float) {
+    if (n0 == 0) {
+        return (1.0, 0.0);
+    }
+    var rr = xr;
+    var ri = xi;
+    var pr = xr;
+    var pi = xi;
+    let n = n0 - 1;
+    var mask = 1;
+    while (mask > 0 and n >= mask) {
+        if ((n & mask) != 0) {
+            let (tr, ti) = cProd(rr, ri, pr, pi);
+            rr = tr;
+            ri = ti;
+        }
+        mask = mask << 1;
+        let (sr, si) = cProd(pr, pi, pr, pi);
+        pr = sr;
+        pi = si;
+    }
+    return (rr, ri);
+}
+
+## a ** b in the polar form (_Py_c_pow): the result and an error kind.
+func cPowGeneral(ar: float, ai: float, br: float, bi: float): (float, float, int) {
+    if (br == 0.0 and bi == 0.0) {
+        return (1.0, 0.0, CX_OK);
+    }
+    if (ar == 0.0 and ai == 0.0) {
+        if (bi != 0.0 or br < 0.0) {
+            return (0.0, 0.0, CX_EDOM);
+        }
+        return (0.0, 0.0, CX_OK);
+    }
+    let vabs = hypot(ar, ai);
+    var len = pow(vabs, br);
+    let at = atan2(ai, ar);
+    var phase = at * br;
+    if (bi != 0.0) {
+        len = len / exp(at * bi);
+        phase = phase + bi * log(vabs);
+    }
+    return (len * cos(phase), len * sin(phase), CX_OK);
+}
+
+## a ** b (complex_pow): integral exponents up to 100 in size by repeated
+## multiplication, others in the polar form. An infinite result is an
+## overflow.
+pub func cPow(ar: float, ai: float, br: float, bi: float): (float, float, int) {
+    var rr = 0.0;
+    var ri = 0.0;
+    var err = CX_OK;
+    let absBr = if (br < 0.0) { -br } else { br };
+    if (bi == 0.0 and br == floor(br) and absBr <= 100.0) {
+        let n = br as int;
+        if (n >= 0) {
+            let (pr, pi) = cPowu(ar, ai, n);
+            rr = pr;
+            ri = pi;
+        } else {
+            let (pr, pi) = cPowu(ar, ai, 0 - n);
+            let (qr, qi, zero) = cQuot(1.0, 0.0, pr, pi);
+            if (zero) {
+                return (0.0, 0.0, CX_EDOM);
+            }
+            rr = qr;
+            ri = qi;
+        }
+    } else {
+        let (pr, pi, e) = cPowGeneral(ar, ai, br, bi);
+        rr = pr;
+        ri = pi;
+        err = e;
+    }
+    if (err == CX_OK and (cxIsInf(rr) or cxIsInf(ri))) {
+        if (cxIsFinite(ar) and cxIsFinite(ai) and cxIsFinite(br) and cxIsFinite(bi)) {
+            err = CX_ERANGE;
+        }
+    }
+    return (rr, ri, err);
+}
+
+## abs(z) (_Py_c_abs): the value and whether it overflowed.
+pub func cAbs(r: float, i: float): (float, bool) {
+    if (!cxIsFinite(r) or !cxIsFinite(i)) {
+        if (cxIsInf(r) or cxIsInf(i)) {
+            return (cxInf(), false);
+        }
+        return (cxNan(), false);
+    }
+    let result = hypot(r, i);
+    return (result, !cxIsFinite(result));
+}
+
+## A part of a complex repr: the float's repr without a ".0" added.
+pub func complexPartRepr(x: float): string {
+    let s = floatRepr(x);
+    if (s.endsWith(".0")) {
+        return s.slice(0, s.len() - 2);
+    }
+    return s;
+}
+
+## repr() and str() of a complex: "1j", "(1+2j)", "(-0-0j)".
+pub func complexRepr(r: float, i: float): string {
+    if (r == 0.0 and !cxNegative(r)) {
+        return complexPartRepr(i) + "j";
+    }
+    var im = complexPartRepr(i);
+    if (!im.startsWith("-")) {
+        im = "+" + im;
+    }
+    return "(" + complexPartRepr(r) + im + "j)";
+}
+
+## hash() of a complex from its parts' hashes: hash(real) + 1000003 *
+## hash(imag), wrapping, with -1 made -2.
+@overflowWrapping
+pub func complexHash(hr: int, hi: int): int {
+    let combined = hr + 1000003 * hi;
+    return if (combined == -1) { -2 } else { combined };
+}

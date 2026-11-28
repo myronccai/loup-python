@@ -18,36 +18,35 @@ Measured on 2026-11-27 with the native build. Per-module detail is in
 
 | | CPython 3.15 | loup-python |
 |---|---|---|
-| Public library modules | 192 (296 with private ones) | 21 in `lib/` (Python, about 10k lines, rewritten or ported) and 3 in Loup (`math`, `sys`, `time`) |
+| Public library modules | 192 (296 with private ones) | 21 in `lib/` (Python, about 10k lines, rewritten or ported) and 4 in Loup (`builtins`, `math`, `sys`, `time`) |
 | Pure-Python library code | about 290k lines (without the Tk GUI and IDE packages) | |
-| Modules written in C (in Loup for loup-python) | about 100, of which 80 are loaded by some public module on macOS | 7 (`math`, `sys`, `time`, `_random`, `_os`, `_io`, `_regex`) |
+| Modules written in C (in Loup for loup-python) | about 100, of which 80 are loaded by some public module on macOS | 10 (`builtins`, `math`, `sys`, `time`, `_random`, `_os`, `_io`, `_regex` in Loup; `_types` and `_sre` in Python) |
 
 **Imports from CPython's sources.** With CPython 3.15's own library sources
-placed where loup-python finds them first, 27 of 192 public modules import
+placed where loup-python finds them first, 34 of 192 public modules import
 unmodified. Most of those are empty package `__init__` files or
-loup-python's own `math`, `sys` and `time`. About 11 are real modules that
-work as they are: `bisect`, `heapq`, `cmd`, `colorsys`, `keyword`,
-`linecache`, `mimetypes`, `quopri`, `stat`, `this` and `token`.
+loup-python's own `builtins`, `math`, `sys` and `time`. About 17 are real
+modules that work as they are: `bisect`, `heapq`, `cmd`, `colorsys`,
+`datetime`, `enum`, `graphlib`, `http`, `keyword`, `linecache`,
+`mimetypes`, `operator`, `quopri`, `stat`, `this`, `token` and `types`.
 
-The first failure for the other 165:
+The first failure for the other 158:
 
 | First blocker | Modules |
 |---|---|
-| A missing C module | 130: `_weakref` 43, `builtins` 29, `binascii` 6, `_socket` 4, `errno` 3, `_imp` 3, `_contextvars` 3, `_ast` 3, then single modules |
-| Syntax loup-python cannot parse | 32: `async def` 25, 3.12 f-strings 3, template strings `t"..."` (3.14) 2, type parameters 1, unparenthesized `except` 1 |
-| Other | 3: no `complex` builtin; two packages whose submodules fail |
+| A missing C module | 142: `_weakref` 79 (`re`, `json`, `textwrap` and `html` reach it through CPython's `functools` and `abc`), `binascii` 6, `errno` 4, `_socket` 4, `_imp` 4, `_ast` 3, `_contextvars` 3, then single modules |
+| Syntax loup-python cannot parse | 10: 3.12 f-strings 4, type parameters 4 (`typing`, and `copyreg`, `pickle` and `shelve` through it), template strings `t"..."` (3.14) 2 |
+| Other | 6: no `_codecs` (`codecs`, `encodings`, `locale`, `calendar`, `pickletools`, `tokenize`) |
 
-**Parsing.** 657 of the 694 library source files already parse (636 before
-`lazy import` was added on 2026-11-27). The other 37 fail on:
+**Parsing.** 681 of the 694 library source files already parse (636 before
+`lazy import`, `async`, PEP 758 and `complex` were added on 2026-11-27).
+The other 13 fail on:
 
 | Construct | Files |
 |---|---|
-| `async def` | 22 |
 | `type X = ...` aliases or type parameters | 7 |
 | Template strings | 3 |
 | 3.12 f-strings (nested quotes, backslashes) | 3 |
-| Unparenthesized `except` (PEP 758) | 1 |
-| A `complex` literal | 1 |
 
 **C modules.** These counts come from CPython itself: how many public
 modules really load each C module when imported (method in
@@ -79,8 +78,8 @@ stdlib-modules.md).
 | `_bz2`, `_lzma`, `_signal`, `_socket` | 12 |
 
 **Language gaps**, beyond the syntax above:
-- the `bytes`, `bytearray`, `memoryview` and `complex` types (`str.encode`
-  and binary-mode `open` return `str` today);
+- the `memoryview` type and the buffer protocol (`bytes`, `bytearray` and
+  `complex` were done on 2026-11-27);
 - metaclasses, which are accepted and ignored;
 - weak references and `__del__`;
 - `sys._getframe` and frame objects;
@@ -152,23 +151,28 @@ import; the groundwork for everything after.
   - template strings and `string.templatelib` (PEP 750);
   - 3.12 f-strings (PEP 701);
   - type parameters and `type` aliases (PEP 695);
-  - unparenthesized `except` (PEP 758);
+  - unparenthesized `except` (PEP 758; done 2026-11-27);
   - `async def`, `await`, `async for`, `async with` and async
-    comprehensions, as coroutine objects on the generator-frame machinery;
+    comprehensions, as coroutine objects on the generator-frame machinery
+    (done 2026-11-27);
   - `except*` with `ExceptionGroup` (PEP 654);
   - deferred annotations and `annotationlib` (PEP 649/749).
-- **Types:** `bytes`, `bytearray`, `memoryview` (the buffer protocol) and
-  `complex`, with `str.encode`, `bytes.decode` and binary-mode files.
+- **Types:** `bytes`, `bytearray` and `complex` (done 2026-11-27, with
+  `str.encode`, `bytes.decode` and binary-mode files), and `memoryview`
+  (the buffer protocol).
 - **Data model:**
   - real metaclasses: `__prepare__`, metaclass `__call__`, `__new__` and
     `__init__`, `__instancecheck__` and `__subclasscheck__`; the
-    `__class_*__` hooks loup-python has instead today are removed;
+    `__class_*__` hooks loup-python had instead are removed (done
+    2026-11-27: CPython's `enum` runs unmodified);
   - weak references (`_weakref`), with `__del__`;
   - `__reduce_ex__` and `copyreg`;
   - `__class__` assignment;
   - `sys._getframe` with frame and code objects that carry `f_back`,
-    `f_globals`, `f_locals`, `f_lineno`, `f_code` and `co_*`.
-- **Small modules:** a `builtins` module, `_types` and `_typing`.
+    `f_globals`, `f_locals`, `f_lineno`, `f_code` and `co_*` (functions'
+    `__code__`, with every `co_*` but the bytecode ones, done 2026-11-27);
+- **Small modules:** a `builtins` module and `_types` (both done
+  2026-11-27), and `_typing`.
 
 Exit: all 694 vendored library files parse; the modules marked 1 import;
 python-subset.md section 2.2 shrinks to `yield` placement only.
@@ -392,5 +396,18 @@ These are Loup toolchain issues the plan depends on (usersguide/loup-notes.md):
    Still to do: moving the existing native modules onto it.
 3. Re-record the golden outputs with CPython 3.15. Done on 2026-11-27.
 4. Milestone 1's syntax work, ordered by files unblocked: `lazy import`
-   (26 files; done 2026-11-27), `async` (22), type parameters (7), template
-   strings (3), 3.12 f-strings (3), then `except*` and PEP 758.
+   (26 files), `async` (22) and PEP 758 (1), done on 2026-11-27; then type
+   parameters (7), template strings (3), 3.12 f-strings (3) and `except*`.
+   Functions' `__code__`, `_types` and `builtins` were done the same day:
+   CPython's own `types` now imports.
+5. The milestone 1 runtime work, by modules unblocked: real metaclasses
+   (done 2026-11-27: CPython's `enum` and `http` now work); `_weakref` (the
+   first blocker of 77 modules); `_sre` on loup-python's regex engine and
+   `complex` (both done 2026-11-27); `bytes` and `bytearray` (done
+   2026-11-27: CPython's `datetime` now works); type parameters, which
+   CPython's `typing` (and through `int | str`, `copyreg`, `pickle` and
+   `shelve`) needs; and `_codecs` (`codecs`, `encodings`, `locale`,
+   `calendar`, `pickletools`, `tokenize`).
+   Once compiled modules are cached, loup-python's own `enum` can give way
+   to CPython's, which runs unmodified but takes about 13 ms more to
+   import.

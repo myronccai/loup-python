@@ -40,6 +40,12 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
      follows CPython 3.10's version of that file;
    - the hashes of int, float and tuple, float repr and rounding, float.hex
      and the int/float conversions follow CPython's Objects/ code;
+   - complex division, powers, absolute value, repr and hash are ported
+     from Objects/complexobject.c (src/complexmath.loup);
+   - the UTF-8 decoder's error ranges and the codec error messages follow
+     Objects/stringlib/codecs.h and Objects/exceptions.c
+     (src/bytesutil.loup), and json's detect_encoding is ported from
+     Lib/json/__init__.py;
    - the MT19937 generator is bit-compatible with Modules/_randommodule.c;
    - error messages use CPython's wording.
 
@@ -48,7 +54,12 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
    - __future__, abc, bisect, collections (with collections.abc and
      UserDict, UserList and UserString), copy, dataclasses, enum,
      functools, heapq, io, itertools, json, operator, os, posixpath,
-     random, re, string, textwrap, types, typing and warnings.
+     random, re, string, textwrap, types, typing and warnings;
+   - _types, written in Python after CPython's C module of that name (the
+     same names and type names);
+   - abc's ABCMeta, ported from CPython's pure-Python _py_abc;
+   - _sre, written in Python after the API of CPython's C module of that
+     name, over loup-python's own regular-expression engine.
 
    They were rewritten or adapted to the parts of the language and runtime
    loup-python supports:

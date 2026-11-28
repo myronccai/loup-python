@@ -34,10 +34,10 @@
 ## block with break, continue or return runs its cleanup inline, as
 ## CPython's compiler does with its fblock stack.
 
-from ast import (Expr, Stmt, Arg, FuncDef, Param, Handler, WithItem, MatchCase, CompFor,
-    PARAM_NORMAL, UOP_NEG, UOP_NOT);
+from ast import (Expr, Stmt, Arg, DictItem, FuncDef, Param, Handler, WithItem, MatchCase, CompFor,
+    PARAM_NORMAL, UOP_NEG, UOP_NOT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN);
 from values import (Value, CodeObj);
-from parser import (exprHasYield);
+from parser import (exprHasYield, compIsAsync, compIter0);
 
 # Opcodes. The VM matches them in order of frequency, not by number.
 pub const OPC_LOAD_FAST: int = 1;
@@ -72,6 +72,35 @@ pub const OPC_JUMP_IF_FALSE_OR_POP: int = 28;
 pub const OPC_JUMP_IF_TRUE_OR_POP: int = 29;
 ## Runs code.stmts[arg] with the tree walker (module bodies only).
 pub const OPC_EXEC_STMT: int = 30;
+
+# Coroutine opcodes (generator mode).
+## value -> the iterator an `await` delegates to (arg: 0 await, 1 the result
+## of __aenter__, 2 of __aexit__, for the error message).
+pub const OPC_GET_AWAITABLE: int = 63;
+## iterable -> its async iterator (`async for`).
+pub const OPC_GET_AITER: int = 64;
+## aiter -> aiter, the awaitable of aiter.__anext__().
+pub const OPC_GET_ANEXT: int = 65;
+## The handler of an `async for`: aiter, exc -> nothing when exc is
+## StopAsyncIteration (the loop ends); re-raises anything else.
+pub const OPC_END_ASYNC_FOR: int = 66;
+## mgr -> mgr, mgr.__aenter__() (after checking for __aexit__).
+pub const OPC_ASYNC_WITH_ENTER: int = 67;
+## mgr -> mgr.__aexit__(None, None, None).
+pub const OPC_ASYNC_WITH_EXIT: int = 68;
+## The handler of an `async with`: mgr, exc -> mgr, exc,
+## mgr.__aexit__(type, exc, None); re-raises an internal error.
+pub const OPC_ASYNC_WITH_EXC: int = 69;
+## mgr, exc, result -> nothing, jumping to arg, when result is true (the
+## exception is suppressed); re-raises the exception otherwise.
+pub const OPC_ASYNC_WITH_EXC_END: int = 70;
+## iterator -> the frame of subcodes[arg / 16]: a coroutine that builds a
+## list, set or dict, or an (async) generator for a generator expression.
+## arg % 8 is the comprehension kind; arg & 8 marks an asynchronous frame.
+pub const OPC_MAKE_ASYNC_COMP: int = 71;
+## Adds the value on top (key and value for a dict) to the comprehension's
+## result, arg / 8 entries down once they are popped; arg % 8 is the kind.
+pub const OPC_COMP_ADD: int = 72;
 
 ## Added to a BINARY_OP argument for the in-place form (`+=`), like CPython's
 ## NB_INPLACE_* arguments.
@@ -142,9 +171,10 @@ const FB_FINALLY_TRY: int = 4;
 const FB_HANDLER: int = 5;
 const FB_FINALLY_END: int = 6;
 const FB_WITH: int = 7;
+const FB_ASYNC_WITH: int = 8;
 
 func fbSlots(kind: int): int {
-    if (kind == FB_FOR or kind == FB_WITH or kind == FB_HANDLER or kind == FB_FINALLY_END) {
+    if (kind == FB_FOR or kind == FB_WITH or kind == FB_ASYNC_WITH or kind == FB_HANDLER or kind == FB_FINALLY_END) {
         return 1;
     }
     return 0;
@@ -160,6 +190,7 @@ func flowMask(s: Stmt): int {
         Stmt.If(_, body, orelse, _) => { return flowMaskAll(body) | flowMaskAll(orelse); },
         Stmt.While(_, body, orelse, _) => { return (flowMaskAll(body) & 4) | flowMaskAll(orelse); },
         Stmt.For(_, _, body, orelse, _) => { return (flowMaskAll(body) & 4) | flowMaskAll(orelse); },
+        Stmt.AsyncFor(_, _, body, orelse, _) => { return (flowMaskAll(body) & 4) | flowMaskAll(orelse); },
         Stmt.Try(body, handlers, orelse, finalbody, _) => {
             var m = flowMaskAll(body) | flowMaskAll(orelse) | flowMaskAll(finalbody);
             for (h in handlers) {
@@ -170,6 +201,7 @@ func flowMask(s: Stmt): int {
             return m;
         },
         Stmt.With(_, body, _) => { return flowMaskAll(body); },
+        Stmt.AsyncWith(_, body, _) => { return flowMaskAll(body); },
         Stmt.Match(_, cases, _) => {
             var m = 0;
             for (c in cases) {
@@ -239,6 +271,12 @@ pub class Compiler {
     pub var fbLoopId: list[int] = [];
     pub var loopSeq: int = 0;
     pub var breakLoop: list[int] = [];
+    ## Asynchronous comprehensions compiled into this code, and the counter
+    ## of the hidden frame variables that hold spilled operands.
+    pub var subcodes: list[CodeObj] = [];
+    pub var tempSeq: int = 0;
+    ## The source file, for the comprehension frames compiled inside.
+    pub var filenameHint: string = "";
 
     pub safe modifier func emit(op: int, arg: int): int {
         let at = this.ops.len();
@@ -497,7 +535,9 @@ pub class Compiler {
             Expr.Name(id, _) => { this.loadName(id); },
             Expr.IntLit(v) => { this.constant(Value.VInt(i_ = v)); },
             Expr.StrLit(s) => { this.constant(Value.VStr(s_ = s)); },
+            Expr.BytesLit(s) => { this.constant(Value.VBytes(b_ = s)); },
             Expr.FloatLit(f) => { this.constant(Value.VFloat(f_ = f)); },
+            Expr.ImagLit(f) => { this.constant(Value.VComplex(re_ = 0.0, im_ = f)); },
             Expr.NoneLit => { this.constant(Value.VNone); },
             Expr.TrueLit => { this.constant(Value.VBool(b_ = true)); },
             Expr.FalseLit => { this.constant(Value.VBool(b_ = false)); },
@@ -688,7 +728,8 @@ pub class Compiler {
             eh = this.eh,
             ehTarget = this.ehTarget,
             ehDepth = this.ehDepth,
-            ehExcDepth = this.ehExcDepth
+            ehExcDepth = this.ehExcDepth,
+            subcodes = this.subcodes
         );
     }
 
@@ -804,6 +845,8 @@ pub class Compiler {
             this.emit(OPC_POP_TOP, 0);
         } else if (k == FB_WITH) {
             this.emit(OPC_WITH_EXIT, 0);
+        } else if (k == FB_ASYNC_WITH) {
+            this.gAsyncWithExit();
         } else if (k == FB_HANDLER) {
             this.emit(OPC_POP_EXCEPT, 0);
             if (this.fbName[j] != "") {
@@ -977,8 +1020,64 @@ pub class Compiler {
                         this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
                         this.gStore(target);
                     },
-                    _ => { this.raiseSyntax("loup-python supports 'yield' in an augmented assignment only to a plain name"); },
+                    Expr.Attribute(objE, name, aline) => {
+                        # obj, obj.name, value, op, store: CPython's order
+                        let t = this.gSpillOne(objE);
+                        let tgt = Expr.Attribute(obj_ = Expr.Name(id_ = t, line_ = 0), name_ = name, line_ = aline);
+                        this.gEval(tgt);
+                        this.gExpr(value);
+                        this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
+                        this.gStore(tgt);
+                        this.emit(OPC_G_DEL_NAME, this.nameIndex(t));
+                    },
+                    Expr.Subscript(objE, idxE, sline) => {
+                        let t1 = this.gSpillOne(objE);
+                        let t2 = this.gSpillOne(idxE);
+                        let tgt = Expr.Subscript(obj_ = Expr.Name(id_ = t1, line_ = 0), index_ = Expr.Name(id_ = t2, line_ = 0), line_ = sline);
+                        this.gEval(tgt);
+                        this.gExpr(value);
+                        this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
+                        this.gStore(tgt);
+                        this.emit(OPC_G_DEL_NAME, this.nameIndex(t1));
+                        this.emit(OPC_G_DEL_NAME, this.nameIndex(t2));
+                    },
+                    _ => { this.raiseSyntax("loup-python does not support 'yield' or 'await' in an augmented assignment to this target"); },
                 }
+            },
+            Stmt.Raise(exc, cause, line) => {
+                this.setLine(line);
+                let ne = this.gSpillOpt(exc);
+                let nc = this.gSpillOpt(cause);
+                this.gExec(Stmt.Raise(exc_ = ne, cause_ = nc, line_ = line));
+            },
+            Stmt.Assert(test, msg, line) => {
+                this.setLine(line);
+                this.gExpr(test);
+                let jt = this.emit(OPC_POP_JUMP_IF_TRUE, 0);
+                let nm = this.gSpillOpt(msg);
+                this.gExec(Stmt.Assert(test_ = Expr.FalseLit, msg_ = nm, line_ = line));
+                this.patch(jt, this.here());
+            },
+            Stmt.AsyncFor(target, iterE, body, orelse, line) => {
+                this.setLine(line);
+                this.gExpr(iterE);
+                this.emit(OPC_GET_AITER, 0);
+                let top = this.here();
+                let h = this.newEh(this.depthNow() + 1, this.excDepthNow());
+                this.gAnext(h);
+                let id = this.pushFb(FB_FOR, "", [], top);
+                this.gStore(target);
+                this.gBlock(body);
+                this.emit(OPC_JUMP, top);
+                this.popFb();
+                this.setEhTarget(h);
+                this.emit(OPC_END_ASYNC_FOR, 0);
+                this.gBlock(orelse);
+                this.patchBreaks(id);
+            },
+            Stmt.AsyncWith(items, body, line) => {
+                this.setLine(line);
+                this.gAsyncWith(items, 0, body);
             },
             Stmt.AnnAssign(target, _, value, line) => {
                 this.setLine(line);
@@ -1195,6 +1294,164 @@ pub class Compiler {
         }
     }
 
+    ## `async with` items from idx on, nested like gWith. The exits are
+    ## awaited; an exception reaches __aexit__ from the handler, which
+    ## suppresses it when the awaited result is true.
+    pub safe modifier func gAsyncWith(items: list[WithItem], idx: int, body: list[Stmt]): void {
+        if (idx >= items.len()) {
+            this.gBlock(body);
+            return;
+        }
+        match items[idx] {
+            WithItem.W(ctxE, target) => {
+                this.gExpr(ctxE);
+                this.emit(OPC_ASYNC_WITH_ENTER, 0);
+                this.gAwait(1);
+                match target {
+                    Some(t) => { this.gStore(t); },
+                    None => { this.emit(OPC_POP_TOP, 0); },
+                }
+                let hW = this.newEh(this.depthNow() + 1, this.excDepthNow());
+                this.pushFb(FB_ASYNC_WITH, "", [], 0);
+                this.curEh = hW;
+                this.gAsyncWith(items, idx + 1, body);
+                this.popFb();
+                this.gAsyncWithExit();
+                let jEnd = this.emit(OPC_JUMP, 0);
+                this.setEhTarget(hW);
+                this.emit(OPC_ASYNC_WITH_EXC, 0);
+                this.gAwait(2);
+                let jSup = this.emit(OPC_ASYNC_WITH_EXC_END, 0);
+                this.patch(jEnd, this.here());
+                this.patch(jSup, this.here());
+            },
+        }
+    }
+
+    ## mgr -> (after awaiting mgr.__aexit__(None, None, None)).
+    pub safe modifier func gAsyncWithExit(): void {
+        this.emit(OPC_ASYNC_WITH_EXIT, 0);
+        this.gAwait(2);
+        this.emit(OPC_POP_TOP, 0);
+    }
+
+    ## Awaits the value on top: CPython's GET_AWAITABLE, LOAD_CONST None,
+    ## SEND (here YIELD_FROM).
+    pub safe modifier func gAwait(ctx: int): void {
+        this.emit(OPC_GET_AWAITABLE, ctx);
+        this.constant(Value.VNone);
+        this.emit(OPC_YIELD_FROM, 0);
+    }
+
+    ## aiter -> aiter, item: awaits aiter.__anext__() under handler h, whose
+    ## END_ASYNC_FOR ends the loop on StopAsyncIteration.
+    pub safe modifier func gAnext(h: int): void {
+        let saved = this.curEh;
+        this.curEh = h;
+        this.emit(OPC_GET_ANEXT, 0);
+        this.constant(Value.VNone);
+        this.emit(OPC_YIELD_FROM, 0);
+        this.curEh = saved;
+    }
+
+    ## A hidden frame variable for a spilled operand.
+    pub safe modifier func newTemp(): string {
+        this.tempSeq += 1;
+        return ".t" + str(this.tempSeq);
+    }
+
+    ## Computes e (which may pause) into a new hidden variable.
+    pub safe modifier func gSpillOne(e: Expr): string {
+        this.gExpr(e);
+        let t = this.newTemp();
+        this.emit(OPC_G_STORE_NAME, this.nameIndex(t));
+        return t;
+    }
+
+    pub safe modifier func gSpillOpt(e: Option[Expr]): Option[Expr] {
+        match e {
+            Some(x) => { return Some(Expr.Name(id_ = this.gSpillOne(x), line_ = 0)); },
+            None => { return None; },
+        }
+    }
+
+    ## An expression that pauses inside a kind of node generator mode does
+    ## not compile (a call with keyword or starred arguments, a set or dict
+    ## display, a starred element, a slice, an f-string, `:=`, `~` or unary
+    ## `+`). Each operand up to the last one that pauses is computed first,
+    ## in order, into a hidden variable; the tree walker then evaluates the
+    ## node over those variables and the remaining operands, so the order
+    ## of evaluation is CPython's.
+    pub safe modifier func gSpill(e: Expr): void {
+        let kids = exprKids(e);
+        var last = -1;
+        var i = 0;
+        while (i < kids.len()) {
+            if (exprHasYield(kids[i])) {
+                last = i;
+            }
+            i += 1;
+        }
+        var repl: list[Expr] = [];
+        var temps: list[string] = [];
+        i = 0;
+        while (i < kids.len()) {
+            if (i <= last) {
+                let t = this.gSpillOne(kids[i]);
+                repl.push(Expr.Name(id_ = t, line_ = 0));
+                temps.push(t);
+            } else {
+                repl.push(kids[i]);
+            }
+            i += 1;
+        }
+        this.gEval(exprRebuild(e, repl));
+        for (t in temps) {
+            this.emit(OPC_G_DEL_NAME, this.nameIndex(t));
+        }
+    }
+
+    ## A comprehension that pauses. An asynchronous one (or one whose first
+    ## iterator pauses inside a generator expression) runs in a frame of its
+    ## own, as CPython did before 3.12: a coroutine that returns the list,
+    ## set or dict, awaited here, or an (async) generator. Otherwise only
+    ## the first iterator pauses: it is spilled and the tree walker runs the
+    ## comprehension.
+    pub safe modifier func gComp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], line: int): void {
+        let isAsync = compIsAsync(elt, value, gens);
+        if (!isAsync and kind != COMP_GEN) {
+            let t = this.gSpillOne(compIter0(gens));
+            var ng: list[CompFor] = [];
+            var i = 0;
+            for (g in gens) {
+                if (i == 0) {
+                    match g {
+                        CompFor.For(target, _, ifs) => { ng.push(CompFor.For(target_ = target, iter_ = Expr.Name(id_ = t, line_ = 0), ifs_ = ifs)); },
+                        CompFor.AsyncFor(target, _, ifs) => { ng.push(CompFor.AsyncFor(target_ = target, iter_ = Expr.Name(id_ = t, line_ = 0), ifs_ = ifs)); },
+                    }
+                } else {
+                    ng.push(g);
+                }
+                i += 1;
+            }
+            this.gEval(Expr.Comp(kind_ = kind, elt_ = elt, value_ = value, gens_ = ng, line_ = line));
+            this.emit(OPC_G_DEL_NAME, this.nameIndex(t));
+            return;
+        }
+        this.subcodes.push(compileComp(kind, elt, value, gens, line, this.filenameHint));
+        this.gExpr(compIter0(gens));
+        this.setLine(line);
+        match gens[0] {
+            CompFor.AsyncFor(_, _, _) => { this.emit(OPC_GET_AITER, 0); },
+            CompFor.For(_, _, _) => { this.emit(OPC_G_GET_ITER, 0); },
+        }
+        let flag = if (isAsync) { 8 } else { 0 };
+        this.emit(OPC_MAKE_ASYNC_COMP, (this.subcodes.len() - 1) * 16 + flag + kind);
+        if (kind != COMP_GEN) {
+            this.gAwait(0);
+        }
+    }
+
     ## An expression: on the tree walker unless it contains yield.
     pub safe modifier func gExpr(e: Expr): void {
         if (!exprHasYield(e)) {
@@ -1217,6 +1474,12 @@ pub class Compiler {
                 this.constant(Value.VNone);
                 this.emit(OPC_YIELD_FROM, 0);
             },
+            Expr.Await(v, line) => {
+                this.gExpr(v);
+                this.setLine(line);
+                this.gAwait(0);
+            },
+            Expr.Comp(kind, elt, value, gens, line) => { this.gComp(kind, elt, value, gens, line); },
             Expr.Call(callee, args, line) => {
                 var pos: list[Expr] = [];
                 var simple = args.len() < 256;
@@ -1227,7 +1490,7 @@ pub class Compiler {
                     }
                 }
                 if (!simple) {
-                    this.raiseSyntax("loup-python supports 'yield' in a call only with positional arguments");
+                    this.gSpill(e);
                     return;
                 }
                 match callee {
@@ -1256,19 +1519,21 @@ pub class Compiler {
                 this.emit(OPC_BINARY_OP, op);
             },
             Expr.UnaryOp(op, x, line) => {
+                if (op != UOP_NOT and op != UOP_NEG) {
+                    this.gSpill(e);
+                    return;
+                }
                 this.gExpr(x);
                 this.setLine(line);
                 if (op == UOP_NOT) {
                     this.emit(OPC_UNARY_NOT, 0);
-                } else if (op == UOP_NEG) {
-                    this.emit(OPC_UNARY_NEGATIVE, 0);
                 } else {
-                    this.raiseSyntax("loup-python does not support 'yield' under this unary operator");
+                    this.emit(OPC_UNARY_NEGATIVE, 0);
                 }
             },
             Expr.Compare(left, cops, rights, line) => {
                 if (cops.len() != 1) {
-                    this.raiseSyntax("loup-python does not support 'yield' in a chained comparison");
+                    this.raiseSyntax("loup-python does not support 'yield' or 'await' in a chained comparison");
                     return;
                 }
                 this.gExpr(left);
@@ -1277,14 +1542,24 @@ pub class Compiler {
                 this.emit(OPC_COMPARE_OP, cops[0]);
             },
             Expr.TupleLit(elts) => {
-                if (this.gElts(elts)) {
-                    this.emit(OPC_BUILD_TUPLE, elts.len());
+                if (hasStarred(elts)) {
+                    this.gSpill(e);
+                    return;
                 }
+                for (x in elts) {
+                    this.gExpr(x);
+                }
+                this.emit(OPC_BUILD_TUPLE, elts.len());
             },
             Expr.ListLit(elts) => {
-                if (this.gElts(elts)) {
-                    this.emit(OPC_BUILD_LIST, elts.len());
+                if (hasStarred(elts)) {
+                    this.gSpill(e);
+                    return;
                 }
+                for (x in elts) {
+                    this.gExpr(x);
+                }
+                this.emit(OPC_BUILD_LIST, elts.len());
             },
             Expr.Attribute(objE, name, line) => {
                 this.gExpr(objE);
@@ -1294,7 +1569,7 @@ pub class Compiler {
             Expr.Subscript(objE, idxE, line) => {
                 match idxE {
                     Expr.Slice(_, _, _) => {
-                        this.raiseSyntax("loup-python does not support 'yield' in a slice");
+                        this.gSpill(e);
                         return;
                     },
                     _ => {},
@@ -1327,28 +1602,21 @@ pub class Compiler {
                 }
                 this.patchAll(jumps);
             },
-            _ => { this.raiseSyntax("loup-python does not support 'yield' inside this kind of expression"); },
+            Expr.SetLit(_) => { this.gSpill(e); },
+            Expr.DictLit(_) => { this.gSpill(e); },
+            Expr.FString(_) => { this.gSpill(e); },
+            Expr.NamedExpr(_, _) => { this.gSpill(e); },
+            _ => { this.raiseSyntax("loup-python does not support 'yield' or 'await' inside this kind of expression"); },
         }
     }
 
-    ## The elements of a tuple or list display; false (after emitting a
-    ## SyntaxError) for a starred element.
-    pub safe modifier func gElts(elts: list[Expr]): bool {
-        for (x in elts) {
-            match x {
-                Expr.Starred(_) => {
-                    this.raiseSyntax("loup-python does not support 'yield' in a display with a starred element");
-                    return false;
-                },
-                _ => { this.gExpr(x); },
-            }
-        }
-        return true;
-    }
-
-    ## One `for` level of a generator expression; level 0's iterator is on
-    ## the stack when the frame starts.
-    pub safe modifier func gCompLevel(elt: Expr, gens: list[CompFor], level: int): void {
+    ## One `for` level of a comprehension frame. Level 0's iterator is on
+    ## the stack when the frame starts, above the result being built (a
+    ## list, set or dict comprehension; a generator expression yields
+    ## instead). An `async for` level awaits __anext__() under a handler
+    ## that ends the level on StopAsyncIteration.
+    pub safe modifier func gCompLevel(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int): void {
+        let base = if (kind == COMP_GEN) { 0 } else { 1 };
         match gens[level] {
             CompFor.For(target, iterE, ifs) => {
                 if (level > 0) {
@@ -1357,21 +1625,299 @@ pub class Compiler {
                 }
                 let top = this.emit(OPC_G_FOR_ITER, 0);
                 this.gStore(target);
-                for (c in ifs) {
-                    this.gExpr(c);
-                    this.emit(OPC_POP_JUMP_IF_FALSE, top);
-                }
-                if (level + 1 == gens.len()) {
-                    this.gExpr(elt);
-                    this.emit(OPC_YIELD_VALUE, 0);
-                    this.emit(OPC_POP_TOP, 0);
-                } else {
-                    this.gCompLevel(elt, gens, level + 1);
-                }
+                this.gCompBody(kind, elt, value, gens, level, ifs, top);
                 this.emit(OPC_JUMP, top);
                 this.patch(top, this.here());
             },
+            CompFor.AsyncFor(target, iterE, ifs) => {
+                if (level > 0) {
+                    this.gExpr(iterE);
+                    this.emit(OPC_GET_AITER, 0);
+                }
+                let top = this.here();
+                let h = this.newEh(base + level + 1, 0);
+                this.gAnext(h);
+                this.gStore(target);
+                this.gCompBody(kind, elt, value, gens, level, ifs, top);
+                this.emit(OPC_JUMP, top);
+                this.setEhTarget(h);
+                this.emit(OPC_END_ASYNC_FOR, 0);
+            },
         }
+    }
+
+    ## The conditions of a comprehension level, then the next level or the
+    ## element.
+    pub safe modifier func gCompBody(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int, ifs: list[Expr], top: int): void {
+        for (c in ifs) {
+            this.gExpr(c);
+            this.emit(OPC_POP_JUMP_IF_FALSE, top);
+        }
+        if (level + 1 < gens.len()) {
+            this.gCompLevel(kind, elt, value, gens, level + 1);
+            return;
+        }
+        if (kind == COMP_GEN) {
+            this.gExpr(elt);
+            this.emit(OPC_YIELD_VALUE, 0);
+            this.emit(OPC_POP_TOP, 0);
+            return;
+        }
+        this.gExpr(elt);
+        match value {
+            Some(v) => { this.gExpr(v); },
+            None => {},
+        }
+        # The result sits below the level + 1 iterators.
+        this.emit(OPC_COMP_ADD, (level + 2) * 8 + kind);
+    }
+}
+
+## The frame code of a comprehension run in a frame of its own: an
+## asynchronous list, set or dict comprehension (a coroutine returning the
+## result), or a generator expression (asynchronous or not).
+pub safe func compileComp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], line: int, filename: string): CodeObj {
+    let c = Compiler();
+    c.isModule = false;
+    c.filenameHint = filename;
+    c.setLine(line);
+    c.gCompLevel(kind, elt, value, gens, 0);
+    if (kind == COMP_GEN) {
+        return c.genFinish("<genexpr>", filename);
+    }
+    c.emit(OPC_SET_RETVAL, 0);
+    c.emit(OPC_RETURN_REG, 0);
+    let name = if (kind == COMP_LIST) { "<listcomp>" } else if (kind == COMP_SET) { "<setcomp>" } else { "<dictcomp>" };
+    return c.build(name, filename);
+}
+
+func hasStarred(elts: list[Expr]): bool {
+    for (x in elts) {
+        match x {
+            Expr.Starred(_) => { return true; },
+            _ => {},
+        }
+    }
+    return false;
+}
+
+func argInner(a: Arg): Expr {
+    match a {
+        Arg.Pos(x) => { return x; },
+        Arg.Star(x) => { return x; },
+        Arg.Kw(_, x) => { return x; },
+        Arg.DStar(x) => { return x; },
+    }
+}
+
+func argWith(a: Arg, x: Expr): Arg {
+    match a {
+        Arg.Pos(_) => { return Arg.Pos(e_ = x); },
+        Arg.Star(_) => { return Arg.Star(e_ = x); },
+        Arg.Kw(n, _) => { return Arg.Kw(name_ = n, e_ = x); },
+        Arg.DStar(_) => { return Arg.DStar(e_ = x); },
+    }
+}
+
+func eltInner(x: Expr): Expr {
+    match x {
+        Expr.Starred(v) => { return v; },
+        _ => { return x; },
+    }
+}
+
+func eltWith(old: Expr, x: Expr): Expr {
+    match old {
+        Expr.Starred(_) => { return Expr.Starred(value_ = x); },
+        _ => { return x; },
+    }
+}
+
+## The operands gSpill computes ahead, in CPython's order of evaluation.
+pub func exprKids(e: Expr): list[Expr] {
+    var out: list[Expr] = [];
+    match e {
+        Expr.Call(callee, args, _) => {
+            out.push(callee);
+            for (a in args) {
+                out.push(argInner(a));
+            }
+        },
+        Expr.UnaryOp(_, x, _) => { out.push(x); },
+        Expr.Subscript(obj, idx, _) => {
+            out.push(obj);
+            match idx {
+                Expr.Slice(lo, up, st) => {
+                    match lo {
+                        Some(x) => { out.push(x); },
+                        None => {},
+                    }
+                    match up {
+                        Some(x) => { out.push(x); },
+                        None => {},
+                    }
+                    match st {
+                        Some(x) => { out.push(x); },
+                        None => {},
+                    }
+                },
+                _ => { out.push(idx); },
+            }
+        },
+        Expr.TupleLit(elts) => {
+            for (x in elts) {
+                out.push(eltInner(x));
+            }
+        },
+        Expr.ListLit(elts) => {
+            for (x in elts) {
+                out.push(eltInner(x));
+            }
+        },
+        Expr.SetLit(elts) => {
+            for (x in elts) {
+                out.push(eltInner(x));
+            }
+        },
+        Expr.DictLit(items) => {
+            for (it in items) {
+                match it {
+                    DictItem.Pair(k, v) => {
+                        out.push(k);
+                        out.push(v);
+                    },
+                    DictItem.Splat(x) => { out.push(x); },
+                }
+            }
+        },
+        Expr.FString(parts) => {
+            for (p in parts) {
+                match p {
+                    Expr.Formatted(v, _, spec) => {
+                        out.push(v);
+                        match spec {
+                            Some(sp) => { out.push(sp); },
+                            None => {},
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        Expr.NamedExpr(_, v) => { out.push(v); },
+        _ => {},
+    }
+    return out;
+}
+
+## e with its exprKids operands replaced, in the same order.
+pub func exprRebuild(e: Expr, kids: list[Expr]): Expr {
+    var k = 0;
+    match e {
+        Expr.Call(_, args, line) => {
+            var nargs: list[Arg] = [];
+            k = 1;
+            for (a in args) {
+                nargs.push(argWith(a, kids[k]));
+                k += 1;
+            }
+            return Expr.Call(callee_ = kids[0], args_ = nargs, line_ = line);
+        },
+        Expr.UnaryOp(op, _, line) => { return Expr.UnaryOp(op_ = op, operand_ = kids[0], line_ = line); },
+        Expr.Subscript(_, idx, line) => {
+            match idx {
+                Expr.Slice(lo, up, st) => {
+                    k = 1;
+                    var nlo: Option[Expr] = None;
+                    var nup: Option[Expr] = None;
+                    var nst: Option[Expr] = None;
+                    match lo {
+                        Some(_) => {
+                            nlo = Some(kids[k]);
+                            k += 1;
+                        },
+                        None => {},
+                    }
+                    match up {
+                        Some(_) => {
+                            nup = Some(kids[k]);
+                            k += 1;
+                        },
+                        None => {},
+                    }
+                    match st {
+                        Some(_) => { nst = Some(kids[k]); },
+                        None => {},
+                    }
+                    return Expr.Subscript(obj_ = kids[0], index_ = Expr.Slice(lower_ = nlo, upper_ = nup, step_ = nst), line_ = line);
+                },
+                _ => { return Expr.Subscript(obj_ = kids[0], index_ = kids[1], line_ = line); },
+            }
+        },
+        Expr.TupleLit(elts) => {
+            var ne: list[Expr] = [];
+            for (x in elts) {
+                ne.push(eltWith(x, kids[k]));
+                k += 1;
+            }
+            return Expr.TupleLit(elts_ = ne);
+        },
+        Expr.ListLit(elts) => {
+            var ne: list[Expr] = [];
+            for (x in elts) {
+                ne.push(eltWith(x, kids[k]));
+                k += 1;
+            }
+            return Expr.ListLit(elts_ = ne);
+        },
+        Expr.SetLit(elts) => {
+            var ne: list[Expr] = [];
+            for (x in elts) {
+                ne.push(eltWith(x, kids[k]));
+                k += 1;
+            }
+            return Expr.SetLit(elts_ = ne);
+        },
+        Expr.DictLit(items) => {
+            var ni: list[DictItem] = [];
+            for (it in items) {
+                match it {
+                    DictItem.Pair(_, _) => {
+                        ni.push(DictItem.Pair(k_ = kids[k], v_ = kids[k + 1]));
+                        k += 2;
+                    },
+                    DictItem.Splat(_) => {
+                        ni.push(DictItem.Splat(e_ = kids[k]));
+                        k += 1;
+                    },
+                }
+            }
+            return Expr.DictLit(items_ = ni);
+        },
+        Expr.FString(parts) => {
+            var np: list[Expr] = [];
+            for (p in parts) {
+                match p {
+                    Expr.Formatted(_, conv, spec) => {
+                        let v = kids[k];
+                        k += 1;
+                        var nspec: Option[Expr] = None;
+                        match spec {
+                            Some(_) => {
+                                nspec = Some(kids[k]);
+                                k += 1;
+                            },
+                            None => {},
+                        }
+                        np.push(Expr.Formatted(value_ = v, conv_ = conv, spec_ = nspec));
+                    },
+                    _ => { np.push(p); },
+                }
+            }
+            return Expr.FString(parts_ = np);
+        },
+        Expr.NamedExpr(name, _) => { return Expr.NamedExpr(name_ = name, value_ = kids[0]); },
+        _ => { return e; },
     }
 }
 
@@ -1381,6 +1927,7 @@ pub class Compiler {
 pub safe func compileGenFunction(fd: FuncDef, filename: string): CodeObj {
     let c = Compiler();
     c.isModule = false;
+    c.filenameHint = filename;
     c.setLine(fd.line);
     c.gBlock(fd.body);
     return c.genFinish(fd.name, filename);
@@ -1390,17 +1937,13 @@ pub safe func compileGenFunction(fd: FuncDef, filename: string): CodeObj {
 ## the first `for` on its stack (CPython evaluates it in the enclosing scope
 ## and passes it in).
 pub safe func compileGenExp(elt: Expr, gens: list[CompFor], line: int, filename: string): CodeObj {
-    let c = Compiler();
-    c.isModule = false;
-    c.setLine(line);
-    c.gCompLevel(elt, gens, 0);
-    return c.genFinish("<genexpr>", filename);
+    return compileComp(COMP_GEN, elt, None, gens, line, filename);
 }
 
 ## Compiles a function body, or returns None if it uses anything the
 ## prototype does not cover (the caller then keeps the tree walker).
 pub safe func compileFunction(fd: FuncDef, filename: string): Option[CodeObj] {
-    if (fd.isGen or fd.nonlocalsDecl.len() > 0) {
+    if (fd.isGen or fd.isAsync or fd.nonlocalsDecl.len() > 0) {
         return None;
     }
     let c = Compiler();

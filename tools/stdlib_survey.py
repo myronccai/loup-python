@@ -142,16 +142,10 @@ def features(path):
     for node in ast.walk(tree):
         if hasattr(ast, "TemplateStr") and isinstance(node, ast.TemplateStr):
             out.add("t-strings")
-        elif isinstance(node, (ast.AsyncFunctionDef, ast.AsyncFor, ast.AsyncWith, ast.Await)):
-            out.add("async")
         elif isinstance(node, ast.TypeAlias) or getattr(node, "type_params", None):
             out.add("type params")
         elif isinstance(node, ast.TryStar):
             out.add("except*")
-        elif isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Tuple):
-            seg = ast.get_source_segment(src, node.type) or ""
-            if not seg.startswith("("):
-                out.add("unparenthesized except")
         elif isinstance(node, ast.JoinedStr):
             seg = ast.get_source_segment(src, node) or ""
             m = re.match(r"[rRbBfFuU]*('''|\"\"\"|'|\")", seg)
@@ -330,14 +324,10 @@ def first_blocker(output: str) -> str:
     if m is not None:
         result = "needs `" + m.group(1) + "`"
         return result
-    if "async functions" in last:
-        return "syntax: async"
     source_line = ""
     for i, line in enumerate(lines):
         if line.startswith("SyntaxError") and i > 0:
             source_line = lines[i - 1]
-    if "multiple exception types must be parenthesized" in last:
-        return "syntax: unparenthesized except"
     if re.search(r"(?<![\w'\"])t['\"]", source_line) is not None:
         return "syntax: t-string"
     if "f-string" in last or re.search(r"(?<![\w'\"])f['\"]", source_line) is not None:

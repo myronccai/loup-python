@@ -1,0 +1,47 @@
+f code_objects.py 12 True
+f ('a', 'b', 'c', 'd', 'args', 'kw', 'x', 'y') () () 0xf 2 1 2 8
+gen () () () 0x23 0 0 0 0
+coro () () () 0x83 0 0 0 0
+agen () () () 0x203 0 0 0 0
+documented () () () 0x4000003 0 0 0 0
+<lambda> ('q',) () () 0x3 1 0 0 1
+a ('p', 'q', 'b') ('q', 'r') () 0x3 2 0 0 3
+a.<locals>.b () () ('q', 'r') 0x13 0 0 0 0
+c ('K',) ('x',) () 0x3 0 0 0 1
+c.<locals>.K.m ('self',) () ('x',) 0x8000013 1 0 0 1
+d ('i',) ('v',) () 0x3 0 0 0 1
+d.<locals>.<lambda> ('w',) () ('v',) 0x13 1 0 0 1
+outer ('mid',) ('z',) () 0x3 0 0 0 1
+outer.<locals>.mid ('inner',) () ('z',) 0x13 0 0 0 1
+outer.<locals>.mid.<locals>.inner () () ('z',) 0x13 0 0 0 0
+Methods.m ('self',) () () 0x8000003 1 0 0 1
+renamed 2 code False <code object f
+f 3
+TypeError: __code__ must be set to a code object
+TypeError: replace() got an unexpected keyword argument 'co_bogus'
+0x123
+positional-only by keyword -> TypeError: p() got some positional-only arguments passed as keyword arguments: 'b'
+two by keyword -> TypeError: p() got some positional-only arguments passed as keyword arguments: 'a, b'
+positional -> (1, 2, 3)
+into **kw -> (1, {'a': 5})
+only by keyword -> TypeError: g() missing 1 required positional argument: 'a'
+lambda -> TypeError: <lambda>.<locals>.<lambda>() got some positional-only arguments passed as keyword arguments: 'x'
+(2,) {'c': 3} None {'d': 1} None
+True code True
+<class 'frame'> cell traceback
+TypeError: cannot create 'frame' instances
+{'a': 1, 'b': 2} 1 2 ['a', 'b'] True 0 {'a': 1, 'b': 2, 'c': 3} mappingproxy
+TypeError: 'mappingproxy' object does not support item assignment
+TypeError: mappingproxy() argument must be a mapping, not int
+namespace(a=1, b='x') True types
+<class 'types.GenericAlias'> list[int] True
+<class '__main__.Before'> After
+TypeError: can only assign string to After.__name__, not 'int'
+builtins True <module 'builtins' (built-in)> <module 'sys' (built-in)>
+42 True
+<class '__main__.Outer.Inner'> Outer.Inner <class '__main__.local_class.<locals>.L'> local_class.<locals>.L
+caught by an unparenthesized except
+caught by a mixed except
+SyntaxError: multiple exception types must be parenthesized when using 'as'
+compiled
+--- exit 0

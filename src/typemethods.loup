@@ -10,7 +10,15 @@ from values import (Value, vget, reversedValues, PyList, PyTuple, PyDict, PySet,
     PyRange, PyIter, PyGen, PyWrapper, BigInt,
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
     BK_DICT, BK_SET, BK_FROZENSET, BK_TYPE, BK_NONE, BK_RANGE, BK_ITER,
-    BK_GENERATOR, BK_SLICE, BK_EXCEPTION, IT_SEQ, IT_RANGE, WR_PROPERTY);
+    BK_GENERATOR, BK_SLICE, BK_EXCEPTION, IT_SEQ, IT_RANGE, WR_PROPERTY,
+    BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP,
+    GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_COMPLEX,
+    BK_BYTES, BK_BYTEARRAY, PyByteArray);
+from bytesutil import (latin1FromInts, intsFromLatin1, bytesHex, bytesFromHex, bytesCase, bytesIsTitle,
+    bytesSplitWhitespace, bytesRsplitWhitespace, bytesSplitLines, isAsciiSpace, isAsciiDigit,
+    isAsciiAlpha, isAsciiLower, isAsciiUpper, codecName, knownErrorHandler, encodeText, decodeBytes,
+    decodeErrorCodec, utf8SigBody);
+from complexmath import (cAbs);
 from runtime import (PyRuntime, PyExc);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
@@ -61,8 +69,11 @@ pub class TypeMethods : PyRuntime {
     pub var dspSetMethod: dict[string, int] = {"add": 1, "remove": 1, "discard": 1, "pop": 1, "clear": 2, "copy": 2, "update": 2, "__init__": 2, "union": 2, "intersection": 2, "difference": 2, "symmetric_difference": 2, "intersection_update": 3, "difference_update": 3, "symmetric_difference_update": 3, "issubset": 3, "issuperset": 3, "isdisjoint": 3, "__iand__": 3, "__ior__": 3, "__ixor__": 3, "__isub__": 3};
     pub var dspDictMethod: dict[string, int] = {"get": 1, "keys": 1, "values": 1, "items": 1, "setdefault": 2, "pop": 2, "popitem": 2, "update": 2, "__init__": 2, "clear": 3, "copy": 3, "fromkeys": 3, "__ior__": 3};
     pub var dspListMethod: dict[string, int] = {"append": 1, "extend": 1, "pop": 1, "insert": 1, "remove": 2, "clear": 2, "index": 2, "count": 2, "sort": 2, "reverse": 3, "copy": 3, "__init__": 3};
-    pub var dspStrMethod: dict[string, int] = {"join": 1, "split": 1, "rsplit": 1, "strip": 1, "lstrip": 1, "rstrip": 1, "upper": 1, "lower": 2, "casefold": 2, "replace": 2, "startswith": 2, "endswith": 2, "find": 3, "index": 3, "rfind": 3, "rindex": 3, "count": 3, "format": 3, "format_map": 3, "isdigit": 3, "isnumeric": 3, "isdecimal": 3, "isalpha": 3, "isalnum": 3, "isspace": 3, "isascii": 3, "isprintable": 3, "isupper": 4, "islower": 4, "istitle": 4, "isidentifier": 4, "title": 4, "capitalize": 5, "swapcase": 5, "center": 5, "ljust": 5, "rjust": 5, "zfill": 5, "partition": 6, "rpartition": 6, "splitlines": 6, "expandtabs": 6, "encode": 6, "decode": 6, "removeprefix": 7, "removesuffix": 7, "translate": 7, "maketrans": 7};
+    pub var dspStrMethod: dict[string, int] = {"join": 1, "split": 1, "rsplit": 1, "strip": 1, "lstrip": 1, "rstrip": 1, "upper": 1, "lower": 2, "casefold": 2, "replace": 2, "startswith": 2, "endswith": 2, "find": 3, "index": 3, "rfind": 3, "rindex": 3, "count": 3, "format": 3, "format_map": 3, "isdigit": 3, "isnumeric": 3, "isdecimal": 3, "isalpha": 3, "isalnum": 3, "isspace": 3, "isascii": 3, "isprintable": 3, "isupper": 4, "islower": 4, "istitle": 4, "isidentifier": 4, "title": 4, "capitalize": 5, "swapcase": 5, "center": 5, "ljust": 5, "rjust": 5, "zfill": 5, "partition": 6, "rpartition": 6, "splitlines": 6, "expandtabs": 6, "encode": 6, "removeprefix": 7, "removesuffix": 7, "translate": 7, "maketrans": 7};
     pub var fmtDepth: int = 0;
+    ## bytesMethod chunks: 1 own (decode, hex, tests, case), 2 own (split,
+    ## strip, join, translate), 3 run as str's method.
+    pub var dspBytesMethod: dict[string, int] = {"decode": 1, "hex": 1, "isascii": 1, "isalnum": 1, "isalpha": 1, "isdigit": 1, "isspace": 1, "islower": 1, "isupper": 1, "istitle": 1, "lower": 1, "upper": 1, "swapcase": 1, "title": 1, "capitalize": 1, "__bytes__": 1, "__getnewargs__": 1, "split": 2, "rsplit": 2, "strip": 2, "lstrip": 2, "rstrip": 2, "splitlines": 2, "join": 2, "translate": 2, "count": 3, "find": 3, "rfind": 3, "index": 3, "rindex": 3, "startswith": 3, "endswith": 3, "replace": 3, "partition": 3, "rpartition": 3, "removeprefix": 3, "removesuffix": 3, "center": 3, "ljust": 3, "rjust": 3, "zfill": 3, "expandtabs": 3};
 
     # ------------------------------------------------------- method tables
 
@@ -88,8 +99,17 @@ pub class TypeMethods : PyRuntime {
             "isalpha", "isalnum", "isspace", "isupper", "islower", "istitle",
             "isidentifier", "isprintable", "isascii", "title", "capitalize", "swapcase",
             "center", "ljust", "rjust", "zfill", "partition", "rpartition", "splitlines",
-            "expandtabs", "encode", "decode", "removeprefix", "removesuffix", "translate",
+            "expandtabs", "encode", "removeprefix", "removesuffix", "translate",
             "maketrans"]]);
+        let bytesNames = ["__mod__", "__rmod__", "__bytes__", "__getnewargs__", "decode", "hex", "fromhex",
+            "maketrans", "isascii", "isalnum", "isalpha", "isdigit", "isspace", "islower", "isupper",
+            "istitle", "lower", "upper", "swapcase", "title", "capitalize", "split", "rsplit", "strip",
+            "lstrip", "rstrip", "splitlines", "join", "translate", "count", "find", "rfind", "index",
+            "rindex", "startswith", "endswith", "replace", "partition", "rpartition", "removeprefix",
+            "removesuffix", "center", "ljust", "rjust", "zfill", "expandtabs"];
+        this.methodNames["bytes"] = namesToSet([common, container, bytesNames]);
+        this.methodNames["bytearray"] = namesToSet([common, container, bytesNames, ["append", "extend",
+            "insert", "pop", "remove", "clear", "copy", "reverse"]]);
         this.methodNames["list"] = namesToSet([common, container, ["append", "extend",
             "insert", "remove", "pop", "clear", "index", "count", "sort", "reverse", "copy"]]);
         this.methodNames["tuple"] = namesToSet([common, container, ["count", "index"]]);
@@ -116,10 +136,20 @@ pub class TypeMethods : PyRuntime {
             "__length_hint__"]]);
         this.methodNames["generator"] = namesToSet([common, ["__next__", "__iter__", "send",
             "throw", "close"]]);
+        this.methodNames["complex"] = namesToSet([common, ["__add__", "__radd__", "__sub__",
+            "__rsub__", "__mul__", "__rmul__", "__truediv__", "__rtruediv__", "__pow__", "__rpow__",
+            "__neg__", "__pos__", "__abs__", "__complex__", "__getnewargs__", "conjugate"]]);
+        this.methodNames["coroutine"] = namesToSet([common, ["send", "throw", "close", "__await__"]]);
+        this.methodNames["async_generator"] = namesToSet([common, ["__aiter__", "__anext__",
+            "asend", "athrow", "aclose"]]);
+        # coroutine_wrapper, async_generator_asend/athrow, anext_awaitable
+        this.methodNames["await_step"] = namesToSet([common, ["__next__", "__iter__", "send",
+            "throw", "close", "__await__"]]);
         this.methodNames["slice"] = namesToSet([common, ["indices"]]);
         this.methodNames["NoneType"] = namesToSet([common]);
         this.methodNames["type"] = namesToSet([["mro", "__subclasses__", "__instancecheck__",
-            "__subclasscheck__", "__call__"]]);
+            "__subclasscheck__", "__call__", "__new__", "__init__", "__setattr__", "__delattr__",
+            "__repr__", "__str__", "__dir__", "__prepare__"]]);
     }
 
     # ---------------------------------------------------------- arguments
@@ -308,9 +338,19 @@ pub class TypeMethods : PyRuntime {
         } else if (ownerKind == BK_DICT) {
             match sv {
                 VDict(d) => { return this.dictMethod(name, d, sv, args, kwargs); },
-                VClass(_) => {
+                VClass(c) => {
                     if (name == "fromkeys") {
-                        return this.dictFromKeys(args);
+                        if (c.id == this.types["dict"].id) {
+                            return this.dictFromKeys(args);
+                        }
+                        # A subclass's fromkeys makes an instance of it.
+                        this.needArgs("fromkeys", args, 1, 2);
+                        let fill = if (args.len() > 1) { args[1] } else { Value.VNone };
+                        let made = this.callValue(sv, [], {});
+                        for (k in this.toList(args[0])) {
+                            this.setItem(made, k, fill);
+                        }
+                        return made;
                     }
                 },
                 _ => {},
@@ -326,6 +366,14 @@ pub class TypeMethods : PyRuntime {
                 _ => {},
             }
         } else if (ownerKind == BK_INT or ownerKind == BK_BOOL) {
+            match sv {
+                VClass(c) => {
+                    if (name == "from_bytes") {
+                        return this.intFromBytes(c, args, kwargs);
+                    }
+                },
+                _ => {},
+            }
             return this.intMethod(name, sv, args, kwargs);
         } else if (ownerKind == BK_FLOAT) {
             match sv {
@@ -345,6 +393,70 @@ pub class TypeMethods : PyRuntime {
                     }
                 },
                 _ => {},
+            }
+        } else if (ownerKind == BK_BYTES or ownerKind == BK_BYTEARRAY) {
+            return this.bytesMethodOf(name, ownerKind, sv, args, kwargs);
+        } else if (ownerKind == BK_COMPLEX) {
+            match sv {
+                VComplex(r, i) => {
+                    if (name == "conjugate") {
+                        return Value.VComplex(re_ = r, im_ = -i);
+                    }
+                    if (name == "__complex__") {
+                        return sv;
+                    }
+                    if (name == "__getnewargs__") {
+                        return this.mkTuple([Value.VFloat(f_ = r), Value.VFloat(f_ = i)]);
+                    }
+                },
+                _ => {},
+            }
+        } else if (ownerKind == BK_COROUTINE or ownerKind == BK_ASYNC_GENERATOR or ownerKind == BK_AWAIT_STEP) {
+            match sv {
+                VGen(g) => {
+                    if (ownerKind == BK_COROUTINE and name == "__await__") {
+                        return this.mkStep(GK_CWRAP, Some(g), Value.VNone, false, Value.VNone);
+                    }
+                    if (ownerKind == BK_AWAIT_STEP and name == "__await__") {
+                        return sv;
+                    }
+                    if (ownerKind == BK_ASYNC_GENERATOR) {
+                        if (name == "__aiter__") {
+                            return sv;
+                        }
+                        if (name == "__anext__") {
+                            return this.mkStep(GK_ASEND, Some(g), Value.VNone, false, Value.VNone);
+                        }
+                        if (name == "asend") {
+                            this.needArgs("asend", args, 1, 1);
+                            return this.mkStep(GK_ASEND, Some(g), args[0], false, Value.VNone);
+                        }
+                        if (name == "athrow") {
+                            this.needArgs("athrow", args, 1, 3);
+                            return this.mkStep(GK_ATHROW, Some(g), this.makeExceptionValue(args[0]), false, Value.VNone);
+                        }
+                        if (name == "aclose") {
+                            this.needArgs("aclose", args, 0, 0);
+                            return this.mkStep(GK_ATHROW, Some(g), this.makeExcArgs("GeneratorExit", []), true, Value.VNone);
+                        }
+                    }
+                },
+                _ => {},
+            }
+            if (name == "send") {
+                this.needArgs("send", args, 1, 1);
+                match this.genNext(sv, args[0]) {
+                    Some(v) => { return v; },
+                    None => { return this.stopIteration(sv); },
+                }
+            }
+            if (name == "throw") {
+                this.needArgs("throw", args, 1, 3);
+                return this.genThrow(sv, args[0]);
+            }
+            if (name == "close") {
+                this.genClose(sv);
+                return Value.VNone;
             }
         } else if (ownerKind == BK_GENERATOR) {
             if (name == "send") {
@@ -384,7 +496,11 @@ pub class TypeMethods : PyRuntime {
                         return this.mkList(xs);
                     }
                     if (name == "__subclasses__") {
-                        return this.mkList([]);
+                        var subs: list[Value] = [];
+                        for (sc in c.subclassList) {
+                            subs.push(Value.VClass(o_ = sc));
+                        }
+                        return this.mkList(subs);
                     }
                     if (name == "__instancecheck__") {
                         return Value.VBool(b_ = this.isInstanceOf(args[0], c));
@@ -393,7 +509,39 @@ pub class TypeMethods : PyRuntime {
                         return Value.VBool(b_ = this.isSubclassSpec(args[0], sv));
                     }
                     if (name == "__call__") {
-                        return this.callValue(sv, args, kwargs);
+                        # type.__call__: the default class call, without the
+                        # metaclass's own __call__ (super().__call__ reaches it).
+                        if (c.isMeta) {
+                            return this.metaCall(c, sv, args, kwargs);
+                        }
+                        return this.callClassInstance(c, sv, args, kwargs);
+                    }
+                    if (name == "__init__") {
+                        return Value.VNone;
+                    }
+                    if (name == "__setattr__") {
+                        this.needArgs("__setattr__", args, 2, 2);
+                        this.classSetAttrDefault(c, sv, this.strOf(args[0], "attribute name"), args[1]);
+                        return Value.VNone;
+                    }
+                    if (name == "__delattr__") {
+                        this.needArgs("__delattr__", args, 1, 1);
+                        let an = this.strOf(args[0], "attribute name");
+                        if (!c.attrs.contains_key(an)) {
+                            this.attrError(sv, an);
+                        }
+                        let cd = c;
+                        cd.delAttr(an);
+                        return Value.VNone;
+                    }
+                    if (name == "__repr__" or name == "__str__") {
+                        return Value.VStr(s_ = this.classReprDefault(c));
+                    }
+                    if (name == "__dir__") {
+                        return this.classDirDefault(c);
+                    }
+                    if (name == "__prepare__") {
+                        return Value.VDict(o_ = this.newDict());
                     }
                 },
                 _ => {},
@@ -432,7 +580,7 @@ pub class TypeMethods : PyRuntime {
             }
         }
         return match name {
-            "__repr__" => Value.VStr(s_ = this.pyRepr(sv)),
+            "__repr__" => Value.VStr(s_ = this.pyRepr(this.nativeOrSelf(sv))),
             "__str__" => Value.VStr(s_ = this.pyStr(this.nativeOrSelf(sv))),
             "__eq__" => Value.VBool(b_ = this.pyEq(sv, a0)),
             "__ne__" => Value.VBool(b_ = !this.pyEq(sv, a0)),
@@ -440,7 +588,7 @@ pub class TypeMethods : PyRuntime {
             "__le__" => this.richCompare(CMP_LE, sv, a0),
             "__gt__" => this.richCompare(CMP_GT, sv, a0),
             "__ge__" => this.richCompare(CMP_GE, sv, a0),
-            "__hash__" => Value.VInt(i_ = this.hashInt(sv)),
+            "__hash__" => Value.VInt(i_ = this.hashInt(this.nativeOrSelf(sv))),
             "__len__" => Value.VInt(i_ = this.length(sv)),
             "__getitem__" => this.getItem(sv, a0),
             "__setitem__" => {
@@ -459,7 +607,7 @@ pub class TypeMethods : PyRuntime {
             },
             "__length_hint__" => Value.VInt(i_ = 0),
             "__bool__" => Value.VBool(b_ = this.truthy(sv)),
-            "__format__" => Value.VStr(s_ = this.formatValue(sv, this.strOf(a0, "format spec"))),
+            "__format__" => Value.VStr(s_ = this.formatValue(this.nativeOrSelf(sv), this.strOf(a0, "format spec"))),
             "__init__" => Value.VNone,
             "__init_subclass__" => Value.VNone,
             "__neg__" => this.negate(sv),
@@ -498,6 +646,10 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func builtinNew(kind: int, clsv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         match clsv {
             VClass(c) => {
+                if (kind == BK_TYPE) {
+                    # type.__new__(mcls, name, bases, ns), as from a metaclass
+                    return this.typeNew(c, args, kwargs);
+                }
                 if (c.kind != BK_USER and c.kind != BK_EXCEPTION) {
                     return this.callBuiltinType(c, args, kwargs);
                 }
@@ -514,6 +666,13 @@ pub class TypeMethods : PyRuntime {
 
     pub safe modifier func absValue(v: Value): Value {
         match v {
+            VComplex(r, i) => {
+                let (m, over) = cAbs(r, i);
+                if (over) {
+                    return this.raiseErr("OverflowError", "absolute value too large");
+                }
+                return Value.VFloat(f_ = m);
+            },
             VInt(i) => {
                 if (i < 0) {
                     return this.negate(v);
@@ -557,6 +716,689 @@ pub class TypeMethods : PyRuntime {
             return Value.VInt(i_ = t as int);
         }
         return this.bigValue(bigFromFloat(t));
+    }
+
+
+    # ------------------------------------------------------------ bytes
+
+    ## Methods of bytes and bytearray (and classmethods called on the
+    ## classes: fromhex, maketrans).
+    pub safe modifier func bytesMethodOf(name: string, ownerKind: int, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        var recv = sv;
+        match sv {
+            VInst(o) => {
+                match o.native {
+                    VNone => {},
+                    _ => { recv = o.native; },
+                }
+            },
+            _ => {},
+        }
+        match recv {
+            VBytes(s) => { return this.bytesMethod(name, s, false, recv, args, kwargs); },
+            VByteArray(o) => {
+                match this.byteArrayMethod(name, o, recv, args, kwargs) {
+                    Some(r) => { return r; },
+                    None => {},
+                }
+                return this.bytesMethod(name, latin1FromInts(o.data), true, recv, args, kwargs);
+            },
+            VClass(c) => {
+                if (name == "fromhex") {
+                    return this.bytesFromHexValue(c, ownerKind == BK_BYTEARRAY, args);
+                }
+                if (name == "maketrans") {
+                    return this.bytesMakeTrans(args);
+                }
+            },
+            _ => {},
+        }
+        return this.genericMethod(name, sv, args, kwargs);
+    }
+
+    ## bytes.fromhex(text) and bytearray.fromhex(text); a subclass is
+    ## called with the result.
+    pub safe modifier func bytesFromHexValue(c: PyClass, asArray: bool, args: list[Value]): Value {
+        this.needArgs("fromhex", args, 1, 1);
+        var text = "";
+        match args[0] {
+            VStr(t) => { text = t; },
+            _ => {
+                match this.bytesLike(args[0]) {
+                    Some(t) => { text = t; },
+                    None => { this.typeError(i"fromhex() argument must be str or bytes-like, not {$ this.typeName(args[0]) $}"); },
+                }
+            },
+        }
+        let (r, bad) = bytesFromHex(text);
+        if (bad == -2) {
+            return this.raiseErr("ValueError", "fromhex() arg must contain an even number of hexadecimal digits");
+        }
+        if (bad >= 0) {
+            return this.raiseErr("ValueError", i"non-hexadecimal number found in fromhex() arg at position {$ bad $}");
+        }
+        let made = this.mkBytesLike(r, asArray);
+        let base = if (asArray) { this.types["bytearray"] } else { this.types["bytes"] };
+        if (c.id == base.id) {
+            return made;
+        }
+        return this.callValue(Value.VClass(o_ = c), [made], {});
+    }
+
+    ## bytes.maketrans(frm, to): the 256-byte table translate() takes.
+    pub safe modifier func bytesMakeTrans(args: list[Value]): Value {
+        this.needArgs("maketrans", args, 2, 2);
+        let frm = this.bytesArg(args[0]);
+        let to = this.bytesArg(args[1]);
+        if (frm.len() != to.len()) {
+            return this.raiseErr("ValueError", "maketrans arguments must have same length");
+        }
+        var table: list[int] = [];
+        var k = 0;
+        while (k < 256) {
+            table.push(k);
+            k += 1;
+        }
+        let fs = intsFromLatin1(frm);
+        let ts = intsFromLatin1(to);
+        var i = 0;
+        while (i < fs.len()) {
+            table[fs[i]] = ts[i];
+            i += 1;
+        }
+        return Value.VBytes(b_ = latin1FromInts(table));
+    }
+
+    ## A bytes-like argument, with CPython's message for anything else.
+    pub safe modifier func bytesArg(v: Value): string {
+        match this.bytesLike(v) {
+            Some(s) => { return s; },
+            None => {},
+        }
+        this.typeError(i"a bytes-like object is required, not '{$ this.typeName(v) $}'");
+        return "";
+    }
+
+    ## The bytes find(), count() and index() look for: bytes-like or an int.
+    pub safe modifier func bytesSubArg(v: Value): string {
+        match this.bytesLike(v) {
+            Some(s) => { return s; },
+            None => {},
+        }
+        match v {
+            VInt(_) => { return charOf(this.byteValue(v)); },
+            VBool(_) => { return charOf(this.byteValue(v)); },
+            _ => {},
+        }
+        this.typeError(i"argument should be integer or bytes-like object, not '{$ this.typeName(v) $}'");
+        return "";
+    }
+
+    ## A str method's result as bytes: str parts become bytes (or bytearray).
+    pub safe modifier func bytesResult(r: Value, asArray: bool): Value {
+        match r {
+            VStr(t) => { return this.mkBytesLike(t, asArray); },
+            VList(l) => {
+                var items: list[Value] = [];
+                for (x in l.items) {
+                    items.push(this.bytesResult(x, asArray));
+                }
+                return this.mkList(items);
+            },
+            VTuple(t) => {
+                var items: list[Value] = [];
+                for (x in t.items) {
+                    items.push(this.bytesResult(x, asArray));
+                }
+                return this.mkTuple(items);
+            },
+            _ => { return r; },
+        }
+    }
+
+    ## A one-byte fill argument (center, ljust, rjust).
+    pub safe modifier func bytesFillArg(fname: string, v: Value): Value {
+        match this.bytesLike(v) {
+            Some(s) => {
+                if (s.len() == 1) {
+                    return Value.VStr(s_ = s);
+                }
+            },
+            None => {},
+        }
+        this.typeError(i"{$ fname $}() argument 2 must be a byte string of length 1, not {$ this.typeName(v) $}");
+        return Value.VNone;
+    }
+
+    pub safe modifier func bytesMethod(name: string, s: string, asArray: bool, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        let chunk = this.dspBytesMethod.get(name) ?? 0;
+        if (chunk == 1) {
+            return this.bytesMethodC1(name, s, asArray, sv, args, kwargs);
+        }
+        if (chunk == 2) {
+            return this.bytesMethodC2(name, s, asArray, sv, args, kwargs);
+        }
+        if (chunk == 3) {
+            return this.bytesViaStr(name, s, asArray, args, kwargs);
+        }
+        return this.genericMethod(name, sv, args, kwargs);
+    }
+
+    ## decode, hex and the ASCII character tests.
+    pub safe modifier func bytesMethodC1(name: string, s: string, asArray: bool, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (name == "decode") {
+            let enc = this.strOrNone(this.argOpt(args, kwargs, 0, "encoding"), "decode() argument 'encoding'") ?? "utf-8";
+            let errors = this.strOrNone(this.argOpt(args, kwargs, 1, "errors"), "decode() argument 'errors'") ?? "strict";
+            return Value.VStr(s_ = this.decodeWith(s, enc, errors, sv));
+        }
+        if (name == "hex") {
+            var sep = "";
+            match this.argSome(args, kwargs, 0, "sep") {
+                Some(v) => {
+                    match v {
+                        VStr(t) => { sep = t; },
+                        _ => {
+                            match this.bytesLike(v) {
+                                Some(t) => { sep = t; },
+                                None => { this.typeError(i"sep must be str or bytes."); },
+                            }
+                        },
+                    }
+                    if (sep.len() != 1) {
+                        this.raiseErr("ValueError", "sep must be length 1.");
+                    }
+                },
+                None => {},
+            }
+            let per = this.intArg(this.argOpt(args, kwargs, 1, "bytes_per_sep"), 1);
+            return Value.VStr(s_ = bytesHex(s, sep, per));
+        }
+        if (name == "isascii") {
+            for (c in s.chars()) {
+                if (c > "\u{7f}") {
+                    return Value.VBool(b_ = false);
+                }
+            }
+            return Value.VBool(b_ = true);
+        }
+        if (name == "isalnum" or name == "isalpha" or name == "isdigit" or name == "isspace") {
+            if (s.len() == 0) {
+                return Value.VBool(b_ = false);
+            }
+            for (c in s.chars()) {
+                let ok = if (name == "isalnum") { isAsciiAlpha(c) or isAsciiDigit(c) }
+                    else if (name == "isalpha") { isAsciiAlpha(c) }
+                    else if (name == "isdigit") { isAsciiDigit(c) }
+                    else { isAsciiSpace(c) };
+                if (!ok) {
+                    return Value.VBool(b_ = false);
+                }
+            }
+            return Value.VBool(b_ = true);
+        }
+        if (name == "islower" or name == "isupper") {
+            var cased = false;
+            for (c in s.chars()) {
+                if (isAsciiLower(c)) {
+                    if (name == "isupper") {
+                        return Value.VBool(b_ = false);
+                    }
+                    cased = true;
+                } else if (isAsciiUpper(c)) {
+                    if (name == "islower") {
+                        return Value.VBool(b_ = false);
+                    }
+                    cased = true;
+                }
+            }
+            return Value.VBool(b_ = cased);
+        }
+        if (name == "istitle") {
+            return Value.VBool(b_ = bytesIsTitle(s));
+        }
+        if (name == "lower" or name == "upper" or name == "swapcase" or name == "title" or name == "capitalize") {
+            this.needArgs(name, args, 0, 0);
+            return this.mkBytesLike(bytesCase(s, name), asArray);
+        }
+        if (name == "__bytes__") {
+            return Value.VBytes(b_ = s);
+        }
+        if (name == "__getnewargs__") {
+            return this.mkTuple([Value.VBytes(b_ = s)]);
+        }
+        return this.genericMethod(name, sv, args, kwargs);
+    }
+
+    ## split, rsplit and strip without arguments (ASCII whitespace),
+    ## splitlines, join and translate.
+    pub safe modifier func bytesMethodC2(name: string, s: string, asArray: bool, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (name == "split" or name == "rsplit") {
+            match this.argSome(args, kwargs, 0, "sep") {
+                Some(_) => { return this.bytesViaStr(name, s, asArray, args, kwargs); },
+                None => {},
+            }
+            let maxsplit = this.intArg(this.argOpt(args, kwargs, 1, "maxsplit"), -1);
+            let parts = if (name == "split") { bytesSplitWhitespace(s, maxsplit) } else { bytesRsplitWhitespace(s, maxsplit) };
+            var items: list[Value] = [];
+            for (p in parts) {
+                items.push(this.mkBytesLike(p, asArray));
+            }
+            return this.mkList(items);
+        }
+        if (name == "strip" or name == "lstrip" or name == "rstrip") {
+            this.needArgs(name, args, 0, 1);
+            match this.argSome(args, kwargs, 0, "bytes") {
+                Some(_) => { return this.bytesViaStr(name, s, asArray, args, kwargs); },
+                None => {},
+            }
+            return this.bytesResult(this.strMethod(name, s, Value.VStr(s_ = s), [Value.VStr(s_ = " \t\n\r\u{b}\u{c}")], {}), asArray);
+        }
+        if (name == "splitlines") {
+            let keep = this.truthy(this.argOr(args, kwargs, 0, "keepends", Value.VBool(b_ = false)));
+            var items: list[Value] = [];
+            for (p in bytesSplitLines(s, keep)) {
+                items.push(this.mkBytesLike(p, asArray));
+            }
+            return this.mkList(items);
+        }
+        if (name == "join") {
+            this.needArgs("join", args, 1, 1);
+            var parts: list[string] = [];
+            var k = 0;
+            for (item in this.toList(args[0])) {
+                match this.bytesLike(item) {
+                    Some(t) => { parts.push(t); },
+                    None => {
+                        this.typeError(i"sequence item {$ k $}: expected a bytes-like object, {$ this.typeName(item) $} found");
+                    },
+                }
+                k += 1;
+            }
+            return this.mkBytesLike(parts.join(s), asArray);
+        }
+        if (name == "translate") {
+            this.needArgs("translate", args, 1, 2);
+            var table: list[int] = [];
+            match args[0] {
+                VNone => {},
+                _ => {
+                    let t = this.bytesArg(args[0]);
+                    if (t.len() != 256) {
+                        this.raiseErr("ValueError", "translation table must be 256 characters long");
+                    }
+                    table = intsFromLatin1(t);
+                },
+            }
+            var drop: set[int] = {};
+            match this.argOpt(args, kwargs, 1, "delete") {
+                Some(dv) => {
+                    for (x in intsFromLatin1(this.bytesArg(dv))) {
+                        drop.add(x);
+                    }
+                },
+                None => {},
+            }
+            var out: list[int] = [];
+            for (x in intsFromLatin1(s)) {
+                if (drop.contains(x)) {
+                    continue;
+                }
+                out.push(if (table.len() == 256) { table[x] } else { x });
+            }
+            return this.mkBytesLike(latin1FromInts(out), asArray);
+        }
+        return this.genericMethod(name, sv, args, kwargs);
+    }
+
+    ## The methods that work on bytes as they do on str: the arguments are
+    ## made str, str's method runs, and its str results are made bytes.
+    pub safe modifier func bytesViaStr(name: string, s: string, asArray: bool, args: list[Value], kwargs: dict[string, Value]): Value {
+        var conv: list[Value] = [];
+        var k = 0;
+        for (a in args) {
+            conv.push(this.bytesStrArg(name, k, a));
+            k += 1;
+        }
+        var kw: dict[string, Value] = {};
+        for ((key, v) in kwargs.entries()) {
+            if (key == "sep" or key == "old" or key == "new" or key == "prefix" or key == "suffix"
+                    or key == "fillchar" or key == "bytes" or key == "sub") {
+                kw[key] = this.bytesStrArg(name, if (key == "fillchar") { 1 } else { 0 }, v);
+            } else {
+                kw[key] = v;
+            }
+        }
+        if (name == "index" or name == "rindex") {
+            let r = this.strMethod(if (name == "index") { "find" } else { "rfind" }, s, Value.VStr(s_ = s), conv, kw);
+            match r {
+                VInt(n) => {
+                    if (n < 0) {
+                        return this.raiseErr("ValueError", "subsection not found");
+                    }
+                },
+                _ => {},
+            }
+            return r;
+        }
+        return this.bytesResult(this.strMethod(name, s, Value.VStr(s_ = s), conv, kw), asArray);
+    }
+
+    ## Argument k of a bytes method that runs as str's, made str.
+    pub safe modifier func bytesStrArg(name: string, k: int, a: Value): Value {
+        if (name == "center" or name == "ljust" or name == "rjust") {
+            if (k == 1) {
+                return this.bytesFillArg(name, a);
+            }
+            return a;
+        }
+        if (name == "zfill" or name == "expandtabs") {
+            return a;
+        }
+        if (name == "replace" and k >= 2) {
+            return a;
+        }
+        if (k >= 1 and name != "replace") {
+            match a {
+                VNone => { return a; },
+                _ => {},
+            }
+            if (name == "split" or name == "rsplit" or name == "count" or name == "find" or name == "rfind"
+                    or name == "index" or name == "rindex" or name == "startswith" or name == "endswith") {
+                return a;
+            }
+        }
+        if (name == "startswith" or name == "endswith") {
+            match a {
+                VTuple(t) => {
+                    var items: list[Value] = [];
+                    for (x in t.items) {
+                        match this.bytesLike(x) {
+                            Some(b) => { items.push(Value.VStr(s_ = b)); },
+                            None => {
+                                this.typeError(i"a bytes-like object is required, not '{$ this.typeName(x) $}'");
+                            },
+                        }
+                    }
+                    return this.mkTuple(items);
+                },
+                _ => {},
+            }
+            match this.bytesLike(a) {
+                Some(b) => { return Value.VStr(s_ = b); },
+                None => {
+                    this.typeError(i"{$ name $} first arg must be bytes or a tuple of bytes, not {$ this.typeName(a) $}");
+                    return a;
+                },
+            }
+        }
+        if (name == "count" or name == "find" or name == "rfind" or name == "index" or name == "rindex") {
+            return Value.VStr(s_ = this.bytesSubArg(a));
+        }
+        match a {
+            VNone => {
+                if (name == "split" or name == "rsplit" or name == "strip" or name == "lstrip" or name == "rstrip") {
+                    return a;
+                }
+            },
+            _ => {},
+        }
+        return Value.VStr(s_ = this.bytesArg(a));
+    }
+
+    ## The mutating methods of bytearray; None for the methods it shares
+    ## with bytes.
+    pub safe modifier func byteArrayMethod(name: string, o: PyByteArray, sv: Value, args: list[Value], kwargs: dict[string, Value]): Option[Value] {
+        if (name == "append") {
+            this.needArgs("append", args, 1, 1);
+            o.push(this.byteValue(args[0]));
+            return Some(Value.VNone);
+        }
+        if (name == "extend") {
+            this.needArgs("extend", args, 1, 1);
+            match this.bytesLike(args[0]) {
+                Some(t) => {
+                    for (x in intsFromLatin1(t)) {
+                        o.push(x);
+                    }
+                    return Some(Value.VNone);
+                },
+                None => {},
+            }
+            match args[0] {
+                VStr(_) => {
+                    this.typeError("expected iterable of integers; got: 'str'");
+                },
+                _ => {},
+            }
+            var vals: list[int] = [];
+            for (x in this.toList(args[0])) {
+                vals.push(this.byteValue(x));
+            }
+            for (x in vals) {
+                o.push(x);
+            }
+            return Some(Value.VNone);
+        }
+        if (name == "insert") {
+            this.needArgs("insert", args, 2, 2);
+            let n = o.data.len();
+            var i = this.toIndex(args[0]);
+            if (i < 0) {
+                i += n;
+                if (i < 0) {
+                    i = 0;
+                }
+            }
+            if (i > n) {
+                i = n;
+            }
+            let b = this.byteValue(args[1]);
+            var out: list[int] = [];
+            var k = 0;
+            while (k < n) {
+                if (k == i) {
+                    out.push(b);
+                }
+                out.push(o.data[k]);
+                k += 1;
+            }
+            if (i == n) {
+                out.push(b);
+            }
+            let ob = o;
+            ob.replace(out);
+            return Some(Value.VNone);
+        }
+        if (name == "pop") {
+            this.needArgs("pop", args, 0, 1);
+            let n = o.data.len();
+            if (n == 0) {
+                this.raiseErr("IndexError", "pop from empty bytearray");
+            }
+            var i = if (args.len() > 0) { this.toIndex(args[0]) } else { -1 };
+            if (i < 0) {
+                i += n;
+            }
+            if (i < 0 or i >= n) {
+                this.raiseErr("IndexError", "pop index out of range");
+            }
+            return Some(Value.VInt(i_ = o.removeAt(i)));
+        }
+        if (name == "remove") {
+            this.needArgs("remove", args, 1, 1);
+            let b = this.byteValue(args[0]);
+            var i = 0;
+            while (i < o.data.len()) {
+                if (o.data[i] == b) {
+                    o.removeAt(i);
+                    return Some(Value.VNone);
+                }
+                i += 1;
+            }
+            this.raiseErr("ValueError", "value not found in bytearray");
+        }
+        if (name == "clear") {
+            this.needArgs("clear", args, 0, 0);
+            let ob = o;
+            ob.replace([]);
+            return Some(Value.VNone);
+        }
+        if (name == "copy") {
+            this.needArgs("copy", args, 0, 0);
+            return Some(this.mkBytesLike(latin1FromInts(o.data), true));
+        }
+        if (name == "reverse") {
+            this.needArgs("reverse", args, 0, 0);
+            var out: list[int] = [];
+            var i = o.data.len() - 1;
+            while (i >= 0) {
+                out.push(o.data[i]);
+                i -= 1;
+            }
+            let ob = o;
+            ob.replace(out);
+            return Some(Value.VNone);
+        }
+        let _unused = sv;
+        let _kw = kwargs;
+        return None;
+    }
+
+    ## bytes.decode and str(b, encoding): the text, raising the codec's
+    ## errors as CPython does.
+    pub safe modifier func decodeWith(s: string, enc: string, errors: string, obj: Value): string {
+        let codec = codecName(enc);
+        if (codec == "") {
+            this.raiseErr("LookupError", i"unknown encoding: {$ enc $}");
+        }
+        let r = decodeBytes(s, codec, errors);
+        if (r.errStart >= 0) {
+            if (!knownErrorHandler(errors, false)) {
+                this.raiseErr("LookupError", i"unknown error handler name '{$ errors $}'");
+            }
+            var shown = match obj {
+                VBytes(_) => obj,
+                _ => Value.VBytes(b_ = s),
+            };
+            if (codec == "utf-8-sig") {
+                shown = Value.VBytes(b_ = utf8SigBody(s));
+            }
+            this.raiseCodecError(true, decodeErrorCodec(s, codec), shown, r.errStart, r.errEnd, r.reason);
+        }
+        return r.text;
+    }
+
+    ## str.encode and bytes(text, encoding).
+    pub safe modifier func encodeWith(s: string, enc: string, errors: string): string {
+        let codec = codecName(enc);
+        if (codec == "") {
+            this.raiseErr("LookupError", i"unknown encoding: {$ enc $}");
+        }
+        let r = encodeText(s, codec, errors);
+        if (r.errStart >= 0) {
+            if (!knownErrorHandler(errors, true)) {
+                this.raiseErr("LookupError", i"unknown error handler name '{$ errors $}'");
+            }
+            this.raiseCodecError(false, codec, Value.VStr(s_ = s), r.errStart, r.errEnd, r.reason);
+        }
+        return r.text;
+    }
+
+    ## int.to_bytes(length=1, byteorder='big', *, signed=False).
+    pub safe modifier func intToBytes(v: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        let length = this.intArg(this.argOpt(args, kwargs, 0, "length"), 1);
+        let order = this.strOrNone(this.argOpt(args, kwargs, 1, "byteorder"), "to_bytes() argument 'byteorder'") ?? "big";
+        let signed = this.truthy(vget(kwargs, "signed") ?? Value.VBool(b_ = false));
+        if (order != "big" and order != "little") {
+            return this.raiseErr("ValueError", "byteorder must be either 'little' or 'big'");
+        }
+        if (length < 0) {
+            return this.raiseErr("ValueError", "length argument must be non-negative");
+        }
+        let zero = Value.VInt(i_ = 0);
+        var x = v;
+        let negative = this.truthy(this.richCompare(CMP_LT, v, zero));
+        if (negative and !signed) {
+            return this.raiseErr("OverflowError", "can't convert negative int to unsigned");
+        }
+        let span = this.binop(OP_POW, Value.VInt(i_ = 256), Value.VInt(i_ = length));
+        if (signed) {
+            let half = this.binop(OP_POW, Value.VInt(i_ = 2), Value.VInt(i_ = length * 8 - 1));
+            let neg = this.binop(OP_SUB, zero, half);
+            if (length == 0 or this.truthy(this.richCompare(CMP_GE, v, half)) or this.truthy(this.richCompare(CMP_LT, v, neg))) {
+                if (!(length == 0 and this.pyEq(v, zero))) {
+                    return this.raiseErr("OverflowError", "int too big to convert");
+                }
+            }
+            if (negative) {
+                x = this.binop(OP_ADD, v, span);
+            }
+        } else if (this.truthy(this.richCompare(CMP_GE, v, span))) {
+            return this.raiseErr("OverflowError", "int too big to convert");
+        }
+        var little: list[int] = [];
+        var k = 0;
+        while (k < length) {
+            let b = this.binop(OP_BITAND, x, Value.VInt(i_ = 255));
+            little.push(this.toIndex(b));
+            x = this.binop(OP_RSHIFT, x, Value.VInt(i_ = 8));
+            k += 1;
+        }
+        var out: list[int] = [];
+        if (order == "little") {
+            out = little;
+        } else {
+            var i = little.len() - 1;
+            while (i >= 0) {
+                out.push(little[i]);
+                i -= 1;
+            }
+        }
+        return Value.VBytes(b_ = latin1FromInts(out));
+    }
+
+    ## int.from_bytes(bytes, byteorder='big', *, signed=False).
+    pub safe modifier func intFromBytes(c: PyClass, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (args.len() == 0 and !kwargs.contains_key("bytes")) {
+            return this.typeError("from_bytes() missing required argument 'bytes' (pos 1)");
+        }
+        let src = this.argOpt(args, kwargs, 0, "bytes") ?? Value.VNone;
+        let order = this.strOrNone(this.argOpt(args, kwargs, 1, "byteorder"), "from_bytes() argument 'byteorder'") ?? "big";
+        let signed = this.truthy(vget(kwargs, "signed") ?? Value.VBool(b_ = false));
+        if (order != "big" and order != "little") {
+            return this.raiseErr("ValueError", "byteorder must be either 'little' or 'big'");
+        }
+        var bs: list[int] = [];
+        match this.bytesLike(src) {
+            Some(t) => { bs = intsFromLatin1(t); },
+            None => {
+                match src {
+                    VStr(_) => { this.typeError("cannot convert 'str' object to bytes"); },
+                    _ => {},
+                }
+                for (x in this.toList(src)) {
+                    bs.push(this.byteValue(x));
+                }
+            },
+        }
+        var acc = Value.VInt(i_ = 0);
+        let n = bs.len();
+        var i = 0;
+        while (i < n) {
+            let b = if (order == "big") { bs[i] } else { bs[n - 1 - i] };
+            acc = this.binop(OP_ADD, this.binop(OP_LSHIFT, acc, Value.VInt(i_ = 8)), Value.VInt(i_ = b));
+            i += 1;
+        }
+        if (signed and n > 0) {
+            let top = if (order == "big") { bs[0] } else { bs[n - 1] };
+            if (top >= 128) {
+                acc = this.binop(OP_SUB, acc, this.binop(OP_POW, Value.VInt(i_ = 256), Value.VInt(i_ = n)));
+            }
+        }
+        if (c.id == this.types["int"].id) {
+            return acc;
+        }
+        return this.callValue(Value.VClass(o_ = c), [acc], {});
     }
 
     # -------------------------------------------------------------- str
@@ -867,9 +1709,10 @@ pub class TypeMethods : PyRuntime {
             let size = this.intArg(this.argOpt(args, kwargs, 0, "tabsize"), 8);
             return Value.VStr(s_ = expandTabs(s, size));
         }
-        if (name == "encode" or name == "decode") {
-            # loup-python has no bytes type: text stands in for its encoding.
-            return sv;
+        if (name == "encode") {
+            let enc = this.strOrNone(this.argOpt(args, kwargs, 0, "encoding"), "encode() argument 'encoding'") ?? "utf-8";
+            let errors = this.strOrNone(this.argOpt(args, kwargs, 1, "errors"), "encode() argument 'errors'") ?? "strict";
+            return Value.VBytes(b_ = this.encodeWith(s, enc, errors));
         }
         return this.strMethodC7(name, s, sv, args, kwargs);
     }
@@ -1975,8 +2818,8 @@ pub class TypeMethods : PyRuntime {
         if (name == "is_integer") {
             return Value.VBool(b_ = true);
         }
-        if (name == "to_bytes" or name == "from_bytes") {
-            return this.raiseErr("NotImplementedError", "loup-python has no bytes type");
+        if (name == "to_bytes") {
+            return this.intToBytes(v, args, kwargs);
         }
         return this.genericMethod(name, sv, args, kwargs);
     }
@@ -2045,7 +2888,207 @@ pub class TypeMethods : PyRuntime {
         return this.binop(OP_POW, Value.VInt(i_ = 2), Value.VInt(i_ = e));
     }
 
+    # ------------------------------------- coroutines and async iterators
+
+    ## "generator", "coroutine" or "async generator", for messages.
+    pub safe modifier func genWord(g: PyGen): string {
+        if (g.kind == GK_CORO) {
+            return "coroutine";
+        }
+        if (g.kind == GK_AGEN) {
+            return "async generator";
+        }
+        return "generator";
+    }
+
+    ## A step object (PyGen kind GK_CWRAP up) over target.
+    pub safe modifier func mkStep(kind: int, target: Option[PyGen], arg: Value, isClose: bool, inner: Value): Value {
+        let name = if (kind == GK_CWRAP) { "coroutine_wrapper" } else if (kind == GK_ASEND) { "async_generator_asend" } else if (kind == GK_ATHROW) { "async_generator_athrow" } else { "anext_awaitable" };
+        let g = PyGen(this.newId(), name);
+        g.setKind(kind, name);
+        g.setStep(target, arg, isClose, inner);
+        return Value.VGen(o_ = g);
+    }
+
+    ## v can be stepped by a delegation (`yield from`, `await`).
+    pub safe modifier func isIteratorValue(v: Value): bool {
+        match v {
+            VIter(_) => { return true; },
+            VGen(g) => { return g.kind != GK_CORO and g.kind != GK_AGEN; },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__next__") {
+                    Some(_) => { return true; },
+                    None => { return false; },
+                }
+            },
+            _ => { return false; },
+        }
+    }
+
+    ## v can be awaited.
+    pub safe modifier func isAwaitableValue(v: Value): bool {
+        match v {
+            VGen(g) => { return g.kind == GK_CORO or g.kind >= GK_CWRAP or g.iterCoro; },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__await__") {
+                    Some(_) => { return true; },
+                    None => { return false; },
+                }
+            },
+            _ => { return false; },
+        }
+    }
+
+    ## The coroutine is paused in an await (another await of it is an error).
+    pub safe modifier func pausedInAwait(g: PyGen): bool {
+        match g.code {
+            Some(c) => { return g.ip < c.ops.len() and c.ops[g.ip] == 44; },
+            None => { return false; },
+        }
+    }
+
+    ## The iterator an `await` of v delegates to (CPython's
+    ## _PyCoro_GetAwaitableIter), with CPython's errors. ctx 1 and 2 name
+    ## __aenter__ and __aexit__ (`async with`).
+    pub safe modifier func getAwaitable(v: Value, ctx: int): Value {
+        match v {
+            VGen(g) => {
+                if (g.kind == GK_CORO) {
+                    if (g.started and !g.finished and !g.running and this.pausedInAwait(g)) {
+                        return this.raiseErr("RuntimeError", "coroutine is being awaited already");
+                    }
+                    return v;
+                }
+                if (g.kind >= GK_CWRAP or g.iterCoro) {
+                    return v;
+                }
+            },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__await__") {
+                    Some(m) => {
+                        let r = this.callValueBound(m, v, []);
+                        if (this.isIteratorValue(r)) {
+                            return r;
+                        }
+                        return this.typeError(i"{$ o.cls.name $}.__await__() must return an iterator, not {$ this.typeName(r) $}");
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        if (ctx == 1) {
+            return this.typeError(i"'async with' received an object from __aenter__ that does not implement __await__: {$ this.typeName(v) $}");
+        }
+        if (ctx == 2) {
+            return this.typeError(i"'async with' received an object from __aexit__ that does not implement __await__: {$ this.typeName(v) $}");
+        }
+        return this.typeError(i"'{$ this.typeName(v) $}' object can't be awaited");
+    }
+
+    ## v has __anext__ (an async iterator).
+    pub safe modifier func hasAnext(v: Value): bool {
+        match v {
+            VGen(g) => { return g.kind == GK_AGEN; },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__anext__") {
+                    Some(_) => { return true; },
+                    None => { return false; },
+                }
+            },
+            _ => { return false; },
+        }
+    }
+
+    ## v.__aiter__(), for `async for` (forStmt) or aiter().
+    pub safe modifier func aiterOf(v: Value, forStmt: bool): Value {
+        match v {
+            VGen(g) => {
+                if (g.kind == GK_AGEN) {
+                    return v;
+                }
+            },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__aiter__") {
+                    Some(m) => {
+                        let r = this.callValueBound(m, v, []);
+                        if (!this.hasAnext(r)) {
+                            if (forStmt) {
+                                return this.typeError(i"'async for' received an object from __aiter__ that does not implement __anext__: {$ this.typeName(r) $}");
+                            }
+                            return this.typeError(i"aiter() returned not an async iterator of type '{$ this.typeName(r) $}'");
+                        }
+                        return r;
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        if (forStmt) {
+            return this.typeError(i"'async for' requires an object with __aiter__ method, got {$ this.typeName(v) $}");
+        }
+        return this.typeError(i"'{$ this.typeName(v) $}' object is not an async iterable");
+    }
+
+    ## The iterator that awaits ait.__anext__(), for `async for` (forStmt)
+    ## or anext().
+    pub safe modifier func anextAwaitable(ait: Value, forStmt: bool): Value {
+        match ait {
+            VGen(g) => {
+                if (g.kind == GK_AGEN) {
+                    return this.mkStep(GK_ASEND, Some(g), Value.VNone, false, Value.VNone);
+                }
+            },
+            VInst(o) => {
+                match this.userMethod(o.cls, "__anext__") {
+                    Some(m) => {
+                        let r = this.callValueBound(m, ait, []);
+                        if (!this.isAwaitableValue(r)) {
+                            if (forStmt) {
+                                return this.typeError(i"'async for' received an invalid object from __anext__: {$ this.typeName(r) $}");
+                            }
+                            return r;
+                        }
+                        return this.getAwaitable(r, 0);
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        if (forStmt) {
+            return this.typeError(i"'async for' requires an iterator with __anext__ method, got {$ this.typeName(ait) $}");
+        }
+        return this.typeError(i"'{$ this.typeName(ait) $}' object is not an async iterator");
+    }
+
+    ## mgr.__aenter__() for `async with`, after checking for __aexit__ (in
+    ## CPython 3.15's order).
+    pub safe modifier func asyncEnter(mgr: Value): Value {
+        let tn = this.typeName(mgr);
+        match mgr {
+            VInst(o) => {
+                match this.userMethod(o.cls, "__aexit__") {
+                    Some(_) => {},
+                    None => { return this.typeError(i"'{$ tn $}' object does not support the asynchronous context manager protocol (missed __aexit__ method)"); },
+                }
+                match this.userMethod(o.cls, "__aenter__") {
+                    Some(m) => { return this.callValueBound(m, mgr, []); },
+                    None => { return this.typeError(i"'{$ tn $}' object does not support the asynchronous context manager protocol (missed __aenter__ method)"); },
+                }
+            },
+            _ => {},
+        }
+        return this.typeError(i"'{$ tn $}' object does not support the asynchronous context manager protocol (missed __aexit__ method)");
+    }
+
     # ---------------------------------------------- overridden by layers
+
+    ## An exception instance for a raise/throw operand (Interp overrides it).
+    pub safe modifier func makeExceptionValue(v: Value): Value {
+        return v;
+    }
 
     pub safe modifier func genThrow(gv: Value, exc: Value): Value {
         return this.raiseErr("SystemError", "generators are not available here");

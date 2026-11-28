@@ -43,3 +43,12 @@ print(re.sub(r"(?m)^", "> ", "a\nb"), re.sub(r"$", "!", "a\nb\n"), re.findall(r"
 print(re.search(r"(?<=\d{3})x", "123x").span(), re.findall(r"(?<=ab|cd)e", "abe cde xe"), re.match(r"(a*)*b", "aaab").groups(), re.match(r"(a|ab)(c|bcd)(d*)", "abcd").groups())
 print(re.match(r"(?:(a)|b)*", "ab").groups(), re.match(r"(a?)+?b", "ab").group(), re.findall(r"\B\w", "ab cd"), re.match(r"\w+@", "x" * 300 + "@").end())
 print(m.expand(r"\g<user> at \g<2>"), re.sub(r"\\", "/", "a\\b"), re.sub(r"(b)", r"\\1", "abc"), re.match(r"[\d-]+", "12-34").group())
+
+# The _sre module under re: CPython's C engine API, over loup-python's engine.
+import _sre
+
+print(_sre.MAGIC, _sre.CODESIZE, _sre.MAXREPEAT, _sre.MAXGROUPS, _sre.getcodesize())
+print(_sre.ascii_iscased(ord("a")), _sre.unicode_iscased(ord("é")), _sre.unicode_iscased(ord("1")),
+      _sre.ascii_tolower(ord("A")), _sre.unicode_tolower(ord("É")))
+cp = re.compile("(a+)(b)?", re.I)
+print(cp, cp.match("AAb").groups(), type(cp).__module__, type(cp).__qualname__, type(cp.match("a")).__qualname__)
