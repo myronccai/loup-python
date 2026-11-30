@@ -182,6 +182,27 @@ func fbSlots(kind: int): int {
 
 ## Which ways out of the enclosing code a statement run by the tree walker
 ## can take: 1 = break, 2 = continue (of the enclosing loop), 4 = return.
+## Whether a try statement's handlers are except* clauses: the parser marks
+## one by wrapping its type in Expr.Starred (they are all except* or none).
+pub func isStarHandlers(handlers: list[Handler]): bool {
+    if (handlers.len() == 0) {
+        return false;
+    }
+    match handlers[0] {
+        Handler.H(typ, _, _, _) => {
+            match typ {
+                Some(te) => {
+                    match te {
+                        Expr.Starred(_) => { return true; },
+                        _ => { return false; },
+                    }
+                },
+                None => { return false; },
+            }
+        },
+    }
+}
+
 func flowMask(s: Stmt): int {
     match s {
         Stmt.Break(_) => { return 1; },
@@ -1191,6 +1212,12 @@ pub class Compiler {
     ##   normal finally: finalbody, JUMP past
     ##   exceptional finally (exc on the stack): finalbody, RERAISE
     pub safe modifier func gTry(body: list[Stmt], handlers: list[Handler], orelse: list[Stmt], finalbody: list[Stmt]): void {
+        if (isStarHandlers(handlers)) {
+            # except* runs on the tree walker; a yield inside its try statement
+            # would need it in generator bytecode (deviation 46).
+            this.raiseSyntax("loup-python does not support 'yield' inside a try statement with except*");
+            return;
+        }
         let d = this.depthNow();
         let xd = this.excDepthNow();
         let hasFin = finalbody.len() > 0;

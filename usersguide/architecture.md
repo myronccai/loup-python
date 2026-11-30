@@ -249,6 +249,18 @@ then go through it.
 - `break`, `continue` and `return` are not exceptions: `execStmt` returns a
   `Flow` value (`Normal`, `Brk`, `Cont`, `Ret(v)`) that each enclosing
   construct inspects.
+- `except*` clauses are ordinary `Handler`s whose type the parser wraps in
+  `Expr.Starred` (`isStarHandlers` tells them apart), so the AST and its
+  cache codec did not change. `Interp.handleExcStar` runs them with
+  lib/_exceptiongroup.py's `_StarState`, which splits the group per clause
+  and combines what is raised afterwards as CPython's
+  `_PyExc_PrepReraiseStar` does. Generator bytecode does not compile them:
+  a `yield` in such a `try` statement is a run-time SyntaxError
+  (python-subset.md, deviation 46).
+- A dict or set lookup that calls a key's `__eq__` checks `PyDict.version`
+  afterwards and starts again when the comparison changed the table, as
+  CPython does; slot numbers taken before user code runs must not be used
+  after it.
 - Tracebacks come from a frame stack: `frameFns` (what runs in each frame:
   the function, generator or module, from which `frameNameAt` and
   `frameFileAt` take the name and file) and `frameLines`, plus `curLine`,

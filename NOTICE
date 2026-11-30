@@ -119,7 +119,16 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
    - _contextvars, written in Python after Python/context.c; _thread's
      _ThreadHandle, _excepthook and _ExceptHookArgs follow
      Modules/_threadmodule.c; bytearray.resize and take_bytes follow
-     Objects/bytearrayobject.c.
+     Objects/bytearrayobject.c;
+   - _struct, written in Python after Modules/_struct.c, with the half
+     float rounding and NaN handling of Objects/floatobject.c's
+     PyFloat_Pack2/Pack4/Unpack2/Unpack4; gc after Modules/gcmodule.c;
+     sys.monitoring (lib/_monitoring.py) after Python/instrumentation.c;
+     except* after Python/ceval.c's _PyEval_ExceptionGroupMatch and
+     Objects/exceptions.c's _PyExc_PrepReraiseStar (lib/_exceptiongroup.py's
+     _StarState); importlib._bootstrap and _bootstrap_external stand-ins
+     with helpers copied from Lib/importlib/_bootstrap.py and
+     _bootstrap_external.py.
 
    They were rewritten or adapted to the parts of the language and runtime
    loup-python supports:
@@ -138,7 +147,8 @@ sources unmodified. They keep their own notices. Those added so far:
    - Lib/stat.py (lib/stat.py);
    - Lib/string/templatelib.py (lib/string/templatelib.py);
    - Lib/codecs.py (lib/codecs.py);
-   - Lib/io.py (lib/io.py) and Lib/contextvars.py (lib/contextvars.py);
+   - Lib/io.py (lib/io.py), Lib/contextvars.py (lib/contextvars.py) and
+     Lib/struct.py (lib/struct.py);
    - Lib/encodings/: __init__.py, aliases.py, ascii.py, charmap.py,
      cp1252.py, latin_1.py, punycode.py, raw_unicode_escape.py, rot_13.py,
      undefined.py, unicode_escape.py, utf_7.py, utf_8.py, utf_8_sig.py,

@@ -1,0 +1,46 @@
+handled_all -> returned [('V', "ExceptionGroup('eg', [ValueError(1), ValueError(3)])", "ExceptionGroup('eg', [ValueError(1), ValueError(3)])"), ('T', "ExceptionGroup('eg', [TypeError(2)])")]
+  handler ExceptionGroup('eg', [ValueError(1)])
+partial -> ExceptionGroup ExceptionGroup('eg', [KeyError(2)]) context: None
+  handler ExceptionGroup('', (ValueError('naked'),)) ExceptionGroup
+naked_handled -> returned 'done'
+naked_unhandled -> KeyError KeyError('k') context: None
+naked_reraise -> ExceptionGroup ExceptionGroup('', (ValueError('naked'),)) context: None
+reraise_group -> ExceptionGroup ExceptionGroup('eg', [ValueError(1), TypeError(2)]) context: None
+raise_new -> ExceptionGroup ExceptionGroup('', [KeyError('new'), ExceptionGroup('eg', [TypeError(2)])]) context: None
+raise_new_and_rest -> ExceptionGroup ExceptionGroup('', [KeyError('new'), ExceptionGroup('eg', [TypeError(2), OSError(3)])]) context: None
+two_new -> ExceptionGroup ExceptionGroup('', [KeyError('a'), IndexError('b')]) context: None
+  V ExceptionGroup('outer', [ValueError(1), ExceptionGroup('inner', [ValueError(3)])])
+  T ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(2)])])
+nested -> returned None
+  T ExceptionGroup('outer', [ExceptionGroup('inner', [TypeError(2)])])
+nested_rest -> ExceptionGroup ExceptionGroup('outer', [ValueError(1), ExceptionGroup('inner', [ValueError(3)])]) context: None
+  VT ExceptionGroup('eg', [ValueError(1), TypeError(2)])
+  L ExceptionGroup('eg', [KeyError(3)])
+tuple_types -> returned None
+bad_type -> TypeError TypeError('catching ExceptionGroup with except* is not allowed. Use except instead.') context: ExceptionGroup('eg', [ValueError(1)])
+bad_type2 -> TypeError TypeError('catching ExceptionGroup with except* is not allowed. Use except instead.') context: ValueError(1)
+not_exception_type -> TypeError TypeError('catching classes that do not inherit from BaseException is not allowed') context: ValueError(1)
+else_finally -> returned ['body', 'else', 'finally', 'handler2', 'finally2']
+  finally runs
+finally_unhandled -> ExceptionGroup ExceptionGroup('eg', [KeyError(1)]) context: None
+  V ExceptionGroup('beg', [ValueError(1)])
+base_group -> BaseExceptionGroup BaseExceptionGroup('beg', [KeyboardInterrupt()]) context: None
+name_cleared -> returned "NameError cannot access local variable 'e' where it is not associated with a value"
+in_loop -> returned [0, ('caught', (1,)), 2]
+  inner V ExceptionGroup('eg', [ValueError(1)])
+  outer T ExceptionGroup('eg', [TypeError(2)])
+nested_try -> returned None
+  notes ['note']
+with_notes -> ExceptionGroup ExceptionGroup('eg', [TypeError(2)]) context: None
+in_generator -> returned [1, "ExceptionGroup('eg', [ValueError(1)])"]
+handler_context -> returned "ExceptionGroup('eg', [ValueError(1)])"
+SyntaxError cannot have both 'except' and 'except*' on the same 'try' 5
+SyntaxError expected one or more exception types 3
+SyntaxError 'break', 'continue' and 'return' cannot appear in an except* block 5
+SyntaxError 'break', 'continue' and 'return' cannot appear in an except* block 5
+SyntaxError 'break', 'continue' and 'return' cannot appear in an except* block 5
+compiles 'try:\n    pass\nexcept *ValueError as e:\n    pass\n'
+compiles 'try:\n    pass\nexcept* ValueError, TypeError:\n    p'
+compiles 'try:\n    pass\nexcept* (ValueError, TypeError) as e'
+compiles 'try:\n    pass\nexcept* ValueError:\n    for x in y:\n'
+--- exit 0

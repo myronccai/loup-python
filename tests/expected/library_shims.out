@@ -1,0 +1,55 @@
+True int int (2000, 10, 10) 0 0
+False
+(100, 5, 10)
+38 1 32
+[] [] False False True False
+["'a'", '1', '2']
+collect 3 -> ValueError invalid generation
+threshold none -> TypeError gc.set_threshold requires 1 to 3 arguments
+objects 5 -> ValueError generation parameter must be less than the number of available generations (3)
+debug str -> TypeError 'str' object cannot be interpreted as an integer
+[('start', 1), ('stop', 1)] 3 ['candidates', 'collected', 'collections', 'duration', 'uncollectable']
+module sys.monitoring 0 1 2 5
+0 1 32 16 65536 262144 256 1024
+None None probe 0
+again -> ValueError tool 3 is already in use
+bad tool -> ValueError invalid tool 6 (must be between 0 and 5)
+name -> ValueError tool name must be a str
+16
+800 {'LINE': 8, 'BRANCH_LEFT': 8, 'BRANCH_RIGHT': 8}
+c alone -> ValueError cannot set C_RETURN or C_RAISE events independently
+big set -> ValueError invalid event set 0x80000
+None True
+two events -> ValueError The callback can only be set for one event at a time
+bad event -> ValueError invalid event 1048576
+not a code -> TypeError code must be a code object
+32 None
+probe 0
+None
+unused -> ValueError tool 3 is not in use
+True True
+/ / a/b/c ('x/y', 'z.py') ('', 'z.py')
+True b'\x02\x01\x00\x00' 258
+0
+bad magic -> ImportError bad magic number in 'm': b'abcd'
+short -> EOFError reached EOF while reading pyc header of 'm'
+flags -> ImportError invalid flags 4 in 'm'
+stale -> ImportError bytecode is stale for 'm'
+None 438
+True False True False
+True ['ExtensionFileLoader', 'SourceFileLoader', 'SourcelessFileLoader']
+made attempt
+shim_spec_mod No module named 
+  meta Starred ['int'] [('flag', True)]
+  meta Mixed ['object'] [('extra', 1)]
+(<class '__main__.Starred'>, <class 'int'>, <class 'object'>) Meta 6 Meta
+(<class '__main__.make.<locals>.maker.<locals>.Made'>, <class 'dict'>, <class 'object'>)
+star not iterable -> TypeError Value after * must be an iterable, not int
+dstar not mapping -> TypeError Value after ** must be a mapping, not int
+dstar keys -> TypeError keywords must be strings
+dstar repeated -> TypeError __build_class__() got multiple values for keyword argument 'x'
+False False False False
+True True True True
+float index -> TypeError list indices must be integers or slices, not float
+float and -> TypeError unsupported operand type(s) for &: 'float' and 'int'
+--- exit 0

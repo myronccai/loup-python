@@ -153,9 +153,10 @@ to a minimal case and add it to `tests/cases/lib_re.py`.
 loup-python, one module per process, and writes
 [specs/cpython-tests.md](../specs/cpython-tests.md): passed and run tests
 per module, or what stopped the module (an import error, a crash or a
-timeout), and the first failure. With `--baseline` the same driver runs on
-CPython 3.15 too, so a failure CPython shares (a resource, the platform)
-shows as such.
+timeout), and the first failure. Tests are counted by id: a test whose
+subtests fail counts once, and errors in `setUpModule` or `setUpClass` are
+shown apart. With `--baseline` the same driver runs on CPython 3.15 too, so
+a failure CPython shares (a resource, the platform) shows as such.
 
 ```sh
 python3 tools/install_stdlib.py --tests-from ~/Python-3.15.2/Lib   # uv's CPython has no Lib/test: take it from a source release

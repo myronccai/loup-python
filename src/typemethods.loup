@@ -88,8 +88,10 @@ pub class TypeMethods : PyRuntime {
         let number = ["__add__", "__radd__", "__sub__", "__rsub__", "__mul__", "__rmul__",
             "__truediv__", "__rtruediv__", "__floordiv__", "__rfloordiv__", "__mod__",
             "__rmod__", "__pow__", "__rpow__", "__neg__", "__pos__", "__abs__", "__int__",
-            "__float__", "__index__", "__round__", "__trunc__", "__floor__", "__ceil__",
-            "__divmod__", "__rdivmod__", "__and__", "__or__", "__xor__", "__lshift__",
+            "__float__", "__round__", "__trunc__", "__floor__", "__ceil__",
+            "__divmod__", "__rdivmod__"];
+        # What int has and float does not.
+        let integral = ["__index__", "__and__", "__or__", "__xor__", "__lshift__",
             "__rshift__", "__invert__", "__rand__", "__ror__", "__rxor__", "__rlshift__",
             "__rrshift__"];
         this.methodNames["str"] = namesToSet([common, container, ["__mod__", "__rmod__",
@@ -127,7 +129,7 @@ pub class TypeMethods : PyRuntime {
             "update", "intersection_update", "difference_update",
             "symmetric_difference_update"]]);
         this.methodNames["frozenset"] = namesToSet([common, container, setCommon]);
-        let intNames = namesToSet([common, number, ["bit_length", "bit_count", "conjugate",
+        let intNames = namesToSet([common, number, integral, ["bit_length", "bit_count", "conjugate",
             "as_integer_ratio", "is_integer", "to_bytes", "from_bytes", "real", "imag",
             "numerator", "denominator"]]);
         this.methodNames["int"] = intNames;

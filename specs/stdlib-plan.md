@@ -31,6 +31,16 @@ modules that work as they are: `abc`, `atexit`, `bisect`, `heapq`, `cmd`,
 `http`, `keyword`, `linecache`, `mimetypes`, `numbers`, `operator`,
 `quopri`, `reprlib`, `stat`, `this`, `token`, `types` and `weakref`.
 
+**2026-11-30.** After `_struct`, `gc`, `sys.monitoring`, stand-ins for
+`importlib._bootstrap` and `_bootstrap_external`, `except*`, and `*bases`
+and `**keywords` in class statements, 103 modules import from CPython's
+sources (`dbm`, `gc`, `pickle`, `shelve`, `struct`, `tarfile`, `timeit` and
+`wave` are new) and 89 work. The survey now counts a C module loup-python
+has its own version of (such as `_contextvars` or `_tokenize`) as present;
+the count of 71 below did not. In CPython's test suite 17 of the 49 default
+modules run, passing 319 of their 435 tests; most of the rest stop at
+`unicodedata` or `_socket` ([cpython-tests.md](cpython-tests.md)).
+
 **2026-11-29, later.** After the library on disk, `_io` (CPython's `_pyio`
 adapted, under CPython's `io.py`), `_contextvars`, `_tokenize`, `_opcode`,
 `_signal`, `_imp`, `time`'s calendar functions and `importlib.util`, 95

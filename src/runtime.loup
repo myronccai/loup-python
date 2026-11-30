@@ -1450,9 +1450,28 @@ pub class PyRuntime {
         if (!hk.startsWith("h")) {
             return d.findGen(hk);
         }
-        for (slot in d.userChain(hk)) {
-            if (this.pyEq(d.keys[slot], k)) {
-                return slot;
+        return this.findUserSlot(d, k, hk);
+    }
+
+    ## Slot of a key with a user __hash__ (hash key hk) in d, or -1, comparing
+    ## it with __eq__ along hk's chain.
+    pub safe modifier func findUserSlot(d: PyDict, k: Value, hk: string): int {
+        while (true) {
+            let ver = d.version;
+            var restart = false;
+            for (slot in d.userChain(hk)) {
+                let found = this.pyEq(d.keys[slot], k);
+                if (d.version != ver) {
+                    # The key's __eq__ changed d: CPython starts the lookup again.
+                    restart = true;
+                    break;
+                }
+                if (found) {
+                    return slot;
+                }
+            }
+            if (!restart) {
+                return -1;
             }
         }
         return -1;
@@ -1576,11 +1595,11 @@ pub class PyRuntime {
             }
             return;
         }
-        for (slot in d.userChain(hk)) {
-            if (this.pyEq(d.keys[slot], k)) {
-                d.setVal(slot, v);
-                return;
-            }
+        # The lookup starts again when a key's __eq__ changes d.
+        let slot = this.findUserSlot(d, k, hk);
+        if (slot >= 0) {
+            d.setVal(slot, v);
+            return;
         }
         d.addUser(hk, k, v);
     }
@@ -4691,7 +4710,14 @@ pub class PyRuntime {
                 match b {
                     VInt(y) => {
                         match c {
-                            VInt(z) => { return Value.VRange(o_ = PyRange(this.newId(), x, y, z)); },
+                            VInt(z) => {
+                                # The native kind computes its length and items in
+                                # int64: its bounds must leave room for that.
+                                let lim = 2305843009213693952;
+                                if (x > 0 - lim and x < lim and y > 0 - lim and y < lim and z > 0 - lim and z < lim) {
+                                    return Value.VRange(o_ = PyRange(this.newId(), x, y, z));
+                                }
+                            },
                             _ => {},
                         }
                     },
@@ -4775,17 +4801,10 @@ pub class PyRuntime {
         let n = this.rangeLenValue(r);
         match idx {
             VSlice(sl) => {
-                let length = match n {
-                    VInt(k) => k,
-                    _ => {
-                        this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t");
-                        0
-                    },
-                };
-                let (s0, s1, s2) = this.sliceIndices(sl, length);
-                let ns = this.binop(OP_ADD, a, this.binop(OP_MUL, Value.VInt(i_ = s0), c));
-                let ne = this.binop(OP_ADD, a, this.binop(OP_MUL, Value.VInt(i_ = s1), c));
-                return this.mkRangeValue(ns, ne, this.binop(OP_MUL, c, Value.VInt(i_ = s2)));
+                let (s0, s1, s2) = this.longSliceIndices(sl, n);
+                let ns = this.binop(OP_ADD, a, this.binop(OP_MUL, s0, c));
+                let ne = this.binop(OP_ADD, a, this.binop(OP_MUL, s1, c));
+                return this.mkRangeValue(ns, ne, this.binop(OP_MUL, c, s2));
             },
             VInt(_) => {},
             VBool(_) => {},
@@ -4804,6 +4823,47 @@ pub class PyRuntime {
             return this.raiseErr("IndexError", "range object index out of range");
         }
         return this.binop(OP_ADD, a, this.binop(OP_MUL, i, c));
+    }
+
+    ## A slice's (start, stop, step) for a sequence of length n, all Python
+    ## ints of any size (CPython's _PySlice_GetLongIndices).
+    pub safe modifier func longSliceIndices(sl: PySlice, n: Value): (Value, Value, Value) {
+        let zero = Value.VInt(i_ = 0);
+        var step = Value.VInt(i_ = 1);
+        match sl.step {
+            VNone => {},
+            _ => { step = this.intValueOf(sl.step); },
+        }
+        if (this.pyEq(step, zero)) {
+            this.raiseErr("ValueError", "slice step cannot be zero");
+        }
+        let back = this.lessThan(step, zero);
+        let lower = if (back) { Value.VInt(i_ = -1) } else { zero };
+        let upper = if (back) { this.binop(OP_SUB, n, Value.VInt(i_ = 1)) } else { n };
+        let start = this.longSliceBound(sl.start, n, lower, upper, if (back) { upper } else { lower });
+        let stop = this.longSliceBound(sl.stop, n, lower, upper, if (back) { lower } else { upper });
+        return (start, stop, step);
+    }
+
+    ## One bound of longSliceIndices: dflt when missing, counted from the end
+    ## when negative, and clamped to [lower, upper].
+    pub safe modifier func longSliceBound(v: Value, n: Value, lower: Value, upper: Value, dflt: Value): Value {
+        match v {
+            VNone => { return dflt; },
+            _ => {},
+        }
+        var b = this.intValueOf(v);
+        if (this.lessThan(b, Value.VInt(i_ = 0))) {
+            b = this.binop(OP_ADD, b, n);
+            if (this.lessThan(b, lower)) {
+                return lower;
+            }
+            return b;
+        }
+        if (this.lessThan(upper, b)) {
+            return upper;
+        }
+        return b;
     }
 
     ## `x in range` for a long range (ints only; other values are not in it).
@@ -4937,11 +4997,13 @@ pub class PyRuntime {
                 }
                 match idx {
                     VSlice(s) => {
-                        let n = r.length();
-                        let (start, stop, step) = this.sliceIndices(s, n);
-                        let ns = r.start + start * r.step;
-                        let ne = r.start + stop * r.step;
-                        return Value.VRange(o_ = PyRange(this.newId(), ns, ne, r.step * step));
+                        # Python ints throughout: a slice bound or step may be
+                        # past int64 (it is clamped, as in CPython).
+                        let (start, stop, step) = this.longSliceIndices(s, Value.VInt(i_ = r.length()));
+                        let rs = Value.VInt(i_ = r.step);
+                        let ns = this.binop(OP_ADD, Value.VInt(i_ = r.start), this.binop(OP_MUL, start, rs));
+                        let ne = this.binop(OP_ADD, Value.VInt(i_ = r.start), this.binop(OP_MUL, stop, rs));
+                        return this.mkRangeValue(ns, ne, this.binop(OP_MUL, rs, step));
                     },
                     _ => {
                         let k = this.normIndex(this.toIndex(idx), r.length(), "range object");
@@ -5406,7 +5468,14 @@ pub class PyRuntime {
                 if (k == IT_RANGE) {
                     let cur = it.pos;
                     if ((it.step > 0 and cur < it.stop) or (it.step < 0 and cur > it.stop)) {
-                        it.setPos(cur + it.step);
+                        # Near the ends of int64 the next position does not fit:
+                        # then cur was the last item.
+                        let minInt = 0 - 9223372036854775807 - 1;
+                        if ((it.step > 0 and cur > 9223372036854775807 - it.step) or (it.step < 0 and cur < minInt - it.step)) {
+                            it.setPos(it.stop);
+                        } else {
+                            it.setPos(cur + it.step);
+                        }
                         return Some(Value.VInt(i_ = cur));
                     }
                     return None;

@@ -70,6 +70,17 @@ if len(failed_imports) > 0 and len(failed_imports) == result.testsRun:
     lines = [line for line in failed_imports[0].strip().splitlines() if line.strip()]
     print(tag + json.dumps({"status": "import error", "detail": lines[-1].strip()[:200] if lines else ""}), flush=True)
     raise SystemExit(0)
+# A setUpModule or setUpClass failure is an _ErrorHolder, which is not a
+# test unittest ran: it is reported apart. Each failing subTest is an
+# entry of its own, so tests are counted by id, a subtest as its test.
+def base_id(test):
+    if type(test).__name__ == "_SubTest":
+        return test.test_case.id()
+    return test.id()
+test_errors = [(test, trace) for test, trace in result.errors if type(test).__name__ != "_ErrorHolder"]
+setup_errors = len(result.errors) - len(test_errors)
+failed_ids = {base_id(test) for test, trace in result.failures}
+errored_ids = {base_id(test) for test, trace in test_errors} - failed_ids
 first = ""
 for test, trace in result.errors + result.failures:
     lines = [line for line in trace.strip().splitlines() if line.strip()]
@@ -77,8 +88,8 @@ for test, trace in result.errors + result.failures:
         first = f"{test.id().rpartition('.')[2]}: {lines[-1].strip()}"[:200]
         break
 print(tag + json.dumps({
-    "status": "ran", "run": result.testsRun, "failures": len(result.failures),
-    "errors": len(result.errors), "skipped": len(result.skipped),
+    "status": "ran", "run": result.testsRun, "failures": len(failed_ids),
+    "errors": len(errored_ids), "setup_errors": setup_errors, "skipped": len(result.skipped),
     "expected_failures": len(result.expectedFailures),
     "unexpected_successes": len(result.unexpectedSuccesses),
     "seconds": round(time.time() - started, 2), "detail": first,
@@ -208,7 +219,9 @@ def write_report(path: str, rows: list, baseline: bool) -> None:
         f"{total_bad} failed or raised, and {total_skipped} were skipped or expected to fail.",
         "",
         "A cell is passed/run tests, or what stopped the module. Skipped tests count in run but not in",
-        "passed. *Detail* is the first failure's last line, or the error that stopped the module.",
+        "passed. *Failed* and *Errors* count tests: a test whose subtests fail counts once, and a test",
+        "that both fails and raises counts as failed. Errors in setUpModule or setUpClass are shown apart.",
+        "*Detail* is the first failure's last line, or the error that stopped the module.",
         "",
     ]
     if baseline is True:
@@ -222,7 +235,11 @@ def write_report(path: str, rows: list, baseline: bool) -> None:
         if baseline is True:
             cells.append(summary_cell(result=base) if base is not None else "")
         if result.get("status") == "ran":
-            cells += [str(result["failures"]), str(result["errors"]), str(result["skipped"])]
+            errors = str(result["errors"])
+            setup = result.get("setup_errors", 0)
+            if setup > 0:
+                errors = f"{errors} (+{setup} in setup)"
+            cells += [str(result["failures"]), errors, str(result["skipped"])]
         else:
             cells += ["", "", ""]
         detail = result.get("detail", "").replace("|", "\\|").replace("\n", " ")

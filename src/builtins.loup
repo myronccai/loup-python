@@ -91,6 +91,36 @@ func intsOfBytes(b: bytes): list[int] {
     return out;
 }
 
+## The IEEE 754 binary64 bit pattern of x, as a signed 64-bit integer
+## (_loup.double_bits, for lib/_struct.py).
+@unsafe("a float's bit pattern, as struct packs it")
+func doubleBits(x: float): int {
+    return reinterpret[float, int](x);
+}
+
+## The float whose binary64 bit pattern is n (a signed 64-bit integer).
+@unsafe("a float from its bit pattern, as struct unpacks it")
+func bitsDouble(n: int): float {
+    return reinterpret[int, float](n);
+}
+
+## The binary32 bit pattern of x rounded to single precision, as an int32
+## (an overflow gives infinity; _struct reports it).
+@unsafe("a single-precision float's bit pattern, as struct packs it")
+func singleBits(x: float): int {
+    let f = x as float32;
+    let b = reinterpret[float32, int32](f);
+    return b as int;
+}
+
+## The float whose binary32 bit pattern is the int32 n.
+@unsafe("a single-precision float from its bit pattern, as struct unpacks it")
+func bitsSingle(n: int): float {
+    let b = n as int32;
+    let f = reinterpret[int32, float32](b);
+    return f as float;
+}
+
 pub class Builtins : TypeMethods {
     pub var regexes: list[RxProg] = [];
     pub var rxSubject: RxSubject = RxSubject();
@@ -2358,7 +2388,10 @@ pub class Builtins : TypeMethods {
                 return this.seqIter(items, "list_reverseiterator");
             },
             VRange(r) => {
-                if (r.isLong) {
+                # The reversed iterator stops at start - step, which can pass the
+                # ends of int64: such a range goes the long way.
+                let minInt = 0 - 9223372036854775807 - 1;
+                if (r.isLong or (r.step > 0 and r.start < minInt + r.step) or (r.step < 0 and r.start > 9223372036854775807 + r.step)) {
                     return this.longRangeReversed(r);
                 }
                 let n = r.length();
@@ -3839,7 +3872,8 @@ pub class Builtins : TypeMethods {
         }
         if (name == "_loup") {
             let m = this.mkModule("_loup");
-            this.addFuncs(m, "_loup", ["builtin_function", "library_source", "find_module"]);
+            this.addFuncs(m, "_loup", ["builtin_function", "library_source", "find_module", "double_bits", "bits_double",
+                "single_bits", "bits_single"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_regex") {
@@ -3916,6 +3950,26 @@ pub class Builtins : TypeMethods {
         }
         if (name == "_loup.builtin_function") {
             return this.builtinFunction(args);
+        }
+        if (name == "_loup.double_bits" or name == "_loup.single_bits") {
+            # A float's IEEE 754 bit pattern, signed (lib/_struct.py).
+            this.needArgs(name.slice(6), args, 1, 1);
+            let x = this.toFloat(args[0]);
+            if (name == "_loup.double_bits") {
+                return Value.VInt(i_ = doubleBits(x));
+            }
+            return Value.VInt(i_ = singleBits(x));
+        }
+        if (name == "_loup.bits_double" or name == "_loup.bits_single") {
+            this.needArgs(name.slice(6), args, 1, 1);
+            let n = this.toIndex(args[0]);
+            if (name == "_loup.bits_double") {
+                return Value.VFloat(f_ = bitsDouble(n));
+            }
+            if (n < -2147483648 or n > 2147483647) {
+                return this.raiseErr("OverflowError", "bits_single() argument out of range");
+            }
+            return Value.VFloat(f_ = bitsSingle(n));
         }
         if (name.startsWith("_regex.")) {
             return this.regexFunc(name.slice(7), args);
@@ -4832,6 +4886,16 @@ pub class Builtins : TypeMethods {
                 let names = this.getAttr(this.importNamed("_stdlib_module_names"), "names");
                 this.setAttr(sysMod, "stdlib_module_names", names);
                 return names;
+            }
+            if (attr == "monitoring") {
+                # sys.monitoring (PEP 669) is lib/_monitoring.py, a module
+                # named "sys.monitoring" that keeps tools and events but
+                # fires none (deviation 42).
+                let sysMod = this.importNamed("sys");
+                let monitoring = this.importNamed("_monitoring");
+                this.setAttr(monitoring, "__name__", Value.VStr(s_ = "sys.monitoring"));
+                this.setAttr(sysMod, "monitoring", monitoring);
+                return monitoring;
             }
             if (attr == "implementation") {
                 let sysMod = this.importNamed("sys");

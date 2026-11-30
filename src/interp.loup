@@ -31,7 +31,7 @@ from pylib import (libSource, libPackages);
 from io.fs import (isFile, isDir, readBytes, writeBytes, rename, createDir);
 from astcodec import (encodeModule, decodeModule, CODEC_VERSION);
 from compiler import (compileFunction, compileModule, compileGenFunction, compileGenExp, BINOP_INPLACE,
-    OPC_YIELD_FROM);
+    OPC_YIELD_FROM, isStarHandlers);
 
 pub class Interp : Builtins {
     ## The result of the iterator subSend or subThrow just exhausted.
@@ -1981,7 +1981,11 @@ pub class Interp : Builtins {
         for (b in cd.bases) {
             match b {
                 Expr.Starred(inner) => {
-                    for (x in this.toList(this.evalExpr(inner, scope))) {
+                    let sv = this.evalExpr(inner, scope);
+                    if (this.getAttrOpt(sv, "__iter__") == None and this.getAttrOpt(sv, "__getitem__") == None) {
+                        this.typeError(i"Value after * must be an iterable, not {$ this.typeName(sv) $}");
+                    }
+                    for (x in this.toList(sv)) {
                         bases.push(x);
                     }
                 },
@@ -2011,14 +2015,43 @@ pub class Interp : Builtins {
         bases = resolved;
         var kw: dict[string, Value] = {};
         var metaV = Value.VNone;
+        var kwSeen: set[string] = {};
         for (a in cd.keywords) {
             match a {
                 Arg.Kw(name, e) => {
                     let v = this.evalExpr(e, scope);
+                    kwSeen.add(name);
                     if (name == "metaclass") {
                         metaV = v;
                     } else {
                         kw[name] = v;
+                    }
+                },
+                Arg.DStar(e) => {
+                    # class C(**options): metaclass= may come from the mapping.
+                    let m = this.evalExpr(e, scope);
+                    if (this.getAttrOpt(m, "keys") == None) {
+                        this.typeError(i"Value after ** must be a mapping, not {$ this.typeName(m) $}");
+                    }
+                    var d = this.newDict();
+                    this.dictUpdate(d, [m], {}, "argument after **");
+                    for (slot in d.liveSlots()) {
+                        let key = match d.keys[slot] {
+                            Value.VStr(s) => s,
+                            _ => {
+                                this.typeError("keywords must be strings");
+                                ""
+                            },
+                        };
+                        if (kwSeen.contains(key)) {
+                            this.typeError(i"__build_class__() got multiple values for keyword argument '{$ key $}'");
+                        }
+                        kwSeen.add(key);
+                        if (key == "metaclass") {
+                            metaV = d.vals[slot];
+                        } else {
+                            kw[key] = d.vals[slot];
+                        }
                     }
                 },
                 _ => {},
@@ -2242,6 +2275,9 @@ pub class Interp : Builtins {
     }
 
     pub safe modifier func handleExc(e: PyExc, handlers: list[Handler], scope: Scope): Flow {
+        if (isStarHandlers(handlers)) {
+            return this.handleExcStar(e, handlers, scope);
+        }
         let pyv = e.pyval;
         for (h in handlers) {
             match h {
@@ -2274,6 +2310,72 @@ pub class Interp : Builtins {
             }
         }
         throw e;
+    }
+
+    ## except* clauses (PEP 654), as CPython's compiled code runs them: each
+    ## clause splits what is left of the exception group by its type and runs
+    ## with the matching part as the exception being handled; what the
+    ## clauses raise and what none matched are combined into the exception
+    ## raised after the try statement (_PyExc_PrepReraiseStar). The state
+    ## lives in lib/_exceptiongroup.py's _StarState.
+    pub safe modifier func handleExcStar(e: PyExc, handlers: list[Handler], scope: Scope): Flow {
+        let star = this.callValue(this.getAttr(this.importNamed("_exceptiongroup"), "_StarState"), [e.pyval], {});
+        this.handling.push(e.pyval);
+        this.handlingTb.push(e.tb);
+        try {
+            for (h in handlers) {
+                match h {
+                    Handler.H(typ, name, hbody, line) => {
+                        this.curLine = line;
+                        var kind = Value.VNone;
+                        match typ {
+                            Some(te) => {
+                                match te {
+                                    Expr.Starred(inner) => { kind = this.evalExpr(inner, scope); },
+                                    _ => { kind = this.evalExpr(te, scope); },
+                                }
+                            },
+                            None => {},
+                        }
+                        let matched = this.callMethod(star, "match", [kind], {});
+                        match matched {
+                            Value.VNone => { continue; },
+                            _ => {},
+                        }
+                        if (name != "") {
+                            this.store(name, matched, scope);
+                        }
+                        this.handling.push(matched);
+                        this.handlingTb.push(e.tb);
+                        try {
+                            # break, continue and return are syntax errors here,
+                            # so the block always ends normally or raises.
+                            let _r = this.execBlock(hbody, scope);
+                        } catch (PyExc as raised) {
+                            this.callMethod(star, "raised", [raised.pyval], {});
+                        } finally {
+                            this.handling.pop();
+                            this.handlingTb.pop();
+                            if (name != "" and scope.vars.contains_key(name)) {
+                                scope.delVar(name);
+                            }
+                        }
+                    },
+                }
+            }
+        } finally {
+            this.handling.pop();
+            this.handlingTb.pop();
+        }
+        let result = this.callMethod(star, "result", [], {});
+        match result {
+            Value.VNone => { return Flow.Normal; },
+            _ => {},
+        }
+        if (this.identity(result) == this.identity(e.pyval)) {
+            throw e;
+        }
+        throw PyExc(result, e.tb);
     }
 
     pub safe modifier func execWith(items: list[WithItem], idx: int, body: list[Stmt], scope: Scope): Flow {
@@ -2852,14 +2954,41 @@ pub class Interp : Builtins {
         var srcFile = "<string>";
         var codeMode = "";
         var src = "";
+        # A function's code object (f.__code__) runs the function's body.
+        var funcDef: Option[FuncDef] = None;
         match pargs[0] {
             Value.VInst(co) => {
                 if (co.cls.name != "code") {
                     return this.typeError(i"{$ name $}() arg 1 must be a string, bytes or code object");
                 }
-                src = this.strOf(co.attrs["co_source"], "code source");
-                srcFile = this.strOf(co.attrs["co_filename"], "code filename");
-                codeMode = this.strOf(co.attrs["co_mode"], "code mode");
+                match vget(co.attrs, "co_source") {
+                    Some(sv) => {
+                        src = this.strOf(sv, "code source");
+                        srcFile = this.strOf(co.attrs["co_filename"], "code filename");
+                        codeMode = this.strOf(co.attrs["co_mode"], "code mode");
+                    },
+                    None => {
+                        let nfree = this.length(vget(co.attrs, "co_freevars") ?? this.mkTuple([]));
+                        if (nfree > 0) {
+                            if (name == "eval") {
+                                return this.typeError("code object passed to eval() may not contain free variables");
+                            }
+                            return this.typeError(i"code object requires a closure of exactly length {$ nfree.to_string() $}");
+                        }
+                        match co.ext {
+                            Some(bx) => {
+                                if (bx.obj is PyFuncCode) {
+                                    let pc = bx.obj as PyFuncCode;
+                                    funcDef = Some(pc.fd);
+                                }
+                            },
+                            None => {},
+                        }
+                        if (funcDef == None) {
+                            return this.typeError(i"{$ name $}() arg 1 must be a string, bytes or code object");
+                        }
+                    },
+                }
             },
             _ => { src = this.strOf(pargs[0], i"{$ name $}() arg 1"); },
         }
@@ -2910,29 +3039,40 @@ pub class Interp : Builtins {
             }
             target = ns;
         }
-        var mod: Option[Module] = None;
-        try {
-            mod = Some(parseProgram(src, srcFile));
-        } catch (SyntaxErr as se) {
-            return this.raiseValue(this.syntaxErrorValue(se.message, se.line, srcFile));
-        }
-        let body = match mod {
-            Some(m) => m.body,
-            None => [],
-        };
-        if (srcFile != "<string>") {
-            this.sources[srcFile] = src.split("\n");
-        }
-        if (name == "eval" and codeMode != "exec" and codeMode != "single") {
-            if (body.len() == 1) {
-                match body[0] {
-                    Stmt.ExprS(ex, _) => { return this.evalExpr(ex, target); },
-                    _ => {},
+        var result = Value.VNone;
+        match funcDef {
+            Some(fd) => {
+                let r = this.callValue(this.makeFunction(fd, target), [], {});
+                if (name == "eval") {
+                    result = r;
                 }
-            }
-            return this.raiseErr("SyntaxError", "invalid syntax");
+            },
+            None => {
+                var mod: Option[Module] = None;
+                try {
+                    mod = Some(parseProgram(src, srcFile));
+                } catch (SyntaxErr as se) {
+                    return this.raiseValue(this.syntaxErrorValue(se.message, se.line, srcFile));
+                }
+                let body = match mod {
+                    Some(m) => m.body,
+                    None => [],
+                };
+                if (srcFile != "<string>") {
+                    this.sources[srcFile] = src.split("\n");
+                }
+                if (name == "eval" and codeMode != "exec" and codeMode != "single") {
+                    if (body.len() == 1) {
+                        match body[0] {
+                            Stmt.ExprS(ex, _) => { return this.evalExpr(ex, target); },
+                            _ => {},
+                        }
+                    }
+                    return this.raiseErr("SyntaxError", "invalid syntax");
+                }
+                this.execBlock(body, target);
+            },
         }
-        this.execBlock(body, target);
         if (nsDicts.len() > 0) {
             var out = nsDicts[nsDicts.len() - 1];
             for ((key, val) in target.vars.entries()) {
@@ -2949,7 +3089,7 @@ pub class Interp : Builtins {
                 this.dictSet(edits: out, Value.VStr(s_ = key), val);
             }
         }
-        return Value.VNone;
+        return result;
     }
 
     # ---------------------------------------------------- match statement

@@ -1,0 +1,161 @@
+calcsize 'i' -> 4
+calcsize '@i' -> 4
+calcsize '=i' -> 4
+calcsize '<i' -> 4
+calcsize '>i' -> 4
+calcsize '!i' -> 4
+calcsize 'bhilq' -> 24
+calcsize '@bhilq' -> 24
+calcsize '=bhilq' -> 19
+calcsize 'cbxhxxi' -> 12
+calcsize '3s2xp' -> 6
+calcsize '0s' -> 0
+calcsize '10p' -> 10
+calcsize '?' -> 1
+calcsize 'e' -> 2
+calcsize 'f' -> 4
+calcsize 'd' -> 8
+calcsize 'F' -> 8
+calcsize 'D' -> 16
+calcsize 'Zf' -> 8
+calcsize 'Zd' -> 16
+calcsize '@cF' -> 12
+calcsize '@cD' -> 24
+calcsize 'n N P' -> 24
+calcsize '  2i  3h ' -> 14
+calcsize '' -> 0
+calcsize 'x' -> 1
+calcsize '5x' -> 5
+calcsize '@bq' -> 16
+calcsize '<bq' -> 9
+pack <bBhHiIlLqQ -> b'\xff\xff\xfe\xff\xff\xff\xfd\xff\xff\xff\xff\xff\xff\xff\xfc\xff\xff\xff\xff\xff\xff\xff\xfb\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff'
+unpack <bBhHiIlLqQ -> (-1, 255, -2, 65535, -3, 4294967295, -4, 4294967295, -5, 18446744073709551615)
+pack >bBhHiIlLqQ -> b'\xff\xff\xff\xfe\xff\xff\xff\xff\xff\xfd\xff\xff\xff\xff\xff\xff\xff\xfc\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfb\xff\xff\xff\xff\xff\xff\xff\xff'
+unpack >bBhHiIlLqQ -> (-1, 255, -2, 65535, -3, 4294967295, -4, 4294967295, -5, 18446744073709551615)
+pack @bBhHiIlLqQnNP -> b'\xff\xff\xfe\xff\xff\xff\x00\x00\xfd\xff\xff\xff\xff\xff\xff\xff\xfc\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfb\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfa\xff\xff\xff\xff\xff\xff\xff\x07\x00\x00\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00'
+unpack @bBhHiIlLqQnNP -> (-1, 255, -2, 65535, -3, 4294967295, -4, 18446744073709551615, -5, 18446744073709551615, -6, 7, 8)
+pack <?c3s3p -> b'\x01zabc\x02ab'
+unpack <?c3s3p -> (True, b'z', b'abc', b'ab')
+pack <5s5p0p -> b'ab\x00\x00\x00\x02ab\x00\x00'
+unpack <5s5p0p -> (b'ab\x00\x00\x00', b'ab', b'')
+pack <efd -> b'\x00>\xcd\xcc\xcc=\x00\x00\x00\x00\x00\x00\x02\xc0'
+unpack <efd -> (1.5, 0.10000000149011612, -2.25)
+pack >efd -> b'{\xff\x7f\x7f\xc9\x9e\x7f\xe1\xcc\xf3\x85\xeb\xc8\xa0'
+unpack >efd -> (65504.0, 3.3999999521443642e+38, 1e+308)
+pack <eee -> b'\x01\x00\x01\x00\x00\x00'
+unpack <eee -> (5.960464477539063e-08, 5.960464477539063e-08, 0.0)
+pack <FD -> b'\x00\x00\x80?\x00\x00\x00@\x00\x00\x00\x00\x00\x00\xe0\xbf\x9cu\x00\x88<\xe47~'
+unpack <FD -> ((1+2j), (-0.5+1e+300j))
+pack <ZfZd -> b'\x00\x00\x00\x00\x00\x00@@\x00\x00\x00\x00\x00\x00\x12@\x00\x00\x00\x00\x00\x00\x00\x00'
+unpack <ZfZd -> (3j, (4.5+0j))
+pack i? -> b'\x07\x00\x00\x00\x00'
+unpack i? -> (7, False)
+pack <4e -> b'\x00\x00\x00\x80\x00|\x00\xfc'
+unpack <4e -> (0.0, -0.0, inf, -inf)
+pack <2f -> b'\x00\x00\x80\x7f\x00\x00\x00\x80'
+unpack <2f -> (inf, -0.0)
+pack <h -> b'\x01\x00'
+unpack <h -> (1,)
+nan b'\x00~' b'\x7f\xf8\x00\x00\x00\x00\x00\x00'
+b'\x00\x00\xc0\x7f' b'\x00\x00\x00\x00\x00\x00\xf8\xff'
+(nan,) 000000200000f87f
+0100c07f
+nan 017c
+e 1.0 -> 1.0
+e 0.5 -> 0.5
+e 1e-05 -> 1.0013580322265625e-05
+e 6.1e-05 -> 6.097555160522461e-05
+e 65519.0 -> 65504.0
+e 65520.0 -> OverflowError float too large to pack with e format
+e 2049.0 -> 2048.0
+e 2051.0 -> 2052.0
+e 1.0009765625 -> 1.0009765625
+e 1.00048828125 -> 1.0
+e 1.00146484375 -> 1.001953125
+f 1e-45 -> 1.401298464324817e-45
+f 1.4e-45 -> 1.401298464324817e-45
+f 3.4028235e+38 -> 3.4028234663852886e+38
+f 3.4028236e+38 -> OverflowError float too large to pack with f format
+f 1e-40 -> 9.99994610111476e-41
+f 0.1 -> 0.10000000149011612
+f 0.3333333333333333 -> 0.3333333432674408
+(5e-324,) (3.141592653589793,)
+range b -> error 'b' format requires -128 <= number <= 127
+range B -> error 'B' format requires 0 <= number <= 255
+range h -> error 'h' format requires -32768 <= number <= 32767
+range H -> error 'H' format requires 0 <= number <= 65535
+range i -> error 'i' format requires -2147483648 <= number <= 2147483647
+range <i -> error 'i' format requires -2147483648 <= number <= 2147483647
+range I -> error 'I' format requires 0 <= number <= 4294967295
+range l -> error 'l' format requires -9223372036854775808 <= number <= 9223372036854775807
+range <l -> error 'l' format requires -2147483648 <= number <= 2147483647
+range L -> error 'L' format requires 0 <= number <= 18446744073709551615
+range <L -> error 'L' format requires 0 <= number <= 4294967295
+range q -> error 'q' format requires -9223372036854775808 <= number <= 9223372036854775807
+range Q -> error 'Q' format requires 0 <= number <= 18446744073709551615
+range n -> error 'n' format requires -9223372036854775808 <= number <= 9223372036854775807
+range N -> error 'N' format requires 0 <= number <= 18446744073709551615
+range P -> error int too large to convert
+P negative -> b'\xff\xff\xff\xff\xff\xff\xff\xff'
+not int -> error required argument is not an integer
+not int str -> error required argument is not an integer
+not float -> error required argument is not a float
+not complex -> error required argument is not a complex
+float overflow -> OverflowError float too large to pack with f format
+float overflow int -> error int too large to convert
+half overflow -> OverflowError float too large to pack with e format
+half overflow int -> error int too large to convert
+char -> error char format requires a bytes object of length 1
+char str -> error char format requires a bytes object of length 1
+s str -> error argument for 's' must be a bytes object
+p str -> error argument for 'p' must be a bytes object
+count -> error pack expected 2 items for packing (got 1)
+count into -> error pack_into expected 2 items for packing (got 1)
+bad char -> error bad char in struct format
+Z alone -> error bad char in struct format
+Zx -> error bad char in struct format
+repeat -> error repeat count given without format specifier
+repeat space -> error bad char in struct format
+n std -> error bad char in struct format
+non-ascii -> ValueError non-ASCII character in struct format
+null -> error embedded null character
+too long -> error total struct size too long
+big repeat -> error total struct size too long
+format type -> TypeError Struct() argument 1 must be a str or bytes object, not int
+bytes format -> 4
+unpack size -> error unpack requires a buffer of 4 bytes
+unpack str -> TypeError a bytes-like object is required, not 'str'
+unpack memoryview -> (1,)
+unpack bytearray -> (1, 2)
+unpack_from -> (513,)
+unpack_from neg -> (770,)
+unpack_from kw -> (770,)
+unpack_from short -> error unpack_from requires a buffer of at least 4 bytes for unpacking 4 bytes at offset 0 (actual buffer size is 3)
+unpack_from off -> error unpack_from requires a buffer of at least 5 bytes for unpacking 2 bytes at offset 3 (actual buffer size is 4)
+unpack_from neg small -> error not enough data to unpack 4 bytes at offset -1
+unpack_from neg range -> error offset -5 out of range for 2-byte buffer
+bytearray(b'\xff\xff\x01\x00\x02\x00\x00\x00\xff\xff')
+bytearray(b'\xff\xff\x01\x00\x02\x00\x00\x00\x07\x00')
+pack_into bytes -> TypeError pack_into() argument 2 must be read-write bytes-like object, not bytes
+pack_into short -> error pack_into requires a buffer of at least 4 bytes for packing 4 bytes at offset 0 (actual buffer size is 3)
+pack_into neg -> error no space to pack 4 bytes at offset -2
+pack_into neg range -> error offset -5 out of range for 3-byte buffer
+pack_into float offset -> TypeError 'float' object cannot be interpreted as an integer
+b'\x00\x124\x00'
+[(1,), (2,), (3,)]
+2 (1,) 1 unpack_iterator
+iter zero -> error cannot iteratively unpack with a struct of length 0
+iter multiple -> error iterative unpacking requires a buffer of a multiple of 2 bytes
+iter new -> TypeError cannot create '_struct.unpack_iterator' instances
+Struct('<ih') Struct('<ih') <ih 6 b'\x01\x00\x00\x00\x02\x00' (1, 2)
+>q 2
+Struct type -> TypeError Struct() argument 1 must be a str or bytes object, not int
+Struct none -> TypeError Struct() missing required argument 'format' (pos 1)
+Struct two -> TypeError Struct() takes at most 1 argument (2 given)
+Struct format set -> AttributeError readonly attribute
+Sub('<i') True
+b'\x05' b'\x00\x00\x00\x00\x00\x00\x04@' b'\x00\x00\x00\x00\x00\x00\x14@' b'\x00\x00\x80?\x00\x00\x80?' b'\x00\x00\x00\x00\x00\x00\x00@\x00\x00\x00\x00\x00\x00\x00\x00'
+<class 'struct.error'> struct error True
+Functions to convert between Python values and C structs. Pack values and return the packed bytes.
+['Struct', '_clearcache', 'calcsize', 'error', 'iter_unpack', 'pack', 'pack_into', 'unpack', 'unpack_from']
+--- exit 0

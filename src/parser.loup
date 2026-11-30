@@ -108,6 +108,13 @@ class Analyzer {
                 for (b in cd.bases) {
                     this.expr(b);
                 }
+                for (k in cd.keywords) {
+                    match k {
+                        Arg.Kw(_, x) => { this.expr(x); },
+                        Arg.DStar(x) => { this.expr(x); },
+                        _ => {},
+                    }
+                }
             },
             Stmt.Try(body, handlers, orelse, finalbody, _) => {
                 this.stmts(body);
@@ -417,6 +424,69 @@ class Analyzer {
 
 ## The statement can pause its frame: it contains `yield` or `await`
 ## (including `async for`, `async with` and asynchronous comprehensions).
+## Refuses break, continue and return in an except* block (PEP 654), as
+## CPython's compiler does: break and continue are allowed inside a loop of
+## the block, and nested functions and classes are their own scopes.
+func checkStarBody(stmts: list[Stmt], inLoop: bool): void {
+    for (s in stmts) {
+        checkStarStmt(s, inLoop);
+    }
+}
+
+func checkStarStmt(s: Stmt, inLoop: bool): void {
+    let msg = "'break', 'continue' and 'return' cannot appear in an except* block";
+    match s {
+        Stmt.Break(line) => {
+            if (!inLoop) {
+                throw SyntaxErr(msg, line);
+            }
+        },
+        Stmt.Continue(line) => {
+            if (!inLoop) {
+                throw SyntaxErr(msg, line);
+            }
+        },
+        Stmt.Return(_, line) => { throw SyntaxErr(msg, line); },
+        Stmt.If(_, body, orelse, _) => {
+            checkStarBody(body, inLoop);
+            checkStarBody(orelse, inLoop);
+        },
+        Stmt.While(_, body, orelse, _) => {
+            checkStarBody(body, true);
+            checkStarBody(orelse, inLoop);
+        },
+        Stmt.For(_, _, body, orelse, _) => {
+            checkStarBody(body, true);
+            checkStarBody(orelse, inLoop);
+        },
+        Stmt.AsyncFor(_, _, body, orelse, _) => {
+            checkStarBody(body, true);
+            checkStarBody(orelse, inLoop);
+        },
+        Stmt.Try(body, handlers, orelse, finalbody, _) => {
+            checkStarBody(body, inLoop);
+            for (h in handlers) {
+                match h {
+                    Handler.H(_, _, hbody, _) => { checkStarBody(hbody, inLoop); },
+                }
+            }
+            checkStarBody(orelse, inLoop);
+            checkStarBody(finalbody, inLoop);
+        },
+        Stmt.With(_, body, _) => { checkStarBody(body, inLoop); },
+        Stmt.AsyncWith(_, body, _) => { checkStarBody(body, inLoop); },
+        Stmt.Match(_, cases, _) => {
+            for (c in cases) {
+                match c {
+                    MatchCase.C(_, _, cbody, _) => { checkStarBody(cbody, inLoop); },
+                }
+            }
+        },
+        Stmt.YieldStmt(inner, _) => { checkStarStmt(inner, inLoop); },
+        _ => {},
+    }
+}
+
 pub func stmtHasYield(s: Stmt): bool {
     let an = Analyzer();
     an.stmt(s);
@@ -1386,9 +1456,25 @@ pub class Parser {
         this.expect(":");
         let body = this.parseSuite();
         var handlers: list[Handler] = [];
+        var sawStar = false;
+        var sawPlain = false;
         while (this.atKw("except")) {
             let hln = this.line();
             this.advance();
+            # except* (PEP 654): the handler's type is wrapped in Expr.Starred,
+            # which marks the clause for the interpreter (isStarHandlers).
+            let star = this.accept("*");
+            if ((star and sawPlain) or (!star and sawStar)) {
+                throw SyntaxErr("cannot have both 'except' and 'except*' on the same 'try'", hln);
+            }
+            if (star) {
+                sawStar = true;
+                if (this.at(":")) {
+                    throw SyntaxErr("expected one or more exception types", hln);
+                }
+            } else {
+                sawPlain = true;
+            }
             var typ: Option[Expr] = None;
             var name = "";
             if (!this.at(":")) {
@@ -1415,6 +1501,10 @@ pub class Parser {
             }
             this.expect(":");
             let hbody = this.parseSuite();
+            if (star) {
+                checkStarBody(hbody, false);
+                typ = Some(Expr.Starred(value_ = typ.unwrap()));
+            }
             handlers.push(Handler.H(typ_ = typ, name_ = name, body_ = hbody, line_ = hln));
         }
         var orelse: list[Stmt] = [];
@@ -1756,8 +1846,10 @@ pub class Parser {
             for (a in this.parseArgList()) {
                 match a {
                     Arg.Pos(e) => { bases.push(e); },
+                    # class C(*bases): the interpreter expands a starred base.
+                    Arg.Star(e) => { bases.push(Expr.Starred(value_ = e)); },
                     Arg.Kw(_, _) => { keywords.push(a); },
-                    _ => { throw SyntaxErr("unsupported argument in class definition", this.line()); },
+                    Arg.DStar(_) => { keywords.push(a); },
                 }
             }
             this.expect(")");
@@ -2790,6 +2882,7 @@ pub class NameUses {
                 for (k in cd.keywords) {
                     match k {
                         Arg.Kw(_, x) => { this.expr(x); },
+                        Arg.DStar(x) => { this.expr(x); },
                         _ => {},
                     }
                 }

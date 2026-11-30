@@ -380,7 +380,7 @@ def module_files(lib: str, name: str) -> list:
     return files
 
 
-def milestone(name: str, imported: bool, feats: list, c_mods: list) -> str:
+def milestone(name: str, imported: bool, feats: list, c_mods: list, provided: set) -> str:
     """
         The milestone that should make a module work (specs/stdlib-plan.md).
 
@@ -388,13 +388,15 @@ def milestone(name: str, imported: bool, feats: list, c_mods: list) -> str:
         :param imported: Whether it imports on loup-python today.
         :param feats: The newer syntax its files use.
         :param c_mods: The C modules it loads in CPython.
+        :param provided: The C modules loup-python has its own version of.
 
         :returns: "works", "skip: <reason>" or the milestone number.
     """
     if name in SKIP:
         result = "skip: " + SKIP[name]
         return result
-    needed = [c for c in c_mods if c not in ("builtins", "sys") and c not in CORE and c not in FALLBACK]
+    needed = [c for c in c_mods if c not in ("builtins", "sys") and c not in CORE and c not in FALLBACK
+              and c not in provided]
     if imported is True and len(feats) == 0 and len(needed) == 0:
         return "works"
     level = 1
@@ -454,8 +456,9 @@ def render(version: str, rows: list, parse_line: str, parse_failures: list) -> s
         "- **Milestone:** the plan milestone after which the module should import",
         "  and work: the latest milestone among its syntax and C-module needs.",
         "  \"works\" means it already imports from CPython's source, with no C",
-        "  module missing that lacks a pure-Python fallback. \"skip\" means out of",
-        "  scope.",
+        "  module missing that lacks a pure-Python fallback (a C module",
+        "  loup-python has its own version of is not missing, even where that",
+        "  version is partial: see python-subset.md). \"skip\" means out of scope.",
         "",
         "## Summary",
         "",
@@ -569,6 +572,9 @@ def main() -> int:
             parse_failures.append((int(parts[1]), parts[2]))
     parse_failures.sort(key=lambda item: -item[0])
     own = own_modules()
+    # A C module loup-python has its own version of (in lib/ or in Loup) is
+    # not missing.
+    provided = set(own) | {"_random", "_os", "_regex", "_loup"}
     rows = []
     for name in names:
         imported, output = sweep[name]
@@ -576,10 +582,10 @@ def main() -> int:
         module_feats = feats.get(name, [])
         c_mods = deps.get(name, [])
         extra = sorted(c for c in c_mods if c not in CORE)
-        ms = milestone(name=name, imported=imported, feats=module_feats, c_mods=c_mods)
+        ms = milestone(name=name, imported=imported, feats=module_feats, c_mods=c_mods, provided=provided)
         if own.get(name, "") == "Loup" and imported is True:
             ms = "works"
-        missing = [c for c in extra if c not in FALLBACK]
+        missing = [c for c in extra if c not in FALLBACK and c not in provided]
         if imported is True and ms.isdigit() is True and len(module_feats) == 0 and len(missing) > 0:
             today_text = "imports, but without " + ", ".join("`" + c + "`" for c in missing)
         rows.append((name, own.get(name, ""), today_text, module_feats, extra, ms))

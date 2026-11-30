@@ -4,8 +4,9 @@
     first time a program names either (Interp.intrinsicGlobal), so programs
     that never use them do not load this module.
 
-    loup-python has no `except*` (specs/python-subset.md, deviation 1): the
-    groups can be raised, caught with `except`, split and derived.
+    _StarState runs `except*` clauses for the interpreter
+    (Interp.handleExcStar), as CPython's _PyEval_ExceptionGroupMatch and
+    _PyExc_PrepReraiseStar do.
 """
 
 from types import GenericAlias as _GenericAlias
@@ -130,3 +131,113 @@ class ExceptionGroup(BaseExceptionGroup, Exception):
 
 BaseExceptionGroup.__module__ = "builtins"
 ExceptionGroup.__module__ = "builtins"
+
+
+def _check_star_type(kind):
+    """
+        The type of an except* clause must be an exception class, or a tuple
+        of them, and no exception group (_PyEval_CheckExceptStarTypeValid).
+    """
+    kinds = kind if isinstance(kind, tuple) else (kind,)
+    for one in kinds:
+        if not isinstance(one, type) or not issubclass(one, BaseException):
+            raise TypeError("catching classes that do not inherit from BaseException is not allowed")
+    for one in kinds:
+        if issubclass(one, BaseExceptionGroup):
+            raise TypeError("catching ExceptionGroup with except* is not allowed. Use except instead.")
+
+
+def _leaf_ids(exc, ids):
+    if isinstance(exc, BaseExceptionGroup):
+        for inner in exc.exceptions:
+            _leaf_ids(inner, ids)
+    else:
+        ids.add(id(exc))
+
+
+class _StarState:
+    """
+        One run of a try statement's except* clauses: the exception left to
+        match, the parts the clauses matched, and what they raised.
+    """
+
+    def __init__(self, exc):
+        self.orig = exc
+        self.rest = exc
+        self.matches = []
+        self.excs = []
+
+    def match(self, kind):
+        """
+            The part of what is left that kind matches (None when none), which
+            is then no longer left. A naked exception that matches is wrapped
+            in a group of one.
+        """
+        _check_star_type(kind)
+        rest = self.rest
+        if rest is None:
+            return None
+        if not isinstance(rest, BaseExceptionGroup):
+            if not isinstance(rest, kind):
+                return None
+            wrapped = BaseExceptionGroup("", (rest,))
+            wrapped.__traceback__ = rest.__traceback__
+            self.rest = None
+            self.matches.append(wrapped)
+            return wrapped
+        matched, rest = rest.split(kind)
+        self.rest = rest
+        if matched is not None:
+            self.matches.append(matched)
+        return matched
+
+    def raised(self, exc):
+        """
+            Records what a clause raised (the part it matched, for a bare raise).
+        """
+        self.excs.append(exc)
+
+    def _is_reraise(self, exc):
+        if exc is self.orig or exc is self.rest:
+            return True
+        for part in self.matches:
+            if exc is part:
+                return True
+        return False
+
+    def result(self):
+        """
+            The exception to raise after the clauses, or None when they handled
+            everything: the unmatched rest and the parts clauses re-raised keep
+            the original group's structure; newly raised exceptions are grouped
+            with it.
+        """
+        excs = list(self.excs)
+        if self.rest is not None:
+            excs.append(self.rest)
+        if len(excs) == 0:
+            return None
+        orig = self.orig
+        if not isinstance(orig, BaseExceptionGroup):
+            # A naked exception: at most one clause ran.
+            return excs[0]
+        raised = []
+        reraised = []
+        for exc in excs:
+            if self._is_reraise(exc):
+                reraised.append(exc)
+            else:
+                raised.append(exc)
+        kept = None
+        if len(reraised) > 0:
+            ids = set()
+            for exc in reraised:
+                _leaf_ids(exc, ids)
+            kept = orig.split(lambda leaf: id(leaf) in ids)[0]
+        if len(raised) == 0:
+            return kept
+        if kept is not None:
+            raised.append(kept)
+        if len(raised) > 1:
+            return ExceptionGroup("", raised)
+        return raised[0]

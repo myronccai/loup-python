@@ -64,6 +64,8 @@ walker.
   - Type parameters and type aliases (PEP 695): `def f[T]`, `class C[T]`,
     `type X[T] = ...`, with bounds, constraints and defaults evaluated on
     first use.
+  - Exception groups and `except*` (PEP 654), split across the clauses and
+    re-raised as CPython combines them.
   - `print()` follows a replaced `sys.stdout` (`contextlib.redirect_stdout`).
   - Imports along `sys.path` (the script's directory, `$PYTHONPATH`,
     CPython's library on disk) and packages' `__path__`: modules, packages,
@@ -88,7 +90,7 @@ walker.
     hierarchy.
   - Frame objects from `sys._getframe()`.
 - **Native modules** (written in Loup): `builtins`, `math`, `sys`, `time`, and
-  the private helpers `_random`, `_os`, `_io`, `_regex` and `_loup`. `_os`
+  the private helpers `_random`, `_os`, `_regex` and `_loup`. `_os`
   calls the C library natively (stat, getcwd, chdir and the rest).
 - **Loup extension modules**: Python code can import modules written in Loup
   and call them like any Python module. Plain typed Loup functions and
@@ -117,7 +119,9 @@ walker.
   | `weakref`, `atexit`, `_thread` | Weak references that never expire (no object is freed yet), exit handlers, single-thread locks and what CPython's `threading` needs to import |
   | `contextvars`, `_contextvars` | CPython's `contextvars.py` over `_contextvars`: `ContextVar`, `Token` (also as a context manager), `Context` and `copy_context` |
   | `_tokenize`, `_opcode`, `_signal`, `_imp`, `importlib.util`, `importlib.machinery` | What CPython's `tokenize`, `dis`, `inspect`, `signal`, `traceback`, `logging` and `unittest` need, so they run unmodified (signals only reach handlers when the program raises them) |
-  | `importlib` | `import_module`, `reload`, `invalidate_caches` (CPython's `importlib.util` and the rest need `_imp`) |
+  | `importlib` | `import_module`, `reload`, `invalidate_caches`, and stand-ins for `importlib._bootstrap` and `_bootstrap_external` with what `py_compile`, `pkgutil` and `zipimport` use (loup-python's import system is its own) |
+  | `struct`, `_struct` | CPython's `struct.py` over `_struct`: every format code (3.15's complex codes included), native and standard sizes and alignment, `Struct`, `pack_into`, `unpack_from`, `iter_unpack`, CPython's rounding and error messages |
+  | `gc`, `sys.monitoring` | The APIs, with their checks and state; nothing is collected (no object is freed yet) and no monitoring event fires |
   | `__future__` | |
 
 The full list of behaviors and known differences is in
@@ -125,7 +129,8 @@ The full list of behaviors and known differences is in
 
 ## What does not work
 
-- `except*`, and threads (there is one thread).
+- Threads (there is one thread), and a `yield` inside a `try` statement with
+  `except*` clauses.
 - The CJK codecs, and without CPython's library on disk the 8-bit codecs
   other than those listed above.
 - Many modules not in the list above, such as `pathlib`, `subprocess` and

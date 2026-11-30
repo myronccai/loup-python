@@ -256,6 +256,10 @@ pub class PyDict {
     pub var userIdx: dict[string, list[int]] = {};
     pub var size: int = 0;
     pub var dead: int = 0;
+    ## Bumped by every change to the slots (a new key, a removal, a
+    ## compaction, a clear), so a lookup whose __eq__ changed the table can
+    ## start again (Runtime.dictFindSlow).
+    pub var version: int = 0;
 
     new(id: int) {
         this.id = id;
@@ -303,6 +307,7 @@ pub class PyDict {
     }
 
     modifier func pushSlot(kind: int, hk: string, n: int, k: Value, v: Value): int {
+        this.version = this.version + 1;
         let slot = this.keys.len();
         this.keys.push(k);
         this.vals.push(v);
@@ -383,6 +388,7 @@ pub class PyDict {
     }
 
     pub modifier func removeSlot(slot: int): void {
+        this.version = this.version + 1;
         this.unindex(slot);
         this.kinds[slot] = DK_DEAD;
         this.hks[slot] = "";
@@ -396,6 +402,7 @@ pub class PyDict {
     }
 
     modifier func compact(): void {
+        this.version = this.version + 1;
         var nk: list[Value] = [];
         var nv: list[Value] = [];
         var nkind: list[int] = [];
@@ -430,6 +437,7 @@ pub class PyDict {
     }
 
     pub modifier func clearAll(): void {
+        this.version = this.version + 1;
         this.keys = [];
         this.vals = [];
         this.kinds = [];
