@@ -19,9 +19,19 @@ You need the self-hosted Loup 1.35.0 toolchain: the `loup` driver with
 
 ```sh
 LOUP=/path/to/prefix/bin/loup tools/build_native.sh   # build build/loup-python
+python3 tools/install_stdlib.py                       # copy CPython 3.15's library for it (optional)
 bin/loup-python script.py arg1 arg2                   # run a script
 loup run src/main.loup script.py arg1 arg2            # interpret the sources instead
 ```
+
+loup-python has its own versions of the modules listed below, built in.
+`tools/install_stdlib.py` copies CPython 3.15's standard library (found with
+`uv python find 3.15`, or given with `--python` or `--from`) to
+`build/lib/loup-python3.15`, or with `--prefix P` to `P/lib/loup-python3.15`
+beside an installed `P/bin/loup-python`. Imports search it after the built-in
+modules, so CPython's modules that loup-python has no version of are found
+there; [specs/stdlib-modules.md](specs/stdlib-modules.md) says which of them
+work.
 
 `bin/loup-python` runs `build/loup-python` when it is newer than every file
 in `src/`. Otherwise it falls back to `loup run`, using `$LOUP` or `loup` on
@@ -54,8 +64,12 @@ walker.
   - Type parameters and type aliases (PEP 695): `def f[T]`, `class C[T]`,
     `type X[T] = ...`, with bounds, constraints and defaults evaluated on
     first use.
-  - Imports: local modules, packages and relative imports, 3.15's
-    `lazy import` (PEP 810), plus a live `sys.modules`.
+  - `print()` follows a replaced `sys.stdout` (`contextlib.redirect_stdout`).
+  - Imports along `sys.path` (the script's directory, `$PYTHONPATH`,
+    CPython's library on disk) and packages' `__path__`: modules, packages,
+    namespace packages, relative imports, 3.15's `lazy import` (PEP 810), a
+    live `sys.modules`, `types.ModuleType` and `importlib.import_module`/
+    `reload`.
 - **Types**
   - `int` has arbitrary precision. CPython's `float` division, modulo, `repr`
     and hash are reproduced, and int/float comparisons are exact.
@@ -99,7 +113,11 @@ walker.
   | `os`, `os.path` (`posixpath`), `io` | Files, directories, file descriptors and environment variables. No process control |
   | `posix`, `errno`, `stat`, `_collections` | The C modules CPython's own `os` and `collections` are built on (`stat` is CPython's source), so CPython's `os.py` runs unmodified: `stat`, `lstat`, `walk`, `chdir`, `environ`, `chmod`, `readlink`, `uname`, file descriptors and the rest. No processes |
   | `codecs`, `_codecs`, `encodings` | CPython's `codecs.py` and `encodings` package (the Unicode codecs, ASCII, Latin-1, the escape codecs, `rot_13`, `punycode` and `cp1252`) over loup-python's `_codecs`: the codec and error-handler registries, incremental and stream codecs, custom error handlers |
-  | `weakref`, `atexit`, `_thread` | Weak references that never expire (no object is freed yet), exit handlers, single-thread locks |
+  | `io`, `_io` | CPython's `io.py`, unmodified, over `_io`, which is CPython's pure-Python `_pyio` adapted: `open()` with every mode, encoding, newline and buffering option, `FileIO` over real file descriptors, the buffered classes, `TextIOWrapper` with seek and tell, `StringIO`, `BytesIO`, `IncrementalNewlineDecoder`, and the ABCs. Files left open are closed at exit |
+  | `weakref`, `atexit`, `_thread` | Weak references that never expire (no object is freed yet), exit handlers, single-thread locks and what CPython's `threading` needs to import |
+  | `contextvars`, `_contextvars` | CPython's `contextvars.py` over `_contextvars`: `ContextVar`, `Token` (also as a context manager), `Context` and `copy_context` |
+  | `_tokenize`, `_opcode`, `_signal`, `_imp`, `importlib.util`, `importlib.machinery` | What CPython's `tokenize`, `dis`, `inspect`, `signal`, `traceback`, `logging` and `unittest` need, so they run unmodified (signals only reach handlers when the program raises them) |
+  | `importlib` | `import_module`, `reload`, `invalidate_caches` (CPython's `importlib.util` and the rest need `_imp`) |
   | `__future__` | |
 
 The full list of behaviors and known differences is in
@@ -108,19 +126,24 @@ The full list of behaviors and known differences is in
 ## What does not work
 
 - `except*`, and threads (there is one thread).
-- Codecs other than those listed above (the other 8-bit tables and the
-  CJK codecs).
-- Modules not in the list above, such as `datetime`, `pathlib`,
-  `subprocess` and `threading`. CPython's own sources of some more
-  (`contextlib`, `glob`, `fnmatch`, `getopt`, `gettext`, `html`, `json`,
-  `locale`, `optparse`, `tomllib`) import and run unmodified; see
+- The CJK codecs, and without CPython's library on disk the 8-bit codecs
+  other than those listed above.
+- Many modules not in the list above, such as `pathlib`, `subprocess` and
+  `threading`. With CPython's library on disk, its own sources of many more
+  (`datetime`, `contextlib`, `glob`, `fnmatch`, `getopt`, `gettext`, `html`,
+  `locale`, `optparse`, `tomllib`, ...) import and run unmodified; see
   [specs/stdlib-modules.md](specs/stdlib-modules.md).
 - Speed. Native builds are about 3 to 10 times slower than CPython on
-  compute-bound code. `loup run` is 100 to 300 times slower than that. Library
-  modules are parsed from source on every run. See
+  compute-bound code. `loup run` is 100 to 300 times slower than that, and
+  has no module cache, so it parses library modules on every run. See
   [Performance](#performance).
 
 ## Tests
+
+`tools/run_cpython_tests.py` runs CPython 3.15's own test suite on
+loup-python, with CPython's results beside it, and records them in
+[specs/cpython-tests.md](specs/cpython-tests.md); most test modules still
+stop at a missing C module (`_struct`, `unicodedata`, `gc`, ...).
 
 ```sh
 tests/run.sh --bin build/loup-python                # golden tests on the native build
@@ -129,7 +152,7 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 36 golden tests pass on Loup 1.35.0 three ways: the native build,
+All 44 golden tests pass on Loup 1.35.0 three ways: the native build,
 `loup run`, and with `LOUP_PYTHON_VM=0`. See
 [usersguide/testing.md](usersguide/testing.md).
 
@@ -147,8 +170,12 @@ three runs; execution rows time the workload inside the script.
 | Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 5.1 ms | 4.5 ms | 48 ms | ~9.5x |
 | Coroutines: 100k `await`s of an `async def` call | 7.6 ms | 6.6 ms | 145 ms | ~19x |
 | `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.18 ms | | 1.3 ms | ~7x |
-| Startup: `print(1)` | 15 ms | 12 ms | 2.6 ms | faster |
-| Startup with `import typing, dataclasses, enum, collections` | 27 ms | 18 ms | 53 ms | ~2x |
+| Startup: `print(1)` | 17 ms | 13 ms | 3.6 ms | faster |
+| Startup with `import typing, dataclasses, enum, collections` | 30 ms | 19 ms | 17 ms (45 ms before the module cache is written) | faster |
+
+Imported modules are cached as parsed trees in `__pycache__`, as CPython
+caches bytecode, so only the first run of a program parses them (about
+4 µs per line).
 
 Generators and coroutines are slowest because their yield-free statements
 still run on the tree walker, and each coroutine call creates a frame
@@ -164,10 +191,10 @@ rather than in the interpreter's own code; see
 src/        the interpreter (Loup); main.loup is the entry point
 src/ext/    Loup extension modules and their generated registry and glue
 lib/        library modules written in Python, embedded into src/pylib.loup
-tools/      build_native.sh, embed_pylib.py (regenerates src/pylib.loup), fuzz_regex.py
+tools/      build_native.sh, embed_pylib.py (regenerates src/pylib.loup), install_stdlib.py, fuzz_regex.py
 tests/      golden tests: cases/*.py, expected/*.out, run.sh
 bin/        loup-python launcher (native build, else `loup run`)
-build/      the native executable (tools/build_native.sh; not checked in)
+build/      the native executable and build/lib/loup-python3.15 (not checked in)
 specs/      the supported Python subset and its deviations from CPython
 usersguide/ architecture, Loup toolchain notes, testing, coding standards
 ```

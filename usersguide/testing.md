@@ -83,6 +83,11 @@ extension.
 | `generator_frames` | Generators as paused frames: `try`/`finally`/`with` around `yield`, `break`/`continue`/`return` through cleanup, `close`/`throw` (also through `yield from`), `match`, PEP 479, `yield` inside expressions |
 | `generators` | `send`/`throw`/`close`, `yield from`, generator expressions |
 | `imports_local` | Local modules, packages, relative imports, `sys.modules` |
+| `import_path` | The import search: `sys.path` order and changes, packages and `__path__`, namespace packages, the "not a package" error, `ImportError.name`/`name_from`/`path`, `importlib.import_module`/`reload`, `types.ModuleType` and module reprs |
+| `io_files` | `open()` in every mode, encodings and newlines, seek/tell, buffered and raw files, file descriptors, the C module's error messages, `StringIO`, `BytesIO`, the io ABCs, and `print()` to file objects and a replaced `sys.stdout` |
+| `runtime_support` | What CPython's own modules need from the runtime: `_tokenize`, `importlib.util`/`machinery`, `time`'s calendar functions, exception groups, `SyntaxError`'s attributes, `%` with a namedtuple or a mapping, enum's functional API and member `__new__`, `os.PathLike`, `exec()`'s `__builtins__`, `type.__dict__`, class `__annotations__` and `type.__flags__` |
+| `context_vars` | `contextvars`: `ContextVar`, `Token`, `Context`, `copy_context`, their errors and reprs |
+| `module_cache` | The compiled-module cache as a program sees it: cache files appear, a changed or damaged one is replaced, `sys.dont_write_bytecode` and `sys.pycache_prefix` |
 | `lazy_imports` | PEP 810 lazy imports: when a name resolves and is rebound, packages and submodules, failures and retries, `resolve()`, `types.LazyImportType`, the SyntaxErrors |
 | `lib_abc` | `abc`, `collections.abc` structural checks and mixins, `UserDict`/`UserList`/`UserString`, `compile` |
 | `lib_collections` | `deque`, `Counter`, `OrderedDict`, `defaultdict`, `namedtuple`, `ChainMap` |
@@ -141,6 +146,51 @@ python3 tools/fuzz_regex.py --loup /path/to/loup-bootstrap     # another toolcha
 It exits 0 when the outputs agree. Run several seeds after any change to
 `src/regex.loup` or `lib/re/`. When a seed fails, reduce the pattern by hand
 to a minimal case and add it to `tests/cases/lib_re.py`.
+
+## CPython's test suite
+
+`tools/run_cpython_tests.py` runs CPython 3.15's own tests (`Lib/test`) on
+loup-python, one module per process, and writes
+[specs/cpython-tests.md](../specs/cpython-tests.md): passed and run tests
+per module, or what stopped the module (an import error, a crash or a
+timeout), and the first failure. With `--baseline` the same driver runs on
+CPython 3.15 too, so a failure CPython shares (a resource, the platform)
+shows as such.
+
+```sh
+python3 tools/install_stdlib.py --tests-from ~/Python-3.15.2/Lib   # uv's CPython has no Lib/test: take it from a source release
+python3 tools/run_cpython_tests.py --baseline                      # the default modules
+python3 tools/run_cpython_tests.py test_bool test_int              # some modules
+python3 tools/run_cpython_tests.py --all --report -                # every module, no report file
+```
+
+The golden tests stay the check every change must pass; this suite
+measures how much of CPython's behavior loup-python has, and which missing
+modules block the most tests.
+
+## The module cache
+
+Imported modules are cached as syntax trees in `__pycache__/*.lpc`
+(architecture.md, "The module cache"), so a second run of the golden tests
+reads most library modules from the cache: run the suite twice after
+changing the parser or `src/ast.loup`. `LOUP_PYTHON_CACHE_CHECK=1` makes
+every parse (imports and `compile()`) encode the tree, decode it and encode
+it again, and print an error when the bytes differ. Sweep the whole library
+with it after changing `tools/gen_astcodec.py` or the tree types:
+
+```sh
+python3 tools/gen_astcodec.py        # after any change to src/ast.loup
+cat > /tmp/sweep.py <<'PY'
+import os, sys
+for d, dirs, files in os.walk(sys.argv[1]):
+    for f in files:
+        if f.endswith(".py"):
+            compile(open(d + "/" + f, encoding="utf-8").read(), d + "/" + f, "exec")
+PY
+LOUP_PYTHON_CACHE_CHECK=1 build/loup-python /tmp/sweep.py build/lib/loup-python3.15
+```
+
+It prints nothing when every file round-trips.
 
 ## Performance checks
 

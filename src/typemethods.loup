@@ -109,7 +109,7 @@ pub class TypeMethods : PyRuntime {
             "removesuffix", "center", "ljust", "rjust", "zfill", "expandtabs"];
         this.methodNames["bytes"] = namesToSet([common, container, bytesNames]);
         this.methodNames["bytearray"] = namesToSet([common, container, bytesNames, ["append", "extend",
-            "insert", "pop", "remove", "clear", "copy", "reverse"]]);
+            "insert", "pop", "remove", "clear", "copy", "reverse", "resize", "take_bytes"]]);
         this.methodNames["list"] = namesToSet([common, container, ["append", "extend",
             "insert", "remove", "pop", "clear", "index", "count", "sort", "reverse", "copy"]]);
         this.methodNames["tuple"] = namesToSet([common, container, ["count", "index"]]);
@@ -133,7 +133,7 @@ pub class TypeMethods : PyRuntime {
         this.methodNames["int"] = intNames;
         this.methodNames["bool"] = intNames;
         this.methodNames["float"] = namesToSet([common, number, ["is_integer",
-            "as_integer_ratio", "conjugate", "hex", "fromhex"]]);
+            "as_integer_ratio", "conjugate", "hex", "fromhex", "__getformat__"]]);
         this.methodNames["range"] = namesToSet([common, container, ["count", "index"]]);
         this.methodNames["iterator"] = namesToSet([common, ["__next__", "__iter__",
             "__length_hint__"]]);
@@ -429,6 +429,22 @@ pub class TypeMethods : PyRuntime {
                 VClass(_) => {
                     if (name == "fromhex") {
                         return this.floatFromHexValue(args);
+                    }
+                    if (name == "__getformat__") {
+                        # float.__getformat__(typestr): how C doubles and
+                        # floats are stored.
+                        this.needArgs("__getformat__", args, 1, 1);
+                        match args[0] {
+                            VStr(t) => {
+                                if (t == "double" or t == "float") {
+                                    return Value.VStr(s_ = "IEEE, little-endian");
+                                }
+                                return this.raiseErr("ValueError", "__getformat__() argument 1 must be 'double' or 'float'");
+                            },
+                            _ => {
+                                return this.typeError(i"__getformat__() argument must be str, not {$ this.typeName(args[0]) $}");
+                            },
+                        }
                     }
                 },
                 _ => {},
@@ -1317,6 +1333,51 @@ pub class TypeMethods : PyRuntime {
             }
             let ob = o;
             ob.replace(out);
+            return Some(Value.VNone);
+        }
+        if (name == "take_bytes") {
+            # 3.15: removes the first n bytes (all for None; a negative n
+            # counts from the end) and returns them as bytes.
+            this.needArgs("take_bytes", args, 0, 1);
+            let n = o.data.len();
+            var count = n;
+            if (args.len() == 1) {
+                match args[0] {
+                    VNone => {},
+                    VInt(k) => { count = k; },
+                    VBool(b) => { count = if (b) { 1 } else { 0 }; },
+                    _ => { this.typeError("n must be an integer or None"); },
+                }
+            }
+            if (count < 0) {
+                count += n;
+            }
+            if (count < 0 or count > n) {
+                this.raiseErr("IndexError", i"can't take {$ count $} bytes outside size {$ n $}");
+            }
+            let taken = o.data.slice(0, count);
+            let ob = o;
+            ob.replace(o.data.slice(count, n));
+            return Some(this.mkBytesLike(latin1FromInts(taken), false));
+        }
+        if (name == "resize") {
+            # 3.14: grows with zero bytes or truncates.
+            this.needArgs("resize", args, 1, 1);
+            let size = this.toIndex(args[0]);
+            if (size < 0) {
+                this.raiseErr("ValueError", i"Can only resize to positive sizes, got {$ size $}");
+            }
+            let n = o.data.len();
+            if (size < n) {
+                let ob = o;
+                ob.replace(o.data.slice(0, size));
+            } else {
+                var k = n;
+                while (k < size) {
+                    o.push(0);
+                    k += 1;
+                }
+            }
             return Some(Value.VNone);
         }
         let _unused = sv;

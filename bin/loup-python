@@ -18,4 +18,10 @@ if [ -z "$loup" ]; then
     echo "loup-python: no native build and no loup: run tools/build_native.sh, or set \$LOUP to the self-hosted loup driver" >&2
     exit 2
 fi
+# `loup run` has no executable path to find CPython's library from, so point
+# PYTHONHOME at the build tree's copy (tools/install_stdlib.py) when there is one.
+if [ -z "${PYTHONHOME:-}" ] && [ -f "$root/build/lib/loup-python3.15/os.py" ]; then
+    PYTHONHOME="$root/build"
+    export PYTHONHOME
+fi
 exec "$loup" run "$root/src/main.loup" "$@"

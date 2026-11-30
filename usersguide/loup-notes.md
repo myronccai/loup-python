@@ -478,6 +478,34 @@ own (`cMkdir`, `cStat`, ...) bound with `@symbol`, and where the C name
 is also a Loup function's, another C function does the job
 (`renameat(AT_FDCWD, ...)` for `rename`).
 
+## 28. Native: passing a list field to a function copies the list
+
+Calling a function with a list that is a field (`f(this.src, ...)` in a
+`modifier` method) or slicing a field list (`this.src.slice(a, b)`) copies
+the whole list each time, although the parameter is a read-only borrow and
+the field a `let`. The lexer passed its source's characters to the
+f-string scanner that way, once per f-string, so lexing grew with the
+square of the file's size: `typing.py` took 105 ms to parse, against 15 ms
+now. The parser's constructor and `tokenize()` also copied the token list.
+
+Workaround (`src/lexer.loup`): lists that are passed around live in a small
+class (`Chars` for the characters, `Tokens` for the tokens), whose
+instances are shared references, and code indexes them through the field
+path (`chars.cs[i]`, `this.toks.items[this.p]`), which copies nothing.
+Comparing a list element's field through the path (`this.toks.items[this.p].kind`)
+also avoids copying the element, which `let t = this.toks[this.p]` does.
+
+## 29. `loup run`: a stack overflow is a segmentation fault
+
+Natively, a Loup stack overflow raises `StackOverflowError`, which
+loup-python turns into `RecursionError`. Under `loup run` (1.35.0), deep Loup
+recursion crashes the interpreter with a segmentation fault and no output
+(the buffered stdout is lost). It showed when `open()` became Python
+(lib/_io.py) while the emulated file descriptors still read files with
+`open()`: each called the other until the stack ran out. A Python program
+that recurses deeply enough under `loup run` does the same before
+`sys.getrecursionlimit()` is reached.
+
 ## Other Loup facts this code depends on
 
 - **Lists, dicts and tuples are values.** `var b = a;` copies the whole list

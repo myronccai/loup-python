@@ -962,7 +962,8 @@ pub class PyWrapper {
     pub let fnv: Value;
     pub let fset: Value;
     pub let fdel: Value;
-    pub let doc: Value;
+    ## A property's __doc__, which Python code may set.
+    pub var doc: Value;
 
     new(id: int, kind: int, fnv: Value, fset: Value, fdel: Value, doc: Value) {
         this.id = id;
@@ -971,6 +972,10 @@ pub class PyWrapper {
         this.fset = fset;
         this.fdel = fdel;
         this.doc = doc;
+    }
+
+    pub modifier func setDoc(d: Value): void {
+        this.doc = d;
     }
 }
 

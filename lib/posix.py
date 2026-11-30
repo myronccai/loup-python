@@ -585,6 +585,32 @@ def read(fd: int, length: int) -> bytes:
     return result
 
 
+def readinto(fd: int, buffer: object) -> int:
+    """
+        Reads into a writable buffer (a bytearray or a writable memoryview)
+        from a descriptor, as many bytes as it holds at most.
+
+        :param fd: The descriptor.
+        :param buffer: The buffer.
+
+        :returns: The number of bytes read (0 at the end of the file).
+        :raises: OSError, TypeError
+    """
+    fd = _index(fd)
+    if isinstance(buffer, (bytearray, memoryview)) is False:
+        msg = f"readinto() argument 2 must be read-write bytes-like object, not {type(buffer).__name__}"
+        raise TypeError(msg)
+    if isinstance(buffer, memoryview) is True and buffer.readonly is True:
+        raise TypeError("readinto() argument 2 must be read-write bytes-like object, not memoryview")
+    size = len(buffer)
+    if size == 0:
+        return 0
+    data = _fds.read(fd, size)
+    count = len(data)
+    buffer[:count] = data
+    return count
+
+
 def pread(fd: int, length: int, offset: int) -> bytes:
     """
         Reads up to length bytes at offset, leaving the descriptor's offset

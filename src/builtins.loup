@@ -12,7 +12,7 @@ from values import (Value, vget, OK_PYWRAP, reversedValues, OK_SCOPED, OK_EXT, E
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
     BK_DICT, BK_SET, BK_FROZENSET, BK_TYPE, BK_NONE, BK_RANGE, BK_FUNCTION, BK_METHOD,
     BK_SLICE, BK_PROPERTY, BK_STATICMETHOD, BK_CLASSMETHOD, BK_SUPER, BK_EXCEPTION,
-    BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED, BK_COMPLEX, BK_BYTES, BK_BYTEARRAY, BK_FROZENDICT, BK_MEMVIEW, BK_SENTINEL, PyByteArray,
+    BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED, BK_COMPLEX, BK_BYTES, BK_BYTEARRAY, BK_FROZENDICT, BK_MEMVIEW, BK_SENTINEL, BK_MODULE, PyByteArray,
     BK_BUILTIN, BK_GENERATOR, BK_COROUTINE, BK_ASYNC_GENERATOR, BK_NOTIMPL, BK_ELLIPSIS, BK_FRAME,
     IT_SEQ, IT_RANGE, IT_ENUM, IT_ZIP, IT_MAP, IT_FILTER, IT_SENTINEL,
     WR_STATIC, WR_CLASS, WR_PROPERTY, GK_ANEXT_DEFAULT);
@@ -36,6 +36,7 @@ from system.time import (monotonicNs, realtimeNs, processCpuNs, sleepNs);
 from libm import (mErf, mErfc, mExpm1, mLog1p, mAsinh, mAcosh, mAtanh, mGamma, mLgamma, MATH_EDOM, MATH_ERANGE);
 from system.text import (parseFloat);
 from io.fs import (appendText, isFile, isDir, listDir, remove, createDir, removeDir, rename, readBytes);
+from pylib import (libSource);
 from posixnative import (PosixNative);
 
 pub func globalFuncNames(): list[string] {
@@ -93,17 +94,16 @@ func intsOfBytes(b: bytes): list[int] {
 pub class Builtins : TypeMethods {
     pub var regexes: list[RxProg] = [];
     pub var rxSubject: RxSubject = RxSubject();
-    pub var dspFileMethod: dict[string, int] = {"__enter__": 1, "__iter__": 1, "isatty": 1, "fileno": 1, "close": 1, "__exit__": 1, "write": 2, "writelines": 2, "flush": 2, "read": 2, "readline": 2, "readlines": 2, "__next__": 2, "getvalue": 2, "seek": 2, "tell": 2, "truncate": 2, "readable": 2, "writable": 2};
+    pub var dspFileMethod: dict[string, int] = {"__repr__": 1, "__enter__": 1, "__iter__": 1, "isatty": 1, "fileno": 1, "close": 1, "__exit__": 1, "write": 2, "writelines": 2, "flush": 2, "read": 2, "readline": 2, "readlines": 2, "__next__": 2, "seek": 2, "tell": 2, "truncate": 2, "readable": 2, "writable": 2};
     pub var dspMathFunc: dict[string, int] = {"floor": 1, "ceil": 1, "trunc": 1, "isqrt": 1, "factorial": 1, "comb": 1, "perm": 1, "gcd": 2, "lcm": 2, "isclose": 2, "prod": 2, "fsum": 2, "dist": 3, "hypot": 3, "frexp": 3, "ldexp": 3, "modf": 4, "isfinite": 4, "isinf": 4, "isnan": 4, "copysign": 4, "fmod": 4, "atan2": 5, "pow": 5, "log": 5, "nextafter": 6, "ulp": 6, "remainder": 6, "sumprod": 6};
     pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6, "lazy_import.__repr__": 6, "lazy_import.resolve": 6, "code.replace": 6, "code.__repr__": 6, "frame.__repr__": 6, "object.__subclasshook__": 6, "object.__reduce_ex__": 4, "object.__getstate__": 4, "property.__get__": 6, "property.__set__": 6, "property.__delete__": 6, "staticmethod.__get__": 6, "classmethod.__get__": 6};
-    pub var dspCallBuiltinType: dict[int, int] = {BK_INT: 1, BK_FLOAT: 1, BK_COMPLEX: 1, BK_STR: 1, BK_BOOL: 1, BK_LIST: 2, BK_TUPLE: 2, BK_DICT: 2, BK_SET: 2, BK_FROZENSET: 2, BK_TYPE: 3, BK_RANGE: 3, BK_SLICE: 3, BK_PROPERTY: 3, BK_STATICMETHOD: 4, BK_CLASSMETHOD: 4, BK_SUPER: 4, BK_ENUMERATE: 4, BK_ZIP: 4, BK_MAP: 5, BK_FILTER: 5, BK_REVERSED: 5, BK_OBJECT: 5, BK_NONE: 6, BK_BYTES: 6, BK_BYTEARRAY: 6, BK_METHOD: 6, BK_FROZENDICT: 2, BK_MEMVIEW: 6, BK_SENTINEL: 6};
+    pub var dspCallBuiltinType: dict[int, int] = {BK_INT: 1, BK_FLOAT: 1, BK_COMPLEX: 1, BK_STR: 1, BK_BOOL: 1, BK_LIST: 2, BK_TUPLE: 2, BK_DICT: 2, BK_SET: 2, BK_FROZENSET: 2, BK_TYPE: 3, BK_RANGE: 3, BK_SLICE: 3, BK_PROPERTY: 3, BK_STATICMETHOD: 4, BK_CLASSMETHOD: 4, BK_SUPER: 4, BK_ENUMERATE: 4, BK_ZIP: 4, BK_MAP: 5, BK_FILTER: 5, BK_REVERSED: 5, BK_OBJECT: 5, BK_NONE: 6, BK_BYTES: 6, BK_BYTEARRAY: 6, BK_METHOD: 6, BK_FROZENDICT: 2, BK_MEMVIEW: 6, BK_SENTINEL: 6, BK_MODULE: 6};
     pub var dspCallGlobal: dict[string, int] = {"print": 1, "len": 1, "isinstance": 1, "abs": 1, "min": 2, "max": 2, "sum": 2, "sorted": 2, "any": 2, "all": 2, "issubclass": 3, "hasattr": 3, "getattr": 3, "setattr": 3, "delattr": 4, "repr": 4, "ascii": 4, "chr": 4, "ord": 5, "hex": 5, "oct": 5, "bin": 5, "round": 5, "divmod": 5, "pow": 6, "hash": 6, "id": 6, "iter": 6, "next": 7, "aiter": 7, "anext": 7, "callable": 7, "input": 7, "format": 7, "vars": 8, "dir": 8, "exit": 8, "quit": 8, "open": 8};
     pub var errBuf: string = "";
     pub var stdoutV: Value = Value.VNone;
     pub var stderrV: Value = Value.VNone;
     pub var stdinV: Value = Value.VNone;
     pub var stdinLoaded: bool = false;
-    pub var openFiles: list[Value] = [];
     pub var mtStates: dict[int, MTState] = {};
     pub var mtNext: int = 0;
     pub var platformName: string = "linux";
@@ -149,16 +149,25 @@ pub class Builtins : TypeMethods {
         }
         snc.setAttr("__doc__", Value.VStr(s_ = "Create a unique sentinel object with the given name."));
         this.builtinsDict["sentinel"] = Value.VClass(o_ = snc);
-        # Text files are TextIOWrapper; binary ones (open(..., "rb")) are
-        # BufferedReader, BufferedWriter or BufferedRandom, and io.BytesIO.
-        for (fcName in ["TextIOWrapper", "BufferedReader", "BufferedWriter", "BufferedRandom", "BytesIO"]) {
+        # The standard streams are native TextIOWrapper objects; files,
+        # StringIO and BytesIO come from lib/_io.py.
+        for (fcName in ["TextIOWrapper"]) {
             let fc = this.mkClass(fcName, BK_USER, Some(obj));
             fc.setModule("_io");
             for (m in ["read", "readline", "readlines", "write", "writelines", "close", "flush",
-                "__enter__", "__exit__", "__iter__", "__next__", "getvalue", "seek", "tell",
-                "readable", "writable", "fileno", "isatty", "truncate"]) {
+                "__enter__", "__exit__", "__iter__", "__next__", "seek", "tell",
+                "readable", "writable", "fileno", "isatty", "truncate", "__repr__"]) {
                 fc.setAttr(m, this.mkBuiltin("file." + m, Value.VNone, false, OK_FILE));
             }
+        }
+        # type.__dict__'s __annotations__ and __annotate__ descriptors, whose
+        # __get__ annotationlib calls (Objects/typeobject.c's type_getsets).
+        for (an in ["__annotations__", "__annotate__", "__mro__", "__dict__", "__name__", "__qualname__",
+            "__bases__", "__base__", "__module__", "__doc__", "__abstractmethods__", "__type_params__",
+            "__basicsize__", "__itemsize__", "__flags__", "__weakrefoffset__", "__dictoffset__",
+            "__text_signature__"]) {
+            let getter = this.mkBuiltin("type." + an, Value.VNone, false, 0);
+            this.typeDictExtras[an] = Value.VWrap(o_ = PyWrapper(this.newId(), WR_PROPERTY, getter, Value.VNone, Value.VNone, Value.VNone));
         }
         # dict views.
         for (vn in ["dict_keys", "dict_values", "dict_items"]) {
@@ -196,16 +205,6 @@ pub class Builtins : TypeMethods {
         if (this.errBuf != "") {
             printErr(this.errBuf);
             this.errBuf = "";
-        }
-        for (f in this.openFiles) {
-            match f {
-                VInst(o) => {
-                    if (!this.truthy(vget(o.attrs, "closed") ?? Value.VBool(b_ = true))) {
-                        this.fileFlush(o);
-                    }
-                },
-                _ => {},
-            }
         }
     }
 
@@ -1011,6 +1010,7 @@ pub class Builtins : TypeMethods {
         var sep = " ";
         var end = "\n";
         var file = Value.VNone;
+        var doFlush = false;
         if (kwargs.len() > 0) {
             for ((k, v) in kwargs.entries()) {
                 if (k == "sep" or k == "end") {
@@ -1027,20 +1027,78 @@ pub class Builtins : TypeMethods {
                     }
                 } else if (k == "file") {
                     file = v;
-                } else if (k != "flush") {
+                } else if (k == "flush") {
+                    doFlush = this.truthy(v);
+                } else {
                     this.typeError(i"'{$ k $}' is an invalid keyword argument for print()");
                 }
             }
         }
-        var parts: list[string] = [];
-        for (a in args) {
-            match a {
-                VStr(s) => { parts.push(s); },
-                _ => { parts.push(this.pyStr(a)); },
-            }
+        # file=None means sys.stdout, which the program may have replaced
+        # (contextlib.redirect_stdout); print() does nothing when it is None.
+        var target = file;
+        match file {
+            VNone => {
+                target = this.stdoutTarget();
+                match target {
+                    VNone => { return Value.VNone; },
+                    _ => {},
+                }
+            },
+            _ => {},
         }
-        this.writeTo(file, parts.join(sep) + end);
+        let native = this.identical(target, this.stdoutV) or this.identical(target, this.stderrV);
+        if (native) {
+            var parts: list[string] = [];
+            for (a in args) {
+                match a {
+                    VStr(s) => { parts.push(s); },
+                    _ => { parts.push(this.pyStr(a)); },
+                }
+            }
+            this.writeTo(target, parts.join(sep) + end);
+            if (doFlush and this.identical(target, this.stdoutV)) {
+                this.flush();
+            }
+            return Value.VNone;
+        }
+        # Any other file gets each piece in its own write(), as from CPython.
+        var first = true;
+        for (a in args) {
+            if (!first) {
+                this.callMethod(target, "write", [Value.VStr(s_ = sep)], {});
+            }
+            first = false;
+            let text = match a {
+                VStr(s) => s,
+                _ => this.pyStr(a),
+            };
+            this.callMethod(target, "write", [Value.VStr(s_ = text)], {});
+        }
+        this.callMethod(target, "write", [Value.VStr(s_ = end)], {});
+        if (doFlush) {
+            this.callMethod(target, "flush", [], {});
+        }
         return Value.VNone;
+    }
+
+    ## Where print() writes by default: sys.stdout as the program left it.
+    pub safe modifier func stdoutTarget(): Value {
+        match this.modules.get("sys") {
+            Some(sys) => {
+                match sys {
+                    VModule(m) => {
+                        match vget(m.scope.vars, "stdout") {
+                            Some(v) => { return v; },
+                            None => {},
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return this.stdoutV;
     }
 
     pub safe modifier func bMinMax(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
@@ -1416,6 +1474,53 @@ pub class Builtins : TypeMethods {
 
     ## sentinel(name, /, *, repr=None): a unique object, whose __module__ is
     ## the caller's module.
+    ## types.ModuleType(name, doc=None): a new, empty module, with
+    ## CPython's __name__, __doc__, __package__, __loader__ and __spec__.
+    pub safe modifier func moduleCtor(args: list[Value], kwargs: dict[string, Value]): Value {
+        var name = Value.VNone;
+        var doc = Value.VNone;
+        var given = 0;
+        if (args.len() > 2) {
+            return this.typeError(i"module() takes at most 2 arguments ({$ args.len() $} given)");
+        }
+        if (args.len() >= 1) {
+            name = args[0];
+            given = 1;
+        }
+        if (args.len() == 2) {
+            doc = args[1];
+        }
+        for ((key, v) in kwargs.entries()) {
+            if (key == "name" and given == 0) {
+                name = v;
+                given = 1;
+            } else if (key == "doc" and args.len() < 2) {
+                doc = v;
+            } else if (key == "name" or key == "doc") {
+                let pos = if (key == "name") { "1" } else { "2" };
+                return this.typeError(i"argument for module() given by name ('{$ key $}') and position ({$ pos $})");
+            } else {
+                return this.typeError(i"module() got an unexpected keyword argument '{$ key $}'");
+            }
+        }
+        if (given == 0) {
+            return this.typeError("module() missing required argument 'name' (pos 1)");
+        }
+        match name {
+            Value.VStr(n) => {
+                let m = this.mkModule(n);
+                m.scope.setVar("__name__", name);
+                m.scope.setVar("__doc__", doc);
+                m.scope.setVar("__package__", Value.VNone);
+                m.scope.setVar("__loader__", Value.VNone);
+                m.scope.setVar("__spec__", Value.VNone);
+                return Value.VModule(o_ = m);
+            },
+            _ => {},
+        }
+        return this.typeError(i"module() argument 'name' must be str, not {$ this.typeName(name) $}");
+    }
+
     pub safe modifier func sentinelCtor(args: list[Value], kwargs: dict[string, Value]): Value {
         if (args.len() != 1) {
             return this.typeError(i"sentinel() takes exactly 1 positional argument ({$ args.len() $} given)");
@@ -2197,6 +2302,9 @@ pub class Builtins : TypeMethods {
         if (k == BK_SENTINEL) {
             return this.sentinelCtor(args, kwargs);
         }
+        if (k == BK_MODULE) {
+            return this.moduleCtor(args, kwargs);
+        }
         if (k == BK_METHOD) {
             # types.MethodType(func, obj): func bound to obj.
             if (args.len() != 2) {
@@ -2903,18 +3011,14 @@ pub class Builtins : TypeMethods {
     # ------------------------------------------------------------- files
 
     pub safe modifier func mkFile(kind: string, name: string, mode: string): Value {
-        let binary = mode.contains("b") or kind == "bytesio";
-        let clsName = if (kind == "bytesio") { "BytesIO" }
-            else if (!binary) { "TextIOWrapper" }
-            else if (mode.contains("+")) { "BufferedRandom" }
-            else if (mode.contains("r")) { "BufferedReader" }
-            else { "BufferedWriter" };
-        let inst = PyInstance(this.newId(), this.types[clsName]);
-        inst.setAttr("_binary", Value.VBool(b_ = binary));
+        let inst = PyInstance(this.newId(), this.types["TextIOWrapper"]);
+        inst.setAttr("_binary", Value.VBool(b_ = false));
         inst.setAttr("name", Value.VStr(s_ = name));
         inst.setAttr("mode", Value.VStr(s_ = mode));
         inst.setAttr("closed", Value.VBool(b_ = false));
         inst.setAttr("_kind", Value.VStr(s_ = kind));
+        inst.setAttr("encoding", Value.VStr(s_ = "utf-8"));
+        inst.setAttr("errors", Value.VStr(s_ = if (kind == "stderr") { "backslashreplace" } else { "surrogateescape" }));
         inst.setAttr("_lines", this.mkList([]));
         inst.setAttr("_li", Value.VInt(i_ = 0));
         inst.setAttr("_out", this.mkList([]));
@@ -3070,59 +3174,13 @@ pub class Builtins : TypeMethods {
         }
     }
 
+    ## open(): io's, which lib/_io.py has (CPython's _pyio, adapted). It
+    ## makes itself builtins.open when first imported, so this runs only
+    ## until then.
     pub safe modifier func bOpen(args: list[Value], kwargs: dict[string, Value]): Value {
-        let path = this.strOf(this.argOpt(args, kwargs, 0, "file") ?? Value.VNone, "open() file");
-        let mode = this.strOf(this.argOr(args, kwargs, 1, "mode", Value.VStr(s_ = "r")), "open() mode");
-        let f = this.mkFile("file", path, mode);
-        match f {
-            VInst(o) => {
-                if (mode.contains("r")) {
-                    if (!exists(path)) {
-                        return this.osError("FileNotFoundError", 2, "No such file or directory", path);
-                    }
-                    if (isDir(path)) {
-                        return this.osError("IsADirectoryError", 21, "Is a directory", path);
-                    }
-                    var text = "";
-                    try {
-                        if (mode.contains("b")) {
-                            text = latin1FromLoupBytes(readBytes(path));
-                        } else {
-                            text = readText(path);
-                        }
-                    } catch (IoError as e) {
-                        return this.osError("OSError", e.code, e.message, path);
-                    }
-                    var l = this.fileList(o, "_lines");
-                    l.replace(splitKeepNl(text));
-                    if (mode.contains("+")) {
-                        var out = this.fileList(o, "_out");
-                        out.push(Value.VStr(s_ = text));
-                    }
-                } else if (mode.contains("x") and exists(path)) {
-                    return this.osError("FileExistsError", 17, "File exists", path);
-                } else if (mode.contains("w") or mode.contains("x")) {
-                    try {
-                        writeText(path, "");
-                    } catch (IoError as e) {
-                        return this.osError("FileNotFoundError", 2, "No such file or directory", path);
-                    }
-                } else if (mode.contains("a")) {
-                    if (!exists(path)) {
-                        try {
-                            writeText(path, "");
-                        } catch (IoError as e) {
-                            return this.osError("FileNotFoundError", 2, "No such file or directory", path);
-                        }
-                    }
-                } else {
-                    return this.raiseErr("ValueError", i"invalid mode: '{$ mode $}'");
-                }
-            },
-            _ => {},
-        }
-        this.openFiles.push(f);
-        return f;
+        let io = this.importNamed("_io");
+        let openFn = this.getAttr(io, "open");
+        return this.callValue(openFn, args, kwargs);
     }
 
     ## Raises cls(code, msg, path), as CPython's OSError(errno, strerror,
@@ -3167,6 +3225,12 @@ pub class Builtins : TypeMethods {
         if (name == "__enter__" or name == "__iter__") {
             return sv;
         }
+        if (name == "__repr__") {
+            # The standard streams, as CPython prints its TextIOWrapper.
+            let fname = this.fileAttrStr(o, "name");
+            let fmode = this.fileAttrStr(o, "mode");
+            return Value.VStr(s_ = i"<_io.TextIOWrapper name={$ strRepr(fname) $} mode={$ strRepr(fmode) $} encoding='utf-8'>");
+        }
         if (name == "isatty") {
             return Value.VBool(b_ = false);
         }
@@ -3176,7 +3240,7 @@ pub class Builtins : TypeMethods {
         if (name == "close" or name == "__exit__") {
             if (!this.truthy(vget(o.attrs, "closed") ?? Value.VBool(b_ = false))) {
                 this.fileFlush(o);
-                if (kind == "file" or kind == "stringio" or kind == "bytesio") {
+                if (kind == "file") {
                     o.setAttr("closed", Value.VBool(b_ = true));
                 }
             }
@@ -3206,9 +3270,6 @@ pub class Builtins : TypeMethods {
                 match args[0] {
                     VStr(s) => { text = s; },
                     _ => {
-                        if (kind == "stringio") {
-                            this.typeError(i"string argument expected, got '{$ this.typeName(args[0]) $}'");
-                        }
                         this.typeError(i"write() argument must be str, not {$ this.typeName(args[0]) $}");
                     },
                 }
@@ -3283,23 +3344,6 @@ pub class Builtins : TypeMethods {
             }
             return this.fileData(o, line);
         }
-        if (name == "getvalue") {
-            var parts: list[string] = [];
-            let l = this.fileList(o, "_lines");
-            for (v in l.items) {
-                match v {
-                    VStr(s) => { parts.push(s); },
-                    _ => {},
-                }
-            }
-            for (v in this.fileList(o, "_out").items) {
-                match v {
-                    VStr(s) => { parts.push(s); },
-                    _ => {},
-                }
-            }
-            return this.fileData(o, parts.join(""));
-        }
         return this.fileMethodC4(name, sv, args, kwargs);
     }
 
@@ -3313,17 +3357,6 @@ pub class Builtins : TypeMethods {
             let pos = this.intArg(this.argOpt(args, kwargs, 0, "offset"), 0);
             if (pos == 0) {
                 o.setAttr("_li", Value.VInt(i_ = 0));
-                if (kind == "stringio" or kind == "bytesio") {
-                    let text = this.fileMethod("getvalue", sv, [], {});
-                    var l = this.fileList(o, "_lines");
-                    match text {
-                        VStr(t) => { l.replace(splitKeepNl(t)); },
-                        VBytes(t) => { l.replace(splitKeepNl(t)); },
-                        _ => {},
-                    }
-                    var out = this.fileList(o, "_out");
-                    out.clearAll();
-                }
                 return Value.VInt(i_ = 0);
             }
             return this.raiseErr("NotImplementedError", "seek() to a non-zero offset is not supported by loup-python");
@@ -3534,6 +3567,99 @@ pub class Builtins : TypeMethods {
         }
     }
 
+    ## The modules nativeModule makes (Loup extension modules aside): what
+    ## importlib.util.find_spec reports as built-in.
+    pub safe modifier func builtinModuleNames(): list[string] {
+        return ["_loup", "_os", "_random", "_regex", "builtins", "math", "sys", "time"];
+    }
+
+    ## sys.executable's absolute path, or "" under `loup run`.
+    pub safe modifier func exePath(): string {
+        let exe = if (this.pn.available()) { this.pn.executablePath() } else { "" };
+        return exe;
+    }
+
+    ## sys.prefix: $PYTHONHOME (its part before a ':'), else the directory
+    ## above the one holding the executable, as for CPython's
+    ## <prefix>/bin/python3 ("" under `loup run`).
+    pub safe modifier func sysPrefix(): string {
+        let home = env("PYTHONHOME") ?? "";
+        if (home != "") {
+            let colon = home.indexOf(":");
+            let first = if (colon >= 0) { home.slice(0, colon) } else { home };
+            return first;
+        }
+        let exe = this.exePath();
+        var prefix = "";
+        if (exe != "") {
+            let binDir = exe.slice(0, exe.lastIndexOf("/"));
+            prefix = binDir.slice(0, binDir.lastIndexOf("/"));
+            if (prefix == "") {
+                prefix = "/";
+            }
+        }
+        return prefix;
+    }
+
+    ## The directory of CPython's library on disk, which imports search after
+    ## loup-python's own embedded modules: <prefix>/lib/loup-python3.15
+    ## (installed by tools/install_stdlib.py). A development build,
+    ## build/loup-python, uses build/lib/loup-python3.15 when that one holds
+    ## the library (os.py, CPython's landmark) and the installed one does
+    ## not. "" under `loup run` without $PYTHONHOME.
+    pub safe modifier func stdlibPath(): string {
+        if (this.stdlibKnown) {
+            return this.stdlibDir;
+        }
+        this.stdlibKnown = true;
+        let prefix = this.sysPrefix();
+        if (prefix == "") {
+            return "";
+        }
+        let base = if (prefix == "/") { "" } else { prefix };
+        var dir = base + "/lib/loup-python3.15";
+        let exe = this.exePath();
+        if ((env("PYTHONHOME") ?? "") == "" and exe != "" and !exists(dir + "/os.py")) {
+            let buildTree = exe.slice(0, exe.lastIndexOf("/")) + "/lib/loup-python3.15";
+            if (exists(buildTree + "/os.py")) {
+                dir = buildTree;
+            }
+        }
+        this.stdlibDir = dir;
+        return dir;
+    }
+
+    ## sys.path at startup, as CPython builds it: the script's directory,
+    ## the entries of $PYTHONPATH made absolute (an empty one is the current
+    ## directory), then the library directory.
+    pub safe modifier func defaultSysPath(): list[string] {
+        var entries: list[string] = [this.scriptDir];
+        let pythonPath = env("PYTHONPATH") ?? "";
+        if (pythonPath != "") {
+            var cwd = env("PWD") ?? "";
+            if (this.pn.available()) {
+                match this.pn.cwd() {
+                    Some(d) => { cwd = d; },
+                    None => {},
+                }
+            }
+            for (entry in pythonPath.split(":")) {
+                if (entry == "") {
+                    entries.push(cwd);
+                } else if (entry.startsWith("/") or cwd == "") {
+                    entries.push(entry);
+                } else {
+                    entries.push(cwd + "/" + entry);
+                }
+            }
+        }
+        let lib = this.stdlibPath();
+        if (lib != "") {
+            entries.push(lib);
+        }
+        return entries;
+    }
+
     pub safe modifier func nativeModule(name: string): Option[Value] {
         match this.extModule(name) {
             Some(em) => { return Some(em); },
@@ -3585,29 +3711,56 @@ pub class Builtins : TypeMethods {
                 ["major", "minor", "micro", "releaselevel", "serial"],
                 [Value.VInt(i_ = 3), Value.VInt(i_ = 15), Value.VInt(i_ = 2), Value.VStr(s_ = "final"), Value.VInt(i_ = 0)]));
             m.scope.setVar("hexversion", Value.VInt(i_ = 0x030f02f0));
+            # The command-line state CPython keeps: no -W or -X options here.
+            m.scope.setVar("warnoptions", this.mkList([]));
+            m.scope.setVar("_xoptions", Value.VDict(o_ = this.newDict()));
+            var orig: list[Value] = [Value.VStr(s_ = if (this.exePath() == "") { "loup-python" } else { this.exePath() })];
+            for (a in this.argv) {
+                orig.push(Value.VStr(s_ = a));
+            }
+            m.scope.setVar("orig_argv", this.mkList(orig));
+            m.scope.setVar("float_repr_style", Value.VStr(s_ = "short"));
+            # The build's internals sysconfig and test.support read.
+            m.scope.setVar("_framework", Value.VStr(s_ = ""));
+            # 3.14's sys._jit: loup-python has no JIT.
+            let jit = this.mkModule("sys._jit");
+            this.addFuncs(jit, "sys._jit", ["is_available", "is_enabled", "is_active"]);
+            m.scope.setVar("_jit", Value.VModule(o_ = jit));
+            m.scope.setVar("_git", this.mkTuple([Value.VStr(s_ = "loup-python"), Value.VStr(s_ = ""), Value.VStr(s_ = "")]));
+            m.scope.setVar("_home", Value.VNone);
+            let baseExe = this.exePath();
+            m.scope.setVar("_base_executable", Value.VStr(s_ = if (baseExe == "") { "loup-python" } else { baseExe }));
+            let libDir = this.stdlibPath();
+            m.scope.setVar("_stdlib_dir", if (libDir == "") { Value.VNone } else { Value.VStr(s_ = libDir) });
+            m.scope.setVar("abiflags", Value.VStr(s_ = ""));
+            m.scope.setVar("api_version", Value.VInt(i_ = 1013));
+            m.scope.setVar("copyright", Value.VStr(s_ = "Copyright (c) 2001 Python Software Foundation.\nAll Rights Reserved.\n\nCopyright (c) 2000 BeOpen.com.\nAll Rights Reserved.\n\nCopyright (c) 1995-2001 Corporation for National Research Initiatives.\nAll Rights Reserved.\n\nCopyright (c) 1991-1995 Stichting Mathematisch Centrum, Amsterdam.\nAll Rights Reserved."));
+            m.scope.setVar("int_info", this.structSeq("sys", "int_info",
+                ["bits_per_digit", "sizeof_digit", "default_max_str_digits", "str_digits_check_threshold"],
+                [Value.VInt(i_ = 30), Value.VInt(i_ = 4), Value.VInt(i_ = 4300), Value.VInt(i_ = 640)]));
+            m.scope.setVar("thread_info", this.structSeq("sys", "thread_info", ["name", "lock", "version"],
+                [Value.VStr(s_ = "pthread"), Value.VStr(s_ = "pymutex"), Value.VNone]));
             m.scope.setVar("platform", Value.VStr(s_ = this.platformName));
             m.scope.setVar("byteorder", Value.VStr(s_ = "little"));
             # sys.executable is the program's absolute path, and the prefixes
             # are the directory above the one holding it, as for CPython's
             # <prefix>/bin/python3 (under `loup run`: "loup-python" and "").
-            let exe = if (this.pn.available()) { this.pn.executablePath() } else { "" };
+            let exe = this.exePath();
             m.scope.setVar("executable", Value.VStr(s_ = if (exe == "") { "loup-python" } else { exe }));
-            var prefix = "";
-            if (exe != "") {
-                let binDir = exe.slice(0, exe.lastIndexOf("/"));
-                prefix = binDir.slice(0, binDir.lastIndexOf("/"));
-                if (prefix == "") {
-                    prefix = "/";
-                }
-            }
+            let prefix = this.sysPrefix();
             for (key in ["prefix", "base_prefix", "exec_prefix", "base_exec_prefix"]) {
                 m.scope.setVar(key, Value.VStr(s_ = prefix));
             }
             m.scope.setVar("platlibdir", Value.VStr(s_ = "lib"));
-            m.scope.setVar("pycache_prefix", Value.VNone);
-            m.scope.setVar("path", this.mkList([Value.VStr(s_ = this.scriptDir)]));
+            let cachePrefix = env("PYTHONPYCACHEPREFIX") ?? "";
+            m.scope.setVar("pycache_prefix", if (cachePrefix == "") { Value.VNone } else { Value.VStr(s_ = cachePrefix) });
+            var pathItems: list[Value] = [];
+            for (entry in this.defaultSysPath()) {
+                pathItems.push(Value.VStr(s_ = entry));
+            }
+            m.scope.setVar("path", this.mkList(pathItems));
             m.scope.setVar("modules", Value.VDict(o_ = this.modulesDict()));
-            m.scope.setVar("dont_write_bytecode", Value.VBool(b_ = true));
+            m.scope.setVar("dont_write_bytecode", Value.VBool(b_ = (env("PYTHONDONTWRITEBYTECODE") ?? "") != ""));
             let fi = this.mkModule("sys.float_info");
             fi.scope.setVar("max", Value.VFloat(f_ = 1.7976931348623157e308));
             fi.scope.setVar("min", Value.VFloat(f_ = 2.2250738585072014e-308));
@@ -3622,7 +3775,13 @@ pub class Builtins : TypeMethods {
                 "getsizeof", "intern", "exc_info", "exception", "getdefaultencoding",
                 "get_int_max_str_digits", "set_int_max_str_digits", "_loup_frame_info", "_getframe",
                 "_getframemodulename", "getfilesystemencoding", "getfilesystemencodeerrors", "audit",
-                "addaudithook"]);
+                "addaudithook", "excepthook", "__getattr__", "getrefcount", "getswitchinterval",
+                "setswitchinterval", "is_finalizing", "call_tracing", "settrace", "gettrace", "setprofile",
+                "getprofile"]);
+            match vget(m.scope.vars, "excepthook") {
+                Some(hook) => { m.scope.setVar("__excepthook__", hook); },
+                None => {},
+            }
             # sys.flags: loup-python takes no command-line options, so these
             # are CPython's defaults, except hash_randomization (its str
             # hashes are not randomized).
@@ -3635,6 +3794,13 @@ pub class Builtins : TypeMethods {
             flagValues.push(Value.VInt(i_ = 0));
             flagValues.push(Value.VBool(b_ = false));
             flagValues.push(Value.VInt(i_ = 4300));
+            # The parameters of CPython's numeric hash, which loup-python's
+            # follows (str hashes differ: deviation 6).
+            m.scope.setVar("hash_info", this.structSeq("sys", "hash_info",
+                ["width", "modulus", "inf", "nan", "imag", "algorithm", "hash_bits", "seed_bits", "cutoff"],
+                [Value.VInt(i_ = 64), Value.VInt(i_ = 2305843009213693951), Value.VInt(i_ = 314159), Value.VInt(i_ = 0),
+                    Value.VInt(i_ = 1000003), Value.VStr(s_ = "siphash13"), Value.VInt(i_ = 64), Value.VInt(i_ = 128),
+                    Value.VInt(i_ = 0)]));
             m.scope.setVar("flags", this.structSeq("sys", "flags",
                 ["debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site", "no_site",
                     "ignore_environment", "verbose", "bytes_warning", "quiet", "hash_randomization", "isolated",
@@ -3652,7 +3818,7 @@ pub class Builtins : TypeMethods {
         if (name == "time") {
             let m = this.mkModule("time");
             this.addFuncs(m, "time", ["time", "time_ns", "perf_counter", "perf_counter_ns",
-                "monotonic", "monotonic_ns", "process_time", "process_time_ns", "sleep"]);
+                "monotonic", "monotonic_ns", "process_time", "process_time_ns", "sleep", "__getattr__"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_random") {
@@ -3667,25 +3833,18 @@ pub class Builtins : TypeMethods {
                 "ids", "run", "native", "strerror", "umask", "isatty", "uname", "cpu_count", "urandom",
                 "chdir", "access", "chmod", "readlink", "symlink", "link", "open", "read", "pread", "write", "pwrite",
                 "lseek", "fstat", "close", "closerange", "ftruncate", "truncate", "fsync", "fchmod", "dup", "pipe", "get_inheritable",
-                "set_inheritable", "get_blocking", "utime"]);
+                "set_inheritable", "get_blocking", "utime", "read_file", "write_file", "localtime", "mktime",
+                "strftime", "tzset"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_loup") {
             let m = this.mkModule("_loup");
-            this.addFuncs(m, "_loup", ["builtin_function"]);
+            this.addFuncs(m, "_loup", ["builtin_function", "library_source", "find_module"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_regex") {
             let m = this.mkModule("_regex");
             this.addFuncs(m, "_regex", ["compile", "info", "exec", "scan", "subst"]);
-            return Some(Value.VModule(o_ = m));
-        }
-        if (name == "_io") {
-            let m = this.mkModule("_io");
-            this.addFuncs(m, "_io", ["StringIO", "BytesIO"]);
-            for (cn in ["TextIOWrapper", "BufferedReader", "BufferedWriter", "BufferedRandom"]) {
-                m.scope.setVar(cn, Value.VClass(o_ = this.types[cn]));
-            }
             return Some(Value.VModule(o_ = m));
         }
         return None;
@@ -3721,45 +3880,45 @@ pub class Builtins : TypeMethods {
         if (name.startsWith("_os.")) {
             return this.osFunc(name.slice(4), args);
         }
+        if (name.startsWith("type.__")) {
+            # The getters of type.__dict__'s descriptors (__mro__, __dict__,
+            # __annotations__, ...): the class's attribute. A class has no
+            # __annotate__ function (annotations are evaluated when the class
+            # body runs), so that one is None.
+            let attr = name.slice(5, name.len());
+            this.needArgs(attr, args, 1, 1);
+            match args[0] {
+                VClass(c) => {
+                    if (attr == "__annotate__") {
+                        return vget(c.attrs, "__annotate__") ?? Value.VNone;
+                    }
+                    match this.getAttrOpt(args[0], attr) {
+                        Some(a) => { return a; },
+                        None => {},
+                    }
+                    return this.raiseErr("AttributeError", i"type object {$ strRepr(c.name) $} has no attribute '{$ attr $}'");
+                },
+                _ => {},
+            }
+            return this.typeError(i"descriptor '{$ attr $}' for 'type' objects doesn't apply to a '{$ this.typeName(args[0]) $}' object");
+        }
+        if (name == "_loup.find_module") {
+            return this.findModuleInfo(args);
+        }
+        if (name == "_loup.library_source") {
+            # The embedded library's source of a module, or None
+            # (importlib.reload of a module whose __file__ is "<lib>/...").
+            this.needArgs("library_source", args, 1, 1);
+            match libSource(this.strOf(args[0], "library_source() argument")) {
+                Some(src) => { return Value.VStr(s_ = src); },
+                None => { return Value.VNone; },
+            }
+        }
         if (name == "_loup.builtin_function") {
             return this.builtinFunction(args);
         }
         if (name.startsWith("_regex.")) {
             return this.regexFunc(name.slice(7), args);
-        }
-        if (name == "_io.BytesIO") {
-            let f = this.mkFile("bytesio", "<bytesio>", "r+b");
-            match f {
-                VInst(o) => {
-                    match this.argSome(args, kwargs, 0, "initial_bytes") {
-                        Some(iv) => {
-                            match this.bytesLike(iv) {
-                                Some(b) => {
-                                    var l = this.fileList(o, "_lines");
-                                    l.replace(splitKeepNl(b));
-                                },
-                                None => { this.typeError(i"a bytes-like object is required, not '{$ this.typeName(iv) $}'"); },
-                            }
-                        },
-                        None => {},
-                    }
-                },
-                _ => {},
-            }
-            return f;
-        }
-        if (name == "_io.StringIO") {
-            let f = this.mkFile("stringio", "<stringio>", "r+");
-            match f {
-                VInst(o) => {
-                    if (args.len() > 0) {
-                        var l = this.fileList(o, "_lines");
-                        l.replace(splitKeepNl(this.strOf(args[0], "initial_value")));
-                    }
-                },
-                _ => {},
-            }
-            return f;
         }
         return this.raiseErr("AttributeError", i"unknown builtin '{$ name $}'");
     }
@@ -4593,7 +4752,111 @@ pub class Builtins : TypeMethods {
         return hi;
     }
 
+    ## The last line of a traceback: the exception's type, qualified by its
+    ## module unless builtin, and its str().
+    pub safe modifier func excHeader(v: Value): string {
+        let c = this.typeOf(v);
+        var name = c.name;
+        if (c.module != "builtins" and c.module != "__main__") {
+            name = c.module + "." + name;
+        }
+        var msg = "";
+        try {
+            # A traceback shows a SyntaxError's msg, not its str().
+            msg = match this.syntaxErrorStr(v) {
+                Some(_) => this.pyStr(this.getAttrOpt(v, "msg") ?? Value.VNone),
+                None => this.pyStr(v),
+            };
+        } catch (PyExc as e) {
+            msg = "<exception str() failed>";
+        }
+        if (msg == "") {
+            return name;
+        }
+        return name + ": " + msg;
+    }
+
     pub safe modifier func sysFunc(fname: string, args: list[Value]): Value {
+        if (fname == "_jit.is_available" or fname == "_jit.is_enabled" or fname == "_jit.is_active") {
+            return Value.VBool(b_ = false);
+        }
+        if (fname == "getrefcount") {
+            # loup-python counts no references Python code can see; 2 is
+            # what CPython gives for an object only the caller holds.
+            this.needArgs("getrefcount", args, 1, 1);
+            return Value.VInt(i_ = 2);
+        }
+        if (fname == "getswitchinterval") {
+            return Value.VFloat(f_ = this.switchInterval);
+        }
+        if (fname == "setswitchinterval") {
+            this.needArgs("setswitchinterval", args, 1, 1);
+            let interval = this.toFloat(args[0]);
+            if (interval <= 0.0) {
+                return this.raiseErr("ValueError", "switch interval must be strictly positive");
+            }
+            this.switchInterval = interval;
+            return Value.VNone;
+        }
+        if (fname == "is_finalizing") {
+            return Value.VBool(b_ = false);
+        }
+        if (fname == "call_tracing") {
+            this.needArgs("call_tracing", args, 2, 2);
+            return this.callValue(args[0], this.toList(args[1]), {});
+        }
+        if (fname == "settrace" or fname == "setprofile") {
+            # Kept for gettrace()/getprofile(), but loup-python calls no trace
+            # or profile function (deviation 42).
+            this.needArgs(fname, args, 1, 1);
+            if (fname == "settrace") {
+                this.traceFunc = args[0];
+            } else {
+                this.profileFunc = args[0];
+            }
+            return Value.VNone;
+        }
+        if (fname == "gettrace") {
+            return this.traceFunc;
+        }
+        if (fname == "getprofile") {
+            return this.profileFunc;
+        }
+        if (fname == "__getattr__") {
+            # PEP 562: sys.implementation is made on first use, because it
+            # is a types.SimpleNamespace, which lives in _types (Python).
+            this.needArgs("__getattr__", args, 1, 1);
+            let attr = this.strOf(args[0], "attribute name");
+            if (attr == "stdlib_module_names") {
+                let sysMod = this.importNamed("sys");
+                let names = this.getAttr(this.importNamed("_stdlib_module_names"), "names");
+                this.setAttr(sysMod, "stdlib_module_names", names);
+                return names;
+            }
+            if (attr == "implementation") {
+                let sysMod = this.importNamed("sys");
+                let types = this.importNamed("_types");
+                let nsClass = this.getAttr(types, "SimpleNamespace");
+                var fields: dict[string, Value] = {};
+                fields["name"] = Value.VStr(s_ = "loup_python");
+                fields["cache_tag"] = Value.VStr(s_ = "loup-python-315");
+                fields["version"] = this.getAttr(sysMod, "version_info");
+                fields["hexversion"] = this.getAttr(sysMod, "hexversion");
+                fields["_multiarch"] = Value.VStr(s_ = this.platformName);
+                let impl = this.callValue(nsClass, [], fields);
+                this.setAttr(sysMod, "implementation", impl);
+                return impl;
+            }
+            return this.raiseErr("AttributeError", i"module 'sys' has no attribute '{$ attr $}'");
+        }
+        if (fname == "excepthook") {
+            # sys.excepthook(type, value, traceback): loup-python has no
+            # traceback objects, so this prints what CPython prints for a
+            # None traceback, the exception's last line.
+            this.needArgs("excepthook", args, 3, 3);
+            this.writeErr(this.excHeader(args[1]) + "\n");
+            return Value.VNone;
+        }
         if (fname == "exit") {
             return this.raiseValue(this.makeExcArgs("SystemExit", args));
         }
@@ -4689,6 +4952,24 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func timeFunc(fname: string, args: list[Value]): Value {
+        if (fname == "__getattr__") {
+            # PEP 562: the calendar side of time (struct_time, localtime,
+            # strftime, the timezone, ...) is lib/_time.py, loaded on first use.
+            this.needArgs("__getattr__", args, 1, 1);
+            let attr = this.strOf(args[0], "attribute name");
+            let extra = this.importNamed("_time");
+            match this.getAttrOpt(extra, attr) {
+                Some(v) => {
+                    if (!attr.startsWith("_") or attr == "_STRUCT_TM_ITEMS") {
+                        let timeMod = this.importNamed("time");
+                        this.setAttr(timeMod, attr, v);
+                        return v;
+                    }
+                },
+                None => {},
+            }
+            return this.raiseErr("AttributeError", i"module 'time' has no attribute '{$ attr $}'");
+        }
         if (fname == "time") {
             return Value.VFloat(f_ = (realtimeNs() as float) / 1.0e9);
         }
@@ -4978,7 +5259,60 @@ pub class Builtins : TypeMethods {
     }
 
     ## The _os functions that need no path argument.
+    ## The C library's time functions for lib/_time.py: _os.localtime(secs)
+    ## (fields and zone, as a list), _os.mktime(fields), _os.strftime(fmt,
+    ## fields, zone) and _os.tzset(). They give None under `loup run`, where
+    ## _time works in UTC.
+    pub safe modifier func osTimeFunc(fname: string, args: list[Value]): Option[Value] {
+        if (fname != "localtime" and fname != "mktime" and fname != "strftime" and fname != "tzset") {
+            return None;
+        }
+        if (!this.pn.available()) {
+            return Some(Value.VNone);
+        }
+        if (fname == "tzset") {
+            this.pn.resetTimezone();
+            return Some(Value.VNone);
+        }
+        if (fname == "localtime") {
+            this.needArgs("localtime", args, 1, 1);
+            let (fields, zone) = this.pn.localTime(this.toIndex(args[0]));
+            if (fields.len() == 0) {
+                return Some(this.raiseErr("OverflowError", "timestamp out of range for platform time_t"));
+            }
+            var items: list[Value] = [];
+            for (f in fields) {
+                items.push(Value.VInt(i_ = f));
+            }
+            items.push(Value.VStr(s_ = zone));
+            return Some(this.mkList(items));
+        }
+        var fields: list[int] = [];
+        for (item in this.toList(args[if (fname == "strftime") { 1 } else { 0 }])) {
+            fields.push(this.toIndex(item));
+        }
+        while (fields.len() < 10) {
+            fields.push(0);
+        }
+        if (fname == "mktime") {
+            match this.pn.makeTime(fields) {
+                Some(t) => { return Some(Value.VInt(i_ = t)); },
+                None => { return Some(this.raiseErr("OverflowError", "mktime argument out of range")); },
+            }
+        }
+        let fmt = this.strOf(args[0], "format");
+        let zone = if (args.len() > 2) { this.strOf(args[2], "zone") } else { "" };
+        match this.pn.formatTime(fmt, fields, zone) {
+            Some(text) => { return Some(Value.VStr(s_ = text)); },
+            None => { return Some(Value.VNone); },
+        }
+    }
+
     pub safe modifier func osProcessFunc(fname: string, args: list[Value]): Option[Value] {
+        match this.osTimeFunc(fname, args) {
+            Some(v) => { return Some(v); },
+            None => {},
+        }
         if (fname == "getcwd") {
             if (this.pn.available()) {
                 match this.pn.cwd() {
@@ -5350,6 +5684,26 @@ pub class Builtins : TypeMethods {
         match this.osPathFunc(fname, path, args) {
             Some(v) => { return v; },
             None => {},
+        }
+        if (fname == "read_file") {
+            # _os.read_file(path): a file's bytes, through Loup's io.fs (what
+            # lib/_emulatedfds.py reads files with under `loup run`).
+            try {
+                return Value.VBytes(b_ = latin1FromLoupBytes(readBytes(path)));
+            } catch (IoError as e) {
+                return this.osError(this.errnoSubclass(e.code), e.code, e.message, path);
+            }
+        }
+        if (fname == "write_file") {
+            # _os.write_file(path, data): replaces a file's bytes.
+            this.needArgs("write_file", args, 2, 2);
+            let data = this.bytesLike(args[1]) ?? "";
+            try {
+                writeBytes(path, bytesFromInts(intsFromLatin1(data)));
+            } catch (IoError as e) {
+                return this.osError(this.errnoSubclass(e.code), e.code, e.message, path);
+            }
+            return Value.VNone;
         }
         if (fname == "getsize") {
             if (!exists(path)) {

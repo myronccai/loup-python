@@ -33,13 +33,44 @@ error = OSError
 sys.modules["os.path"] = path
 
 
-class PathLike:
+def _make_path_like() -> type:
     """
-        Base class for objects with __fspath__.
-    """
+        CPython's os.PathLike, an ABC whose structural check finds
+        __fspath__. It is made on first use of os.PathLike (through the
+        module __getattr__), so importing os does not import abc.
 
-    def __fspath__(self) -> str:
-        raise NotImplementedError
+        :returns: The class.
+    """
+    import abc
+    from types import GenericAlias
+
+    class PathLike(abc.ABC):
+
+        """Abstract base class for implementing the file system path protocol."""
+
+        __slots__ = ()
+
+        @abc.abstractmethod
+        def __fspath__(self):
+            """Return the file system path representation of the object."""
+            raise NotImplementedError
+
+        @classmethod
+        def __subclasshook__(cls, subclass):
+            if cls is PathLike:
+                for klass in subclass.__mro__:
+                    if "__fspath__" in klass.__dict__:
+                        if klass.__dict__["__fspath__"] is None:
+                            return NotImplemented
+                        return True
+                return NotImplemented
+            return NotImplemented
+
+        __class_getitem__ = classmethod(GenericAlias)
+
+    PathLike.__module__ = "os"
+    PathLike.__qualname__ = "PathLike"
+    return PathLike
 
 
 def fspath(path_obj: object) -> str:
@@ -386,6 +417,50 @@ def strerror(code: int) -> str:
     return result
 
 
+# The capability sets of CPython's os.py, built from posix._have_functions
+# by the same rules: (set name, [(HAVE_* name, function name), ...]).
+_SUPPORTS = {
+    "supports_dir_fd": [("HAVE_FACCESSAT", "access"), ("HAVE_FCHMODAT", "chmod"), ("HAVE_FCHOWNAT", "chown"),
+                        ("HAVE_FSTATAT", "stat"), ("HAVE_FUTIMESAT", "utime"), ("HAVE_LINKAT", "link"),
+                        ("HAVE_MKDIRAT", "mkdir"), ("HAVE_MKFIFOAT", "mkfifo"), ("HAVE_MKNODAT", "mknod"),
+                        ("HAVE_OPENAT", "open"), ("HAVE_READLINKAT", "readlink"), ("HAVE_RENAMEAT", "rename"),
+                        ("HAVE_SYMLINKAT", "symlink"), ("HAVE_UNLINKAT", "unlink"), ("HAVE_UNLINKAT", "rmdir"),
+                        ("HAVE_UTIMENSAT", "utime")],
+    "supports_effective_ids": [("HAVE_FACCESSAT", "access")],
+    "supports_fd": [("HAVE_FCHDIR", "chdir"), ("HAVE_FCHMOD", "chmod"), ("HAVE_FCHOWN", "chown"),
+                    ("HAVE_FDOPENDIR", "listdir"), ("HAVE_FDOPENDIR", "scandir"), ("HAVE_FEXECVE", "execve"),
+                    ("HAVE_FTRUNCATE", "truncate"), ("HAVE_FUTIMENS", "utime"), ("HAVE_FUTIMES", "utime"),
+                    ("HAVE_FPATHCONF", "pathconf"), ("HAVE_FSTATVFS", "statvfs")],
+    "supports_follow_symlinks": [("HAVE_FACCESSAT", "access"), ("HAVE_FCHOWNAT", "chown"),
+                                 ("HAVE_FSTATAT", "stat"), ("HAVE_LCHFLAGS", "chflags"),
+                                 ("HAVE_LCHMOD", "chmod"), ("HAVE_LCHOWN", "chown"),
+                                 ("HAVE_LINKAT", "link"), ("HAVE_LUTIMES", "utime"),
+                                 ("HAVE_LSTAT", "stat"), ("HAVE_UTIMENSAT", "utime")],
+}
+
+
+def _make_supports(name: str) -> set:
+    """
+        One of os.supports_dir_fd, supports_fd, supports_follow_symlinks and
+        supports_effective_ids: the os functions that take that option.
+
+        :param name: The set's name.
+
+        :returns: The set.
+    """
+    import posix
+    have = set(posix._have_functions)
+    module = sys.modules[__name__]
+    result = set()
+    for flag, function_name in _SUPPORTS[name]:
+        if flag in have and hasattr(module, function_name):
+            result.add(getattr(module, function_name))
+    if name == "supports_fd":
+        # fstat always works.
+        result.add(module.stat)
+    return result
+
+
 def __getattr__(name: str) -> object:
     """
         A public name of posix that os does not define itself, loaded on
@@ -397,6 +472,14 @@ def __getattr__(name: str) -> object:
         :raises: AttributeError
     """
     msg = f"module 'os' has no attribute '{name}'"
+    if name == "PathLike":
+        value = _make_path_like()
+        globals()[name] = value
+        return value
+    if name in _SUPPORTS:
+        value = _make_supports(name=name)
+        globals()[name] = value
+        return value
     if name.startswith("_"):
         raise AttributeError(msg)
     import posix

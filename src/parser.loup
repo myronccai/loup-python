@@ -4,7 +4,7 @@
 ## grammar for the supported subset, and runs a scope-analysis pass over every
 ## function body so the runtime knows which names are local.
 
-from lexer import (Token, SyntaxErr, tokenize, decodeEscapes, hexValue, skipStringLiteral, stringPrefixAt, specEnd,
+from lexer import (Token, Tokens, SyntaxErr, tokenize, decodeEscapes, hexValue, skipStringLiteral, stringPrefixAt, specEnd, Chars,
     TK_NAME, TK_INT, TK_FLOAT, TK_IMAG, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES, TK_TSTRING, TK_RTSTRING,
     TK_OP, TK_NEWLINE, TK_INDENT, TK_DEDENT, TK_EOF);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
@@ -645,7 +645,8 @@ func decorate(decorators: list[Expr], value: Expr, ln: int): Expr {
 }
 
 pub class Parser {
-    let toks: list[Token];
+    ## The lexer's tokens, shared rather than copied (lexer.loup, Tokens).
+    let toks: Tokens;
     var annNames: list[string] = [];
     var annExprs: list[Expr] = [];
     var p: int = 0;
@@ -661,7 +662,7 @@ pub class Parser {
     ## def ("f.<locals>") and class ("C"), for `type` statements.
     var quals: list[string] = [];
 
-    new(toks: list[Token]) {
+    new(toks: Tokens) {
         this.toks = toks;
         this.keywords = {"False", "None", "True", "and", "as", "assert", "async", "await",
             "break", "class", "continue", "def", "del", "elif", "else", "except",
@@ -673,33 +674,31 @@ pub class Parser {
     # ---------------------------------------------------------------- tokens
 
     func tok(): Token {
-        return this.toks[this.p];
+        return this.toks.items[this.p];
     }
 
     func line(): int {
-        return this.toks[this.p].line;
+        return this.toks.items[this.p].line;
     }
 
     func kind(): int {
-        return this.toks[this.p].kind;
+        return this.toks.items[this.p].kind;
     }
 
     func at(op: string): bool {
-        let t = this.toks[this.p];
-        return t.kind == TK_OP and t.text == op;
+        return this.toks.items[this.p].kind == TK_OP and this.toks.items[this.p].text == op;
     }
 
     func atNext(op: string): bool {
-        if (this.p + 1 >= this.toks.len()) {
+        if (this.p + 1 >= this.toks.items.len()) {
             return false;
         }
-        let t = this.toks[this.p + 1];
+        let t = this.toks.items[this.p + 1];
         return t.kind == TK_OP and t.text == op;
     }
 
     func atKw(kw: string): bool {
-        let t = this.toks[this.p];
-        return t.kind == TK_NAME and t.text == kw;
+        return this.toks.items[this.p].kind == TK_NAME and this.toks.items[this.p].text == kw;
     }
 
     func describe(): string {
@@ -712,8 +711,8 @@ pub class Parser {
     }
 
     modifier func advance(): Token {
-        let t = this.toks[this.p];
-        if (this.p < this.toks.len() - 1) {
+        let t = this.toks.items[this.p];
+        if (this.p < this.toks.items.len() - 1) {
             this.p += 1;
         }
         return t;
@@ -871,11 +870,11 @@ pub class Parser {
     ## `type` is a soft keyword (PEP 695): a statement starting with it is a
     ## type alias when a name follows, then `=` or `[`.
     func isTypeStatement(): bool {
-        if (this.p + 2 >= this.toks.len()) {
+        if (this.p + 2 >= this.toks.items.len()) {
             return false;
         }
-        let nxt = this.toks[this.p + 1];
-        let after = this.toks[this.p + 2];
+        let nxt = this.toks.items[this.p + 1];
+        let after = this.toks.items[this.p + 2];
         if (nxt.kind != TK_NAME or this.keywords.contains(nxt.text)) {
             return false;
         }
@@ -884,10 +883,10 @@ pub class Parser {
 
     ## The token after the current one is the keyword kw.
     func nextIsKw(kw: string): bool {
-        if (this.p + 1 >= this.toks.len()) {
+        if (this.p + 1 >= this.toks.items.len()) {
             return false;
         }
-        let t = this.toks[this.p + 1];
+        let t = this.toks.items[this.p + 1];
         return t.kind == TK_NAME and t.text == kw;
     }
 
@@ -1111,18 +1110,18 @@ pub class Parser {
     ## statement when its logical line ends with ':' and the next line is an
     ## indented `case`.
     func isMatchStatement(): bool {
-        let n = this.toks.len();
+        let n = this.toks.items.len();
         var i = this.p + 1;
         if (i >= n) {
             return false;
         }
-        let nxt = this.toks[i];
+        let nxt = this.toks.items[i];
         if (nxt.kind == TK_OP and (nxt.text == "=" or nxt.text == ":" or nxt.text == ".")) {
             return false;
         }
         var last = nxt;
-        while (i < n and this.toks[i].kind != TK_NEWLINE and this.toks[i].kind != TK_EOF) {
-            last = this.toks[i];
+        while (i < n and this.toks.items[i].kind != TK_NEWLINE and this.toks.items[i].kind != TK_EOF) {
+            last = this.toks.items[i];
             i += 1;
         }
         if (!(last.kind == TK_OP and last.text == ":")) {
@@ -1131,7 +1130,7 @@ pub class Parser {
         if (i + 2 >= n) {
             return false;
         }
-        return this.toks[i + 1].kind == TK_INDENT and this.toks[i + 2].kind == TK_NAME and this.toks[i + 2].text == "case";
+        return this.toks.items[i + 1].kind == TK_INDENT and this.toks.items[i + 2].kind == TK_NAME and this.toks.items[i + 2].text == "case";
     }
 
     modifier func parseMatch(): Stmt {
@@ -1999,8 +1998,8 @@ pub class Parser {
                 this.advance();
                 return CMP_IN;
             }
-            if (t.text == "not" and this.p + 1 < this.toks.len()) {
-                let nx = this.toks[this.p + 1];
+            if (t.text == "not" and this.p + 1 < this.toks.items.len()) {
+                let nx = this.toks.items[this.p + 1];
                 if (nx.kind == TK_NAME and nx.text == "in") {
                     this.advance();
                     this.advance();
@@ -2504,23 +2503,23 @@ pub func parseIntLiteral(text: string): Expr {
 
 ## Finds the end of a replacement field's expression inside an f-string:
 ## the first top-level '!', ':', '=' (self-documenting) or '}'.
-func scanFieldExpr(cs: list[string], start: int): int {
+func scanFieldExpr(chars: Chars, start: int): int {
     var i = start;
     var depth = 0;
-    while (i < cs.len()) {
-        let c = cs[i];
+    while (i < chars.cs.len()) {
+        let c = chars.cs[i];
         if (c == "'" or c == "\"") {
             # A string in the expression, which may be an f-string reusing
             # the outer quote (PEP 701).
-            let e = skipStringLiteral(cs, i, stringPrefixAt(cs, i));
+            let e = skipStringLiteral(chars, i, stringPrefixAt(chars, i));
             if (e < 0) {
-                return cs.len();
+                return chars.cs.len();
             }
             i = e;
             continue;
         }
         if (c == "#") {
-            while (i < cs.len() and cs[i] != "\n") {
+            while (i < chars.cs.len() and chars.cs[i] != "\n") {
                 i += 1;
             }
             continue;
@@ -2534,7 +2533,7 @@ func scanFieldExpr(cs: list[string], start: int): int {
                 return i;
             }
             depth -= 1;
-        } else if (depth == 0 and c == "!" and i + 1 < cs.len() and cs[i + 1] != "=") {
+        } else if (depth == 0 and c == "!" and i + 1 < chars.cs.len() and chars.cs[i + 1] != "=") {
             return i;
         } else if (depth == 0 and c == ":") {
             return i;
@@ -2611,6 +2610,7 @@ func templateCall(parts: list[Expr], texts: list[string], ln: int): Expr {
 ## expression (the text before a self-documenting `=`), for t-strings.
 pub func parseFStringText(body: string, raw: bool, line: int): (list[Expr], list[string]) {
     let cs = body.chars();
+    let chars = Chars(cs);
     var texts: list[string] = [];
     var parts: list[Expr] = [];
     var lit: list[string] = [];
@@ -2640,7 +2640,7 @@ pub func parseFStringText(body: string, raw: bool, line: int): (list[Expr], list
             lit = [];
         }
         let exprStart = i + 1;
-        var exprEnd = scanFieldExpr(cs, exprStart);
+        var exprEnd = scanFieldExpr(chars, exprStart);
         if (exprEnd >= cs.len()) {
             throw SyntaxErr("f-string: expecting '}'", line);
         }
@@ -2673,7 +2673,7 @@ pub func parseFStringText(body: string, raw: bool, line: int): (list[Expr], list
         var spec: Option[Expr] = None;
         if (j < cs.len() and cs[j] == ":") {
             # The format spec runs to the matching '}', and may hold nested fields.
-            var k = specEnd(cs, j + 1);
+            var k = specEnd(chars, j + 1);
             if (k < 0) {
                 k = cs.len();
             }

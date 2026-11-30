@@ -1,0 +1,12 @@
+False None
+1 42 1
+again 1 8 1
+changed changed, and longer [4, 4] 1
+damaged changed, and longer [5, 5]
+rewritten changed, and longer
+unwritten 1
+prefixed 1 1
+syntax error 1 1 1
+syntax error 2 1 1
+False
+--- exit 0

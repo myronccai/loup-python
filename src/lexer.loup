@@ -39,6 +39,24 @@ pub class SyntaxErr : Exception {
     }
 }
 
+## Source characters shared by reference. Lists are values in Loup, so
+## passing a list (or a field holding one) to a function copies it; the
+## string scanners below take a Chars instead, which the lexer builds once
+## per source.
+pub class Chars {
+    pub let cs: list[string];
+    new(cs: list[string]) {
+        this.cs = cs;
+    }
+}
+
+## The lexer's tokens, shared by reference with the parser (see Chars).
+pub class Tokens {
+    pub var items: list[Token] = [];
+    new() {
+    }
+}
+
 ## Whether c can be part of an identifier (the ASCII test the string
 ## prefix lookback needs).
 func isPrefixLetter(c: string): bool {
@@ -49,25 +67,25 @@ func isPrefixLetter(c: string): bool {
 ## The prefix of the string literal whose opening quote is cs[i]: the
 ## letters just before it ("" for none, or when they are part of a longer
 ## name).
-pub func stringPrefixAt(cs: list[string], i: int): string {
+pub func stringPrefixAt(src: Chars, i: int): string {
     var j = i;
-    while (j > 0 and i - j < 2 and isPrefixLetter(cs[j - 1])) {
+    while (j > 0 and i - j < 2 and isPrefixLetter(src.cs[j - 1])) {
         j -= 1;
     }
-    if (j > 0 and isIdentChar(cs[j - 1])) {
+    if (j > 0 and isIdentChar(src.cs[j - 1])) {
         return "";
     }
-    return cs.slice(j, i).join("").toLowerCase();
+    return src.cs.slice(j, i).join("").toLowerCase();
 }
 
-## The index just past the string literal whose opening quote is cs[i],
+## The index just past the string literal whose opening quote is src.cs[i],
 ## or -1 when it is not closed. For an f-string the replacement fields are
 ## scanned too, so a string inside one may use the same quote (PEP 701).
-pub func skipStringLiteral(cs: list[string], i: int, prefix: string): int {
-    let q = cs[i];
-    let triple = i + 2 < cs.len() and cs[i + 1] == q and cs[i + 2] == q;
+pub func skipStringLiteral(src: Chars, i: int, prefix: string): int {
+    let q = src.cs[i];
+    let triple = i + 2 < src.cs.len() and src.cs[i + 1] == q and src.cs[i + 2] == q;
     let body = if (triple) { i + 3 } else { i + 1 };
-    let end = stringBodyEnd(cs, body, q, triple, prefix.contains("f") or prefix.contains("t"));
+    let end = stringBodyEnd(src, body, q, triple, prefix.contains("f") or prefix.contains("t"));
     if (end < 0) {
         return -1;
     }
@@ -78,11 +96,11 @@ pub func skipStringLiteral(cs: list[string], i: int, prefix: string): int {
 ## A backslash always keeps the next character from ending the string (raw
 ## strings included). An f-string's replacement fields may span lines and
 ## hold strings that reuse the quote.
-pub func stringBodyEnd(cs: list[string], k: int, q: string, triple: bool, isF: bool): int {
+pub func stringBodyEnd(src: Chars, k: int, q: string, triple: bool, isF: bool): int {
     var j = k;
-    let n = cs.len();
+    let n = src.cs.len();
     while (j < n) {
-        let c = cs[j];
+        let c = src.cs[j];
         if (c == "\\") {
             j += 2;
             continue;
@@ -91,7 +109,7 @@ pub func stringBodyEnd(cs: list[string], k: int, q: string, triple: bool, isF: b
             if (!triple) {
                 return j;
             }
-            if (j + 2 < n and cs[j + 1] == q and cs[j + 2] == q) {
+            if (j + 2 < n and src.cs[j + 1] == q and src.cs[j + 2] == q) {
                 return j;
             }
         }
@@ -99,11 +117,11 @@ pub func stringBodyEnd(cs: list[string], k: int, q: string, triple: bool, isF: b
             return -1;
         }
         if (isF and c == "{") {
-            if (j + 1 < n and cs[j + 1] == "{") {
+            if (j + 1 < n and src.cs[j + 1] == "{") {
                 j += 2;
                 continue;
             }
-            let f = fieldEnd(cs, j + 1);
+            let f = fieldEnd(src, j + 1);
             if (f < 0) {
                 return -1;
             }
@@ -118,14 +136,14 @@ pub func stringBodyEnd(cs: list[string], k: int, q: string, triple: bool, isF: b
 ## The index of the '}' that closes an f-string replacement field whose
 ## expression starts at k (its format spec and nested fields included), or
 ## -1.
-pub func fieldEnd(cs: list[string], k: int): int {
+pub func fieldEnd(src: Chars, k: int): int {
     var j = k;
     var depth = 0;
-    let n = cs.len();
+    let n = src.cs.len();
     while (j < n) {
-        let c = cs[j];
+        let c = src.cs[j];
         if (c == "'" or c == "\"") {
-            let e = skipStringLiteral(cs, j, stringPrefixAt(cs, j));
+            let e = skipStringLiteral(src, j, stringPrefixAt(src, j));
             if (e < 0) {
                 return -1;
             }
@@ -134,7 +152,7 @@ pub func fieldEnd(cs: list[string], k: int): int {
         }
         if (c == "#") {
             # A comment, in a field that spans lines.
-            while (j < n and cs[j] != "\n") {
+            while (j < n and src.cs[j] != "\n") {
                 j += 1;
             }
             continue;
@@ -149,7 +167,7 @@ pub func fieldEnd(cs: list[string], k: int): int {
             }
             depth -= 1;
         } else if (c == ":" and depth == 0) {
-            return specEnd(cs, j + 1);
+            return specEnd(src, j + 1);
         }
         j += 1;
     }
@@ -158,13 +176,13 @@ pub func fieldEnd(cs: list[string], k: int): int {
 
 ## The index of the '}' that ends a format spec starting at k (it may hold
 ## nested replacement fields), or -1.
-pub func specEnd(cs: list[string], k: int): int {
+pub func specEnd(src: Chars, k: int): int {
     var j = k;
-    let n = cs.len();
+    let n = src.cs.len();
     while (j < n) {
-        let c = cs[j];
+        let c = src.cs[j];
         if (c == "{") {
-            let f = fieldEnd(cs, j + 1);
+            let f = fieldEnd(src, j + 1);
             if (f < 0) {
                 return -1;
             }
@@ -319,39 +337,41 @@ pub func decodeBytesEscapes(body: string, line: int): string {
 }
 
 pub class Lexer {
-    let src: list[string];
+    ## The source's characters, shared with the string scanners.
+    let chars: Chars;
     var pos: int = 0;
     var line: int = 1;
     var depth: int = 0;
     var atLineStart: bool = true;
     var indents: list[int] = [0];
-    var toks: list[Token] = [];
+    let out: Tokens;
 
     new(text: string) {
-        this.src = text.chars();
+        this.chars = Chars(text.chars());
+        this.out = Tokens();
     }
 
     func peekc(off: int): string {
         let i = this.pos + off;
-        if (i < this.src.len()) {
-            return this.src[i];
+        if (i < this.chars.cs.len()) {
+            return this.chars.cs[i];
         }
         return "";
     }
 
     func emit(kind: int, text: string, line: int): void {
-        this.toks.push(Token(kind = kind, text = text, line = line));
+        this.out.items.push(Token(kind = kind, text = text, line = line));
     }
 
     func lastKind(): int {
-        if (this.toks.len() == 0) {
+        if (this.out.items.len() == 0) {
             return TK_NEWLINE;
         }
-        return this.toks[this.toks.len() - 1].kind;
+        return this.out.items[this.out.items.len() - 1].kind;
     }
 
-    pub modifier func tokenize(): list[Token] {
-        let n = this.src.len();
+    pub modifier func tokenize(): Tokens {
+        let n = this.chars.cs.len();
         while (true) {
             if (this.atLineStart and this.depth == 0) {
                 if (!this.readIndent()) {
@@ -361,11 +381,11 @@ pub class Lexer {
             if (this.pos >= n) {
                 break;
             }
-            let c = this.src[this.pos];
+            let c = this.chars.cs[this.pos];
             if (c == " " or c == "\t" or c == "\r" or c == "\u{c}") {
                 this.pos += 1;
             } else if (c == "#") {
-                while (this.pos < n and this.src[this.pos] != "\n") {
+                while (this.pos < n and this.chars.cs[this.pos] != "\n") {
                     this.pos += 1;
                 }
             } else if (c == "\n") {
@@ -401,17 +421,17 @@ pub class Lexer {
             this.emit(TK_DEDENT, "", this.line);
         }
         this.emit(TK_EOF, "", this.line);
-        return this.toks;
+        return this.out;
     }
 
     ## Measures the indentation of a logical line and emits INDENT/DEDENT.
     ## Returns false at end of input.
     modifier func readIndent(): bool {
-        let n = this.src.len();
+        let n = this.chars.cs.len();
         while (true) {
             var col = 0;
             while (this.pos < n) {
-                let c = this.src[this.pos];
+                let c = this.chars.cs[this.pos];
                 if (c == " ") {
                     col += 1;
                 } else if (c == "\t") {
@@ -426,9 +446,9 @@ pub class Lexer {
             if (this.pos >= n) {
                 return false;
             }
-            let c = this.src[this.pos];
+            let c = this.chars.cs[this.pos];
             if (c == "\n" or c == "\r" or c == "#") {
-                while (this.pos < n and this.src[this.pos] != "\n") {
+                while (this.pos < n and this.chars.cs[this.pos] != "\n") {
                     this.pos += 1;
                 }
                 if (this.pos < n) {
@@ -457,15 +477,15 @@ pub class Lexer {
     }
 
     modifier func readNumber(): void {
-        let n = this.src.len();
-        let c = this.src[this.pos];
+        let n = this.chars.cs.len();
+        let c = this.chars.cs[this.pos];
         let nx = this.peekc(1);
         if (c == "0" and (nx == "x" or nx == "X" or nx == "o" or nx == "O" or nx == "b" or nx == "B")) {
             let base = if (nx == "x" or nx == "X") { 16 } else if (nx == "o" or nx == "O") { 8 } else { 2 };
             this.pos += 2;
             var digits: list[string] = [];
             while (this.pos < n) {
-                let d = this.src[this.pos];
+                let d = this.chars.cs[this.pos];
                 if (d == "_") {
                     this.pos += 1;
                     continue;
@@ -489,35 +509,35 @@ pub class Lexer {
         }
         var text: list[string] = [];
         var isFloat = false;
-        while (this.pos < n and (isDigit(this.src[this.pos]) or this.src[this.pos] == "_")) {
-            if (this.src[this.pos] != "_") {
-                text.push(this.src[this.pos]);
+        while (this.pos < n and (isDigit(this.chars.cs[this.pos]) or this.chars.cs[this.pos] == "_")) {
+            if (this.chars.cs[this.pos] != "_") {
+                text.push(this.chars.cs[this.pos]);
             }
             this.pos += 1;
         }
-        if (this.pos < n and this.src[this.pos] == ".") {
+        if (this.pos < n and this.chars.cs[this.pos] == ".") {
             isFloat = true;
             text.push(".");
             this.pos += 1;
-            while (this.pos < n and (isDigit(this.src[this.pos]) or this.src[this.pos] == "_")) {
-                if (this.src[this.pos] != "_") {
-                    text.push(this.src[this.pos]);
+            while (this.pos < n and (isDigit(this.chars.cs[this.pos]) or this.chars.cs[this.pos] == "_")) {
+                if (this.chars.cs[this.pos] != "_") {
+                    text.push(this.chars.cs[this.pos]);
                 }
                 this.pos += 1;
             }
         }
-        if (this.pos < n and (this.src[this.pos] == "e" or this.src[this.pos] == "E")) {
+        if (this.pos < n and (this.chars.cs[this.pos] == "e" or this.chars.cs[this.pos] == "E")) {
             let save = this.pos;
             var exp: list[string] = ["e"];
             this.pos += 1;
-            if (this.pos < n and (this.src[this.pos] == "+" or this.src[this.pos] == "-")) {
-                exp.push(this.src[this.pos]);
+            if (this.pos < n and (this.chars.cs[this.pos] == "+" or this.chars.cs[this.pos] == "-")) {
+                exp.push(this.chars.cs[this.pos]);
                 this.pos += 1;
             }
-            if (this.pos < n and isDigit(this.src[this.pos])) {
-                while (this.pos < n and (isDigit(this.src[this.pos]) or this.src[this.pos] == "_")) {
-                    if (this.src[this.pos] != "_") {
-                        exp.push(this.src[this.pos]);
+            if (this.pos < n and isDigit(this.chars.cs[this.pos])) {
+                while (this.pos < n and (isDigit(this.chars.cs[this.pos]) or this.chars.cs[this.pos] == "_")) {
+                    if (this.chars.cs[this.pos] != "_") {
+                        exp.push(this.chars.cs[this.pos]);
                     }
                     this.pos += 1;
                 }
@@ -528,7 +548,7 @@ pub class Lexer {
             }
         }
         let joined = text.join("");
-        if (this.pos < n and (this.src[this.pos] == "j" or this.src[this.pos] == "J")) {
+        if (this.pos < n and (this.chars.cs[this.pos] == "j" or this.chars.cs[this.pos] == "J")) {
             this.pos += 1;
             let it = if (joined.startsWith(".")) { "0" + joined } else { joined };
             this.emit(TK_IMAG, it.replace("_", ""), this.line);
@@ -552,13 +572,13 @@ pub class Lexer {
     }
 
     modifier func readNameOrString(): void {
-        let n = this.src.len();
+        let n = this.chars.cs.len();
         let start = this.pos;
-        while (this.pos < n and isIdentChar(this.src[this.pos])) {
+        while (this.pos < n and isIdentChar(this.chars.cs[this.pos])) {
             this.pos += 1;
         }
-        let word: string = this.src.slice(start, this.pos).join("");
-        if (this.pos < n and (this.src[this.pos] == "'" or this.src[this.pos] == "\"")) {
+        let word: string = this.chars.cs.slice(start, this.pos).join("");
+        if (this.pos < n and (this.chars.cs[this.pos] == "'" or this.chars.cs[this.pos] == "\"")) {
             let low = word.toLowerCase();
             if (low == "r" or low == "b" or low == "f" or low == "u" or low == "rb" or low == "br" or low == "fr" or low == "rf"
                 or low == "t" or low == "tr" or low == "rt") {
@@ -570,9 +590,9 @@ pub class Lexer {
     }
 
     modifier func readString(prefix: string): void {
-        let n = this.src.len();
+        let n = this.chars.cs.len();
         let startLine = this.line;
-        let q = this.src[this.pos];
+        let q = this.chars.cs[this.pos];
         let raw = prefix.contains("r");
         let isT = prefix.contains("t");
         let isF = prefix.contains("f") or isT;
@@ -587,16 +607,21 @@ pub class Lexer {
         if (isF) {
             # PEP 701: the replacement fields may hold strings with the same
             # quote, and span lines.
-            let end = stringBodyEnd(this.src, this.pos, q, triple, true);
+            let end = stringBodyEnd(this.chars, this.pos, q, triple, true);
             if (end < 0) {
                 throw SyntaxErr("unterminated string literal", startLine);
             }
-            let ftext = this.src.slice(this.pos, end).join("");
-            for (ch in this.src.slice(this.pos, end)) {
+            var fbody: list[string] = [];
+            var j = this.pos;
+            while (j < end) {
+                let ch = this.chars.cs[j];
                 if (ch == "\n") {
                     this.line += 1;
                 }
+                fbody.push(ch);
+                j += 1;
             }
+            let ftext = fbody.join("");
             this.pos = if (triple) { end + 3 } else { end + 1 };
             var fkind = if (raw) { TK_RFSTRING } else { TK_FSTRING };
             if (isT) {
@@ -610,12 +635,12 @@ pub class Lexer {
             if (this.pos >= n) {
                 throw SyntaxErr("unterminated string literal", startLine);
             }
-            let c = this.src[this.pos];
+            let c = this.chars.cs[this.pos];
             if (c == "\\") {
                 if (this.pos + 1 >= n) {
                     throw SyntaxErr("unterminated string literal", startLine);
                 }
-                let e = this.src[this.pos + 1];
+                let e = this.chars.cs[this.pos + 1];
                 body.push(c);
                 body.push(e);
                 if (e == "\n") {
@@ -664,7 +689,7 @@ pub class Lexer {
     }
 
     modifier func readOp(): void {
-        let c = this.src[this.pos];
+        let c = this.chars.cs[this.pos];
         let c2 = c + this.peekc(1);
         let c3 = c2 + this.peekc(2);
         if (c3 == "**=" or c3 == "//=" or c3 == ">>=" or c3 == "<<=" or c3 == "...") {
@@ -696,9 +721,9 @@ pub class Lexer {
     }
 }
 
-pub func tokenize(text: string): list[Token] {
+pub func tokenize(text: string): Tokens {
     let lx = Lexer(text);
-    var toks: list[Token] = [];
+    var toks = Tokens();
     safe {
         toks = lx.tokenize();
     }

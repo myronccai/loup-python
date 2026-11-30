@@ -1,0 +1,36 @@
+_contextvars ContextVar _contextvars Token ('Context', 'ContextVar', 'Token', 'copy_context')
+<ContextVar name='v' default=1 at 0xADDR> <ContextVar name='w' at 0xADDR> v 1 5 7
+LookupError (<ContextVar name='w' at 0xADDR>,) ContextVar
+<Token var=<ContextVar name='v' default=1 at 0xADDR> at 0xADDR> True True <Token.MISSING> 10
+1 <Token used var=<ContextVar name='v' default=1 at 0xADDR> at 0xADDR>
+reset twice -> RuntimeError <Token used var=<ContextVar name='v' default=1 at 0xADDR> at 0xADDR> has already been used once
+other var -> ValueError <Token var=<ContextVar name='v' default=1 at 0xADDR> at 0xADDR> was created by a different ContextVar
+name int -> TypeError context variable name must be a str
+no name -> TypeError ContextVar() takes exactly 1 positional argument (0 given)
+positional default -> TypeError ContextVar() takes at most 1 positional argument (2 given)
+bad keyword -> TypeError ContextVar() got an unexpected keyword argument 'foo'
+set name -> AttributeError readonly attribute
+set other -> AttributeError '_contextvars.ContextVar' object has no attribute 'other' and no __dict__ for setting new attributes
+token ctor -> RuntimeError Tokens can only be created by ContextVars
+subclass -> TypeError type '_contextvars.ContextVar' is not an acceptable base type
+context subclass -> TypeError type '_contextvars.Context' is not an acceptable base type
+context args -> TypeError Context() does not accept any arguments
+context key -> TypeError a ContextVar key was expected, got 1
+context missing -> KeyError <ContextVar name='w' at 0xADDR>
+get two -> TypeError get expected at most 1 argument, got 2
+reset non-token -> TypeError expected an instance of Token, got 1
+True False
+Context 1 True False True 3 None 9
+keys values items keys
+(4, 99) 3 99
+RuntimeError cannot enter context: <_contextvars.Context object at 0xADDR> is already entered
+True False True [99] True
+False True
+0 1 True
+inside 5 True
+after 0
+ValueError <Token var=<ContextVar name='x' default=0 at 0xADDR> at 0xADDR> was created in a different Context
+_contextvars.ContextVar[int] _contextvars.Token[int] True True True
+True True
+after before before
+--- exit 0

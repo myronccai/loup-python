@@ -31,6 +31,17 @@ modules that work as they are: `abc`, `atexit`, `bisect`, `heapq`, `cmd`,
 `http`, `keyword`, `linecache`, `mimetypes`, `numbers`, `operator`,
 `quopri`, `reprlib`, `stat`, `this`, `token`, `types` and `weakref`.
 
+**2026-11-29, later.** After the library on disk, `_io` (CPython's `_pyio`
+adapted, under CPython's `io.py`), `_contextvars`, `_tokenize`, `_opcode`,
+`_signal`, `_imp`, `time`'s calendar functions and `importlib.util`, 95
+modules import from CPython's sources and 71 work (`calendar`,
+`configparser`, `decimal`, `fileinput`, `io`, `shlex` and `site` are new).
+CPython's `unittest`, `logging`, `traceback`, `inspect`, `threading` and
+`test.support` run unmodified, and `tools/run_cpython_tests.py` runs
+CPython's test suite ([cpython-tests.md](cpython-tests.md)): most test
+modules stop at `_struct`, `unicodedata`, `gc`, `_warnings`,
+`sys.monitoring`, `_socket` or `array`.
+
 **2026-11-29.** 66 modules import from CPython's sources and 64 work,
 after union types, the `sentinel` builtin, bytes patterns in `_sre`,
 `posix`, `errno`, `_collections` and `_codecs` (CPython's `os`,
@@ -212,7 +223,7 @@ Unlocks 89 modules (112 cumulative), including:
 
 | C module | Approach |
 |---|---|
-| `_io` | `_pyio` first; a Loup accelerator later |
+| `_io` | `_pyio` first; a Loup accelerator later (done 2026-11-29: lib/_io.py is `_pyio` adapted, under CPython's own `io.py`) |
 | `_sre` | Loup: CPython's `re` compiles patterns to SRE opcodes, so this is an SRE engine (the existing `_regex` engine takes another format) |
 | `_collections` | Loup: `deque`, `defaultdict`, `_count_elements`, `_tuplegetter` (done in Python 2026-11-29, without `_tuplegetter`, which CPython's `collections` does without) |
 | `_functools` | Loup: `partial`, `reduce`, `cmp_to_key`, `_lru_cache_wrapper` |
@@ -222,7 +233,7 @@ Unlocks 89 modules (112 cumulative), including:
 | `_struct`, `binascii`, `_string`, `_stat`, `errno`, `atexit` | Loup (small); `errno` and `atexit` done in Python, and CPython's `stat` needs no `_stat` |
 | `unicodedata` | Loup, with tables generated from the Unicode database |
 | `math`, `_math_integer`, `cmath`, `time`, `_random` | Loup: extend the existing modules |
-| `_contextvars` | Loup |
+| `_contextvars` | Loup (done 2026-11-29 in Python, lib/_contextvars.py, under CPython's own `contextvars.py`) |
 | `_thread`, `_signal` | Loup, single-threaded first (locks, `get_ident`, `signal` constants) |
 | `posix` | Loup, the core first: `stat`, `open`, `read`, `write`, `close`, `scandir`, `environ`, `getcwd`, `urandom` (done 2026-11-29 without the descriptor calls: `lib/posix.py` over `_os`, which calls the C library through `src/posixnative.loup`; usersguide/loup-notes.md #25 and #26 say why) |
 | `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig` | Loup: shims and data tables |
@@ -321,7 +332,12 @@ Each C module is a Loup extension module unless it says otherwise. The
      web browser.
    - It must tolerate `this`, which prints the Zen of Python on import.
    - Run it at every milestone exit, and when a module's status changes.
-2. **The library on disk.**
+2. **The library on disk.** Done on 2026-11-29: `tools/install_stdlib.py`
+   copies CPython's library to `<prefix>/lib/loup-python3.15/` (or
+   `build/lib/loup-python3.15/` for a development build), and imports
+   search `sys.path` and packages' `__path__` as CPython does, with the
+   embedded modules at the library directory's place
+   (python-subset.md, section 1).
    - Ship CPython's library as files (`<prefix>/lib/loup-python3.15/`),
      searched after the script's directory and `PYTHONPATH`, as CPython
      does.
@@ -329,7 +345,12 @@ Each C module is a Loup extension module unless it says otherwise. The
      source text to the binary and to every Loup compile.
    - Embedding a small frozen core stays possible, for single-file
      deployment.
-3. **A code cache.**
+3. **A code cache.** Done on 2026-11-29 for syntax trees (bytecode is
+   still compiled on each run): imported modules' trees are cached in
+   `__pycache__/*.loup-python-315.lpc` (architecture.md, "The module
+   cache"). Before it, the lexer's quadratic f-string scan and two copies of
+   the token list were fixed, which made parsing 1.5 to 7 times faster
+   (about 4 µs per line).
    - At 5.5 µs per line, a large import chain such as `unittest` (with
      `logging`, `traceback`, `inspect`, `ast` and `argparse`) would spend
      100 ms or more parsing on every run.
@@ -338,7 +359,9 @@ Each C module is a Loup extension module unless it says otherwise. The
      build id.
    - 3.15's `lazy import`, used by the library itself, also cuts import
      work (supported since 2026-11-27).
-4. **CPython's test suite.**
+4. **CPython's test suite.** Done on 2026-11-29: `tools/run_cpython_tests.py`
+   (testing.md, "CPython's test suite") runs it from the library on disk
+   and records the results in [cpython-tests.md](cpython-tests.md).
    - Vendor `Lib/test` (with `test.support`), and add a runner,
      `tools/run_cpython_tests.py <test_module>`.
    - Record pass, fail and skip counts per module in stdlib-modules.md.

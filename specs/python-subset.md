@@ -18,6 +18,34 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
   - `sys.argv` is `[script, args...]`, with `sys.argv[0]` as typed.
   - `__file__` of `__main__` is absolute, as are `sys.path[0]` and the
     `__file__` of imported modules.
+- **Imports**
+  - `sys.path` starts as CPython's: the script's directory, the entries of
+    `$PYTHONPATH` (made absolute; an empty one is the current directory),
+    then the library directory. A top-level import searches `sys.path` as
+    it is at that moment, a submodule its package's `__path__`. Each entry
+    is a directory searched for `name.py`, then `name/__init__.py`; a
+    directory `name` with neither is a portion of a namespace package
+    (PEP 420). Non-string entries are skipped.
+  - loup-python's own library modules (section 5.2, embedded in the
+    executable) stand at the library directory's place in `sys.path`: the
+    script's directory and `$PYTHONPATH` shadow them, and they shadow
+    CPython's files. An embedded package finds the submodules it lacks
+    among CPython's files of that package (`encodings.cp437`).
+  - The library directory, `<prefix>/lib/loup-python3.15`, holds CPython
+    3.15's standard library as files, installed by
+    `tools/install_stdlib.py` (`build/lib/loup-python3.15` for a
+    development build). The prefix is `$PYTHONHOME`, else the directory
+    above the executable's. Under `loup run` only `$PYTHONHOME` gives it,
+    which `bin/loup-python` sets to `build/` when the library is there.
+    Without the library only loup-python's own modules exist.
+  - Imported modules are cached as parsed trees, as CPython caches
+    bytecode: in `__pycache__/<name>.loup-python-315.lpc` beside the
+    source, or under `sys.pycache_prefix` (`$PYTHONPYCACHEPREFIX`), and for
+    loup-python's own modules in the library directory's `__pycache__`.
+    A cache file is used while the source's size and modification time and
+    the executable's are unchanged. `sys.dont_write_bytecode`
+    (`$PYTHONDONTWRITEBYTECODE`) turns writing off. There is no cache under
+    `loup run`.
 - **Exit status**
   - 0 on success and 1 for an uncaught exception.
   - `sys.exit(n)` / `raise SystemExit(n)` gives `n & 255`. `SystemExit` is an
@@ -226,7 +254,7 @@ These are reported as `SyntaxError` or `NameError`:
 | `float` | IEEE double. `repr` is the shortest round-trip form, as in CPython. `//`, `%` and `divmod` use CPython's algorithm (signed zeros and infinities included). Also `hex`/`fromhex`, `is_integer`, `as_integer_ratio`, `round` with half-even rounding. |
 | `bool` | A subclass of `int`. |
 | `str` | Unicode code points. All methods. `%`-formatting, `format()` and the full format-spec mini-language. `encode` and `bytes.decode` convert UTF-8, UTF-8-SIG, ASCII, Latin-1, UTF-16 and UTF-32 (with or without byte order) natively under CPython's names and aliases, with the `strict`, `ignore`, `replace`, `backslashreplace` and (encoding) `xmlcharrefreplace` handlers; other encodings and error handlers go through the codec registry (`_codecs`), as in CPython. `UnicodeDecodeError`, `UnicodeEncodeError` and `UnicodeTranslateError` take and check CPython's arguments, and their messages come from their attributes (deviation 26). |
-| `bytes`, `bytearray` | Literals (`b"..."`, `rb"..."`, ASCII only); indexing to ints, slicing, iteration, `in` (an int or a subsequence), `+`, `*`, comparisons, hashing (`bytes`), `%`-formatting (`%s`/`%b` take bytes, `%r`/`%a` give `ascii()`); every method of both types, `fromhex`/`hex`, `maketrans`/`translate`; the constructors from ints, iterables, `str` with an encoding, bytes-likes and `__bytes__`; `int.to_bytes`/`from_bytes`; `str(b, encoding)`. Subclasses of both work. Binary files (`open(path, "rb")`, `"wb"`, `"ab"`) read and write `bytes`. |
+| `bytes`, `bytearray` | Literals (`b"..."`, `rb"..."`, ASCII only); indexing to ints, slicing, iteration, `in` (an int or a subsequence), `+`, `*`, comparisons, hashing (`bytes`), `%`-formatting (`%s`/`%b` take bytes, `%r`/`%a` give `ascii()`); every method of both types, `fromhex`/`hex`, `maketrans`/`translate`; the constructors from ints, iterables, `str` with an encoding, bytes-likes and `__bytes__`; `int.to_bytes`/`from_bytes`; `str(b, encoding)`. Subclasses of both work. Binary files read and write `bytes` (section 5.2, `io`). |
 | `list`, `tuple` | All methods. `sort` is stable and supports `key`/`reverse`. |
 | `dict` | Insertion-ordered. All methods; the `|` and `|=` operators. |
 | `set`, `frozenset` | All methods and operators. Iteration follows insertion order (see Deviations). |
@@ -263,8 +291,18 @@ tuple type vars zip __import__`
   methods, generators, coroutines, frames) raise CPython's "type 'X' is
   not an acceptable base type".
 
-- `open` supports text-mode files: read, write, append and `x`, iteration by
-  line, `with`.
+- `open` is `io.open` (section 5.2): every mode and option of CPython's.
+- `print()` writes to `sys.stdout` as the program left it (a `StringIO` the
+  program put there, `contextlib.redirect_stdout`; nothing when it is
+  `None`). A file object other than the standard streams gets each piece
+  in its own `write()` call, and `flush()` when `flush=True`, as from
+  CPython.
+- `bytearray` has 3.14's `resize()` and 3.15's `take_bytes()`.
+- The builtin exceptions are CPython 3.15's (`BlockingIOError`, the
+  `ConnectionError` family, `ChildProcessError`, `InterruptedError`,
+  `ProcessLookupError`, `TabError`, `PythonFinalizationError` and
+  `ImportCycleError` included), except `BaseExceptionGroup` and
+  `ExceptionGroup` (deviation 1).
 - `id()` returns a stable synthetic number, not a memory address.
 
 ## 5. Modules
@@ -274,11 +312,11 @@ tuple type vars zip __import__`
 | Module | Contents |
 |---|---|
 | `math` | All functions and constants of CPython 3.15's `math`, with its 3.15 error messages. `erf`, `erfc`, `expm1`, `log1p`, `asinh`, `acosh` and `atanh` come from the C library natively (as in CPython); `gamma` and `lgamma` are CPython's own algorithm. |
-| `sys` | `argv`, `exit`, `path`, `modules` (live: injecting a module works), `stdin`/`stdout`/`stderr`, `version`, `version_info` (3.15.2), `get_int_max_str_digits`/`set_int_max_str_digits`, `platform`, `maxsize`, `float_info`, `getrecursionlimit`/`setrecursionlimit`, `flags`, `audit`/`addaudithook` (deviation 33), `executable` (the program's absolute path), `prefix`, `base_prefix`, `exec_prefix`, `base_exec_prefix` (the directory above the executable's), `platlibdir`, `getfilesystemencoding`/`getfilesystemencodeerrors`, `builtin_module_names`. |
+| `sys` | `argv`, `exit`, `path` (section 1), `modules` (live: injecting a module works), `stdin`/`stdout`/`stderr`, `version`, `version_info` (3.15.2), `get_int_max_str_digits`/`set_int_max_str_digits`, `platform`, `maxsize`, `float_info`, `getrecursionlimit`/`setrecursionlimit`, `flags`, `audit`/`addaudithook` (deviation 33), `executable` (the program's absolute path), `prefix`, `base_prefix`, `exec_prefix`, `base_exec_prefix` (`$PYTHONHOME`, else the directory above the executable's), `platlibdir`, `dont_write_bytecode`, `pycache_prefix`, `hash_info`, `excepthook`/`__excepthook__` (deviation 41), `getfilesystemencoding`/`getfilesystemencodeerrors`, `builtin_module_names`. |
 | `time` | `time`, `perf_counter`, `monotonic`, `sleep`, `*_ns` variants. |
 | `builtins` | The builtins namespace as a module, kept in step both ways: `builtins.name = value` makes `name` a builtin. |
-| `_random`, `_os`, `_io`, `_regex` | Private helpers used by `random`, `os` and `posix`, `io` and `re`. Natively `_os` calls the C library (stat, getcwd, chdir, mkdir, file descriptors and the rest, through `src/posixnative.loup`); under `loup run` it falls back to Loup's `io.fs`, and `lib/_emulatedfds.py` emulates the descriptors. |
-| `_loup` | `builtin_function(func, name)`: a Python function made to act as a C function, named `module.function`. It does not bind as a method when stored on a class and prints as `<built-in function function>`; the library's stand-ins for CPython's C modules (`_codecs`) use it. |
+| `_random`, `_os`, `_regex` | Private helpers used by `random`, `os` and `posix`, and `re`. Natively `_os` calls the C library (stat, getcwd, chdir, mkdir, file descriptors and the rest, through `src/posixnative.loup`); under `loup run` it falls back to Loup's `io.fs`, and `lib/_emulatedfds.py` emulates the descriptors. |
+| `_loup` | `builtin_function(func, name)`: a Python function made to act as a C function, named `module.function`. It does not bind as a method when stored on a class and prints as `<built-in function function>`; the library's stand-ins for CPython's C modules (`_codecs`) use it. `library_source(name)`: the embedded source of a library module, or `None` (`importlib.reload`). |
 
 ### 5.1a Loup extension modules
 
@@ -299,6 +337,7 @@ function defined in Python.
 | `collections.abc` | Every ABC of CPython 3.15 with its mixin methods, `register`, and the structural `__subclasshook__` checks (`isinstance([], Iterable)`, `isinstance(len, Callable)`, …). The builtin containers are registered as in CPython. | The structural checks use `getattr`, which also finds attributes a builtin class does not define itself. |
 | `dataclasses` | `dataclass` (`init`, `repr`, `eq`, `order`, `frozen`, `unsafe_hash`, `kw_only`, `match_args`), `field`, `InitVar`, `KW_ONLY`, `fields`, `asdict`, `astuple`, `replace`, `make_dataclass`, `is_dataclass` | `slots=True` is ignored. |
 | `enum` | `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `ReprEnum`, `auto`, `member`, `nonmember`, `unique`, `verify`, `EnumCheck`, `FlagBoundary`, on the `EnumType` metaclass | loup-python's own, shorter `enum`: CPython's `enum.py` also runs unmodified, but takes about 13 ms more to import until compiled modules are cached. |
+| `enum` (functional API) | `Enum("Name", "A B C")`, `IntEnum("Name", [("A", 1)])`, `_convert_`, and a member `__new__` the enum defines | |
 | `typing` | `Any`, `Union` (`types.UnionType`), `ForwardRef`, `Optional`, `Literal`, `Annotated`, `ClassVar`, `Final`, `Callable`, the generic aliases, `TypeVar`, `ParamSpec`, `TypeVarTuple`, `TypeAliasType`, `NoDefault`, `Generic`, `Protocol`, `NamedTuple`, `TypedDict`, `NewType`, `cast`, `overload`, `final`, `get_origin`, `get_args`, `get_type_hints`, `TYPE_CHECKING` | |
 | `_ast` | CPython's C module: the 126 AST node classes (`AST`, `expr`, `BinOp`, ...) with CPython 3.15's hierarchy, `_fields`, `_attributes`, `_field_types`, `__match_args__` and docstrings, and the `PyCF_*` flags, generated by `tools/gen_ast.py`. Nodes are built, printed (`repr` to three levels), reduced and replaced as in CPython. CPython's `ast.py` imports unmodified over it. | Deviation 37. |
 | `string`, `string.templatelib` | `string`'s constants, `capwords`, `Template` and `Formatter`; `string.templatelib` is CPython's `Lib/string/templatelib.py`, unmodified (`Template`, `Interpolation`, `convert`), over the types in `_templatelib` | |
@@ -315,20 +354,32 @@ function defined in Python.
 | `errno` | Every name of CPython 3.15's `errno` (Darwin's or Linux's values) and `errorcode` | |
 | `stat` | CPython 3.15's `Lib/stat.py`, unmodified | |
 | `codecs`, `_codecs` | CPython 3.15's `Lib/codecs.py`, unmodified, over loup-python's `_codecs`: `register`/`unregister`/`lookup` with CPython's name normalization and cache, `encode`/`decode`, `register_error`/`lookup_error` and the eight built-in handlers, and every codec function (UTF-8, UTF-7, UTF-16, UTF-32 with byte orders and `final`, ASCII, Latin-1, charmap with `charmap_build`'s `EncodingMap`, the escape codecs, `readbuffer_encode`) with CPython's results, errors and messages. `str.encode` and `bytes.decode` use the registry for encodings they do not convert natively. | Deviations 26 and 34. |
-| `encodings` | CPython 3.15's package, unmodified: `__init__`, `aliases`, the UTF-8, UTF-8-SIG, UTF-7, UTF-16 and UTF-32 codecs, `ascii`, `latin_1`, `charmap`, `unicode_escape`, `raw_unicode_escape`, `undefined`, `rot_13`, `punycode` and `cp1252`. | The other 8-bit tables (`cp437`, `iso8859_2`, ...), the CJK codecs and the codecs that need `binascii` or `zlib` are not included (deviation 34). |
+| `encodings` | CPython 3.15's package, unmodified: `__init__`, `aliases`, the UTF-8, UTF-8-SIG, UTF-7, UTF-16 and UTF-32 codecs, `ascii`, `latin_1`, `charmap`, `unicode_escape`, `raw_unicode_escape`, `undefined`, `rot_13`, `punycode` and `cp1252`. The other 8-bit tables (`cp437`, `iso8859_2`, ...) come from CPython's library on disk. | The CJK codecs and the codecs that need `binascii` or `zlib` do not work (deviation 34). |
 | `weakref`, `_weakref` | `ref`, `proxy` (forwarding attributes and every operator), `getweakrefcount`, `getweakrefs`, the reference and proxy types, `WeakMethod`, `KeyedRef`, `WeakValueDictionary`, `WeakKeyDictionary`, `WeakSet`, `finalize`. Weak references are refused for the types CPython refuses them for. CPython's own `weakref` and `_weakrefset` import unmodified over `_weakref`. | References never expire (deviation 27). |
 | `atexit` | `register`, `unregister`; the functions run last-first when the main module ends, after `sys.exit` or an uncaught exception | An exception in one prints its last line, not a full traceback. |
-| `_thread` | `allocate_lock`, `LockType`, `RLock`, `get_ident`, `get_native_id`, `_local`, `TIMEOUT_MAX`, `stack_size` | One thread (deviation 29). |
-| `io` | `StringIO`, `BytesIO`, `TextIOWrapper`, `BufferedReader`, `BufferedWriter`, `BufferedRandom` (from `open`), `UnsupportedOperation` | `seek` only to 0; `tell` is 0. |
+| `_thread` | `allocate_lock`, `LockType`, `RLock`, `get_ident`, `get_native_id`, `_local`, `TIMEOUT_MAX`, `stack_size`, and what CPython's `threading` needs (`_ThreadHandle`, `_make_thread_handle`, `_shutdown`, `set_name`, `_excepthook`, `_ExceptHookArgs`), so it imports | One thread (deviation 29). |
+| `importlib` | `import_module` (with CPython's checks and messages), `reload`, `invalidate_caches`, `__import__` | loup-python's own (deviation 39). `reload` runs the module's source again from its `__file__` (or the embedded source) in the same module, without searching for it anew. |
+| `io`, `_io` | `io` is CPython 3.15's `Lib/io.py`, unmodified, over `_io`, which is CPython's `Lib/_pyio.py` adapted (lib/_io.py's docstring lists the changes): `open()` and `open_code()` with every mode, `buffering`, `encoding`, `errors`, `newline`, `closefd` and `opener`; `FileIO` over the file descriptors of `posix`; `BufferedReader`, `BufferedWriter`, `BufferedRandom` and `BufferedRWPair`; `TextIOWrapper` with seek, tell, `reconfigure` and universal newlines; `StringIO` (after Modules/_io/stringio.c), `BytesIO`, `IncrementalNewlineDecoder` and `text_encoding`; the ABCs `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase`, with the classes registered. Errors give the C module's messages. `open` is `builtins.open`. | Deviation 40. |
+| `contextvars`, `_contextvars` | CPython 3.15's `Lib/contextvars.py`, unmodified, over `_contextvars` (after Python/context.c): `ContextVar` (`get`, `set`, `reset`), `Token` (`var`, `old_value`, `MISSING`, and as a context manager), `Context` (a mapping, `run`, `copy`) and `copy_context`, with CPython's errors. | One thread, so one current context. `hash()` of a Context names the type `Context` in its error. |
+| `_collections_abc` | The same classes as `collections.abc` (loup-python defines the ABCs there), for the CPython modules that import `_collections_abc` | |
+| `importlib.util`, `importlib.machinery` | loup-python's own, over its import system: `find_spec` (a module already imported gets a spec made from its `__file__` and `__path__`), `module_from_spec`, `spec_from_file_location`, `spec_from_loader`, `resolve_name`, `decode_source`, `cache_from_source`, `source_from_cache`, `MAGIC_NUMBER`; `ModuleSpec` (CPython's), `BuiltinImporter`, `FrozenImporter`, `PathFinder`, `FileFinder`, `SourceFileLoader`, `EmbeddedLoader` (loup-python's own modules), `NamespaceLoader`, the suffix lists | Deviation 39. No `LazyLoader` or `source_hash`. |
+| `_tokenize` | `TokenizerIter`, so CPython's `tokenize` works: CPython 3.11's pure-Python tokenizer under the C module's interface, with 3.14's `t` prefixes | An f-string or t-string is one STRING token (3.12+ gives FSTRING_START, FSTRING_MIDDLE and FSTRING_END). |
+| `_opcode` | CPython 3.15's tables (`has_arg`, `has_const`, ..., the intrinsic and binary operator names), generated by `tools/gen_opcode.py`, so CPython's `opcode`, `dis` and `inspect` import | They describe CPython's bytecode, not loup-python's: `stack_effect()` raises `ValueError`. |
+| `_signal` | CPython's API over a table of handlers: `signal`, `getsignal`, `raise_signal`, `strsignal`, `valid_signals`, `default_int_handler`, `siginterrupt`, `set_wakeup_fd`, `pthread_sigmask`, `pthread_kill`, the constants (Darwin's, or Linux's) | Deviation 43. |
+| `_imp` | What importlib and `test.support` call: the import lock (a no-op with one thread), `is_builtin`, `create_builtin`, the frozen-module calls (there are none), `extension_suffixes` (`[]`) | |
+| `time` (calendar side), `_time` | `struct_time`, `gmtime`, `localtime`, `mktime`, `asctime`, `ctime`, `strftime`, `strptime` (CPython's `_strptime`), `timezone`, `altzone`, `daylight`, `tzname`, `tzset`, `thread_time`, `get_clock_info`, in `lib/_time.py`, which `time` loads on first use. `localtime`, `mktime` and `strftime` call the C library. | Under `loup run` local time is UTC and `strftime` is written in Python for the C locale. |
+| `BaseExceptionGroup`, `ExceptionGroup` | Builtins (lib/_exceptiongroup.py, loaded when first named): construction with CPython's checks, `message`, `exceptions`, `split`, `subgroup`, `derive` | No `except*` (deviation 1); an uncaught group prints as one line, not as CPython's tree. |
 
-Importing any other standard library module raises `ModuleNotFoundError`.
+Other standard library modules come from CPython's library on disk
+(section 1) when it is installed, and raise `ModuleNotFoundError` when it is
+not. [stdlib-modules.md](stdlib-modules.md) says which of them work.
 
 ## 6. Deviations
 
 The complete list of known differences from CPython 3.15. Sections 2.2 and 5.2
 give the details.
 
-1. No `except*`.
+1. No `except*`, so no `ExceptionGroup` or `BaseExceptionGroup`.
 2. A class namespace has no `__classdictcell__` or `__classcell__` (CPython
    3.14 passes these cells to `__prepare__` namespaces and `type.__new__`),
    and no `__annotate_func__` (PEP 649). On a class, `getattr(C, name)`
@@ -426,8 +477,9 @@ give the details.
     each frame gives a new `f_globals` dict (deviation 24).
 29. There is one thread. `_thread` locks work, `_thread.start_new_thread`
     raises `RuntimeError`, and acquiring a held lock without a timeout
-    raises `RuntimeError` instead of blocking forever. There is no
-    `threading` module yet.
+    raises `RuntimeError` instead of blocking forever. CPython's
+    `threading` (from the library on disk) imports and works for the main
+    thread; `Thread.start()` raises `RuntimeError`.
 30. Under `loup run`, which cannot call the C library, a script given by a
     relative path is found from the `PWD` environment variable, and so is
     `os.getcwd()`; `posix.chdir`, `symlink` and `link` raise `OSError`.
@@ -453,9 +505,10 @@ give the details.
     imports and more). `sys.flags` holds CPython's defaults, with
     `hash_randomization` 0 (deviation in section 3: `str` hashes are not
     randomized).
-34. `encodings` holds the codecs listed in section 5.2; the others raise
-    `LookupError` until CPython's library ships as files (stdlib-plan.md,
-    section 6). The codec registry is set up when it is first used rather
+34. `encodings` holds the codecs listed in section 5.2. The other 8-bit
+    codecs come from CPython's library on disk (section 1), and raise
+    `LookupError` without it; the CJK codecs and those needing `binascii`
+    or `zlib` fail. The codec registry is set up when it is first used rather
     than at startup, so `encodings` is not in `sys.modules` before then.
 35. `_loup` is loup-python's own module (section 5.1), listed in
     `sys.builtin_module_names`.
@@ -474,3 +527,52 @@ give the details.
     arguments: 'path' and 'flags'"), not Argument Clinic's ("open()
     missing required argument 'path' (pos 1)"). `_codecs` gives Argument
     Clinic's.
+39. The import system is loup-python's own, not importlib's. Modules have
+    no `__spec__`, `__loader__` or `__cached__` (except those made with
+    `types.ModuleType`, which have CPython's `None` values, and those
+    loaded through `importlib.util`), and there is no `sys.meta_path`,
+    `sys.path_hooks` or `sys.path_importer_cache`. `importlib`,
+    `importlib.util` and `importlib.machinery` are loup-python's own, over
+    its import system, and `_imp` is a shim; CPython's
+    `importlib.metadata` and `importlib.resources` do not import. A
+    namespace package's `__path__` is a list (CPython's is a
+    `_NamespacePath`). Zip files in `sys.path` are not searched, and
+    `sys.path` has no `python315.zip` or `lib-dynload` entry. Only
+    `$PYTHONPATH` and `$PYTHONHOME` are read: there are no command-line
+    options (`-I`, `-E`, `-S`, `-m`, `-c`) and no `site` module. A subclass
+    of `types.ModuleType` cannot be instantiated. The cache files are
+    loup-python's own (`.lpc`, a syntax tree rather than bytecode):
+    `py_compile`, `compileall` and `importlib.util.cache_from_source` know
+    only `.pyc` files.
+40. `io`: the standard streams `sys.stdin`, `sys.stdout` and `sys.stderr`
+    are loup-python's own objects, which print as CPython's
+    `<_io.TextIOWrapper name='<stdout>' ...>` but are not instances of
+    `io.TextIOWrapper` or `io.TextIOBase`, have no `buffer`, and cannot
+    seek. Files are Python objects (CPython's `_pyio`), so file I/O is
+    slower than CPython's C, and importing `_io` takes about 2 ms (5 ms
+    with `posix`) on a program's first `open()`. A UTF-8 text file decoded
+    in pieces reports an invalid byte sequence that is cut at a piece's
+    end one read later than CPython. Streams are never finalized: a file
+    left open is flushed and closed at exit, after the atexit handlers
+    (CPython closes it as soon as it is garbage).
+41. `sys.excepthook` exists and is called for an uncaught exception when
+    the program replaces it, but with `None` for the traceback (there are
+    no traceback objects), and the builtin one prints only the
+    exception's last line when called directly.
+42. `sys.settrace` and `sys.setprofile` keep the function they are given
+    (`gettrace`, `getprofile`), but loup-python calls no trace or profile
+    function. `sys.getrefcount` returns 2. `sys.meta_path`,
+    `sys.path_hooks` and `sys.path_importer_cache` do not exist (deviation
+    39), and `sys.implementation.name` is `loup_python`, so CPython's tests
+    marked `@cpython_only` are skipped.
+43. Signals: Python code's handlers run only for signals the program
+    raises itself (`signal.raise_signal`, `signal.pthread_kill` to the main
+    thread). loup-python installs no C handler, so a signal from outside
+    gets the system's default action: Ctrl-C ends the program without a
+    `KeyboardInterrupt`. `alarm`, `pause`, `setitimer` (with a timer) and
+    `sigwait` raise `NotImplementedError`.
+44. `type.__flags__` has CPython's bits for a plain class (`0x561c` for a
+    user class, `0x1502` for a builtin), the subclass bits and
+    `Py_TPFLAGS_IS_ABSTRACT`, but not every bit CPython sets for builtin
+    types. A class's `__annotations__` is the class's own dict, `{}` when it
+    has none (as in 3.14), but a class has no `__annotate__` function.

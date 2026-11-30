@@ -1,0 +1,87 @@
+True <built-in function open> 131072 2 (<class 'OSError'>, <class 'ValueError'>)
+(<class 'io.IOBase'>, <class '_io._IOBase'>, <class 'object'>) (<class '_io.TextIOWrapper'>, <class '_io._TextIOBase'>, <class '_io._IOBase'>, <class 'object'>) (<class '_io.StringIO'>, <class '_io._TextIOBase'>, <class '_io._IOBase'>, <class 'object'>) (<class '_io.FileIO'>, <class '_io._RawIOBase'>, <class '_io._IOBase'>, <class 'object'>)
+<_io.TextIOWrapper name='<root>/text.txt' mode='w' encoding='utf-8'> <_io.BufferedWriter name='<root>/text.txt'> <_io.FileIO name='<root>/text.txt' mode='wb' closefd=True>
+utf-8 strict False None w True False
+False True True False True
+23 23
+True
+'first line\nsecond line\nprinted 1\na\nb\n'
+'first line\n' 11 'second' 17 [' line\n', 'printed 1\n', 'a\n', 'b\n']
+['first line\n', 'second line\n', 'printed 1\n', 'a\n', 'b\n'] ''
+True 0 'first' 37
+'first'
+['FIRST line', 'second line', 'printed 1', 'a', 'b', 'appended']
+'rewritten' 4 0 'rewr'
+x on existing -> FileExistsError [Errno 17] File exists: '<root>/text.txt'
+new
+b'caf\xc3\xa9 \xe2\x82\xac\n'
+'caf\xc3\xa9 \xe2\x82\xac\n' latin-1
+b'caf\xe9\n'
+ascii strict -> UnicodeEncodeError 'ascii' codec can't encode character '\xe9' in position 0: ordinal not in range(128)
+b'caf?'
+bad utf-8 -> UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+'one\ntwo\nthree\nfour' ('\r', '\n', '\r\n')
+['one\r\n', 'two\r', 'three\n', 'four']
+['one\r\n', 'two\rthree\nfour']
+b'x\r\ny\r\n'
+b'x\ny\r\n'
+<_io.BufferedWriter name='<root>/text.txt'> 9 4 wb
+BufferedReader b'\x00\x01' 2 b'bin' b'bin' b'ary\n' b'more'
+9 b'more' 1 1
+5 bytearray(b'\x01bina')
+BufferedRandom b'\x00\x01b' 0 2 0 b'XYbinary\nmore'
+FileIO <_io.FileIO name='<root>/text.txt' mode='rb' closefd=True> b'XYb' b'inary\nmore' b''
+b'XYbinary\nmore!'
+<_io.FileIO name='<root>/text.txt' mode='rb' closefd=True> rb True b'XYbinary\nmore!' None True
+True b'XY'
+b''
+'XYbi'
+closed fd -> OSError [Errno 9] Bad file descriptor
+missing file -> FileNotFoundError [Errno 2] No such file or directory: '<root>/nope.txt'
+directory -> IsADirectoryError [Errno 21] Is a directory: '<root>'
+bad mode -> ValueError must have exactly one of create/read/write/append mode
+bad mode char -> ValueError invalid mode: 'q'
+binary encoding -> ValueError binary mode doesn't take an encoding argument
+binary newline -> ValueError binary mode doesn't take a newline argument
+unbuffered text -> ValueError can't have unbuffered text I/O
+bad newline -> ValueError illegal newline value: x
+unknown encoding -> LookupError unknown encoding: no-such-codec
+bad file -> TypeError expected str, bytes or os.PathLike object, not float
+read closed -> ValueError I/O operation on closed file.
+write read-only -> UnsupportedOperation not writable
+read write-only -> UnsupportedOperation not readable
+str to binary -> TypeError a bytes-like object is required, not 'str'
+bytes to text -> TypeError write() argument must be str, not bytes
+fileno StringIO -> UnsupportedOperation fileno
+seek StringIO -> OSError Can't do nonzero cur-relative seeks
+first
+ 6 sec ['ond\n', 'third'] ''
+0 5 FIRST
+second
+third
+18 7 ['FIRST', 'second', 'third', 'fourth']
+5 FIRST 25 8 1 'FIRST\x00\x00\x00!'
+True True True False None None False None
+closed StringIO -> ValueError I/O operation on closed file
+None 'a\nb\nc\nd' ['a\n', 'b\n', 'c\n', 'd'] ('\r', '\n', '\r\n')
+'' 'a\nb\r\nc\rd' ['a\n', 'b\r\n', 'c\r', 'd'] ('\r', '\n', '\r\n')
+'\n' 'a\nb\r\nc\rd' ['a\n', 'b\r\n', 'c\rd'] None
+'\r' 'a\rb\r\rc\rd' ['a\r', 'b\r', '\r', 'c\r', 'd'] None
+'\r\n' 'a\r\nb\r\r\nc\rd' ['a\r\n', 'b\r\r\n', 'c\rd'] None
+['x\n', 'y\n'] True
+in with
+True
+b'hel' b'lo\n' 6 b'world' 0 b'he' b'hello\nworld'
+11 1 b'hello\nworld!' b'hello\nworld!' 5 b'hello'
+3 bytearray(b'ell') True True True
+b'wrapped \xc3\xa9\n' True
+True True True True True True False
+True True utf-8 latin-1
+BufferedReader b'XY'
+'a' '\nb' 
+
+['a', '-', '1', '!\n', '<flush>']
+'captured 2\n' <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'> utf-8 surrogateescape backslashreplace
+True <built-in function excepthook>
+False
+--- exit 0

@@ -15,7 +15,6 @@
     set under `loup run`, and fchmod() changes nothing.
 """
 
-import builtins
 import sys
 import _os
 
@@ -82,13 +81,12 @@ class _OpenFile:
         return result
 
     def contents(self) -> bytes:
-        with builtins.open(self.path, "rb") as fh:
-            data = fh.read()
+        # Not through open(), which is io's, over these descriptors.
+        data = _os.read_file(self.path)
         return data
 
     def store(self, data: bytes) -> None:
-        with builtins.open(self.path, "wb") as fh:
-            fh.write(data)
+        _os.write_file(self.path, data)
         return
 
 

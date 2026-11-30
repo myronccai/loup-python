@@ -407,7 +407,7 @@ parsed.
 ## Modules
 
 `importModule(name)` returns `sys.modules[name]` if present. Otherwise
-`loadModule` tries three places in order:
+`loadModule` finds it as CPython's `PathFinder` does:
 
 1. a **native module** written in Loup (`Builtins.nativeModule`): first a
    Loup extension module listed in `src/ext/extensions.txt` (see "Loup
@@ -417,10 +417,31 @@ parsed.
    `_regex` and `_loup` (`sys.builtin_module_names` also names `posix`,
    which is `lib/posix.py` over `_os`, because CPython's `os` looks for it
    there);
-2. `<script dir>/name.py` or `<script dir>/name/__init__.py`;
-3. the **embedded library**: `libSource(name)` from `src/pylib.loup`, which
-   holds the text of `lib/name.py` or `lib/name/__init__.py`. Its
-   `__file__` is reported as `<lib>/...`.
+2. otherwise each entry of the **search path**, in order: `sys.path` for a
+   top-level module (`sysPathEntries`; before `sys` is first imported, its
+   starting value, `Builtins.defaultSysPath`), the package's `__path__`
+   for a submodule. An entry is a directory holding `name.py`, or
+   `name/__init__.py` (a package). A directory `name` with neither is
+   kept as a portion of a namespace package (PEP 420), made only if no
+   later entry has a module (`namespacePackage`).
+
+The **embedded library** stands at the library directory's entry of
+`sys.path` (`Builtins.stdlibPath`, normally the last one; or after the
+last entry when it is missing). There `embeddedModule` runs
+`libSource(name)` from `src/pylib.loup`, which holds the text of
+`lib/name.py` or `lib/name/__init__.py`, with `__file__` reported as
+`<lib>/...`. An embedded package's `__path__` is `<lib>/pkg`: for that
+entry the embedded submodule comes first, then CPython's files in
+`<library dir>/pkg`. So the script's directory and `$PYTHONPATH` shadow
+loup-python's own modules, and those shadow CPython's files.
+
+`stdlibPath` is `<prefix>/lib/loup-python3.15`, where
+`tools/install_stdlib.py` copies CPython's library. The prefix is
+`$PYTHONHOME`, else the directory above the executable's; a development
+build (`build/loup-python`) uses `build/lib/loup-python3.15` when only that
+one holds the library (its landmark is `os.py`, as for CPython). `loup run`
+has no executable path, so there the library needs `$PYTHONHOME`, which
+`bin/loup-python` sets to `build/` when the build tree has the library.
 
 `execModuleSource` parses the source and runs it in a fresh module scope. It
 sets `__name__`, `__file__`, `__package__` and `__path__`, and registers the
@@ -472,11 +493,49 @@ The lexer scans f-string and t-string bodies with `stringBodyEnd` and
 can hold strings that reuse the outer quote (PEP 701). `parseFString`'s
 `scanFieldExpr` skips nested strings with the same scanner.
 
+**Files.** `open()` is `_io.open` from `lib/_io.py` (CPython's `_pyio`,
+adapted), under CPython's own `io.py`; the builtin `open` imports `_io` on
+first use (`Builtins.bOpen`), and `_io` then makes its `open` the builtin.
+`FileIO` calls `posix`'s descriptor functions. Only the standard streams
+are native: `mkFile` objects of class `TextIOWrapper`, which `print()`,
+`input()` and `fileMethod` serve without Python code. `print()` writes to
+`sys.stdout` as the program left it (`Builtins.stdoutTarget`).
+
 Library modules are Python, so most of the standard library can be ported
 from CPython almost as is. Write the speed-critical cores natively instead,
 as private modules (`_regex`, `_random`), and keep the public API in Python.
 `re` is the model: `lib/re/__init__.py` holds `Pattern`, `Match` and the
 module functions, and `_regex.compile/exec/scan/subst` do the matching.
+
+## The module cache
+
+`Interp.parseCached` gives an imported module's syntax tree, read from its
+cache file when that one is current, else parsed, with the file then
+written, as CPython does with `.pyc` files. The main script is not cached.
+- **Where.** A source file's cache is `<dir>/__pycache__/<name>.loup-python-315.lpc`,
+  or `<sys.pycache_prefix><dir>/<name>.loup-python-315.lpc`. An embedded
+  module's is `<library dir>/__pycache__/<module>.embedded.loup-python-315.lpc`
+  (none when the library directory is missing). Nothing is written when
+  `sys.dont_write_bytecode` is true. Writes go through a temporary file and
+  a rename, and their failures are ignored.
+- **Key.** The file starts with a key that must match: `CODEC_VERSION`
+  (a fingerprint of `src/ast.loup`), the executable's size and
+  modification time (any rebuild changes them), and the source file's
+  size and modification time (`embedded` for embedded modules). Under
+  `loup run` there is no executable to stat, so there is no cache.
+- **Format.** `src/astcodec.loup`, generated from `src/ast.loup` by
+  `tools/gen_astcodec.py`: the magic `LPYC` and a format byte, the key, a
+  string table, then the statements, each variant as its index and its
+  fields in declaration order (varints, string-table indexes, list
+  lengths, option flags). `FuncDef`'s and `ClassDef`'s fields are listed in
+  the tool, which fails when a new field is not. `AstReader` checks every
+  read against the end of the data, so a damaged file decodes as `None`
+  and the module is parsed instead.
+- **Cost.** Decoding takes about a seventh of the time parsing does;
+  `import typing, dataclasses, enum, collections` drops from 43 ms to
+  17.5 ms.
+
+Run `python3 tools/gen_astcodec.py` after any change to `src/ast.loup`.
 
 ## Loup extension modules
 

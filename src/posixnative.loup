@@ -25,6 +25,7 @@
 ## target (usersguide/loup-notes.md #27).
 
 from io.fs import (readBytes, writeBytes);
+from system.text import (toBytes);
 
 @symbol("malloc") extern native "c" func cMalloc(n: int): int;
 @symbol("creat") extern native "c" func cCreat(path: string, mode: int32): int32;
@@ -80,6 +81,10 @@ from io.fs import (readBytes, writeBytes);
 @symbol("ioctl") extern native "c" func cIoctl(fd: int32, request: int): int32;
 @symbol("fcntl") extern native "c" func cFcntl(fd: int32, cmd: int32): int32;
 @symbol("utimensat") extern native "c" func cUtimensat(dirFd: int32, path: string, times: int, flags: int32): int32;
+@symbol("localtime_r") extern native "c" func cLocaltimeR(clock: int, result: int): int;
+@symbol("mktime") extern native "c" func cMktime(tm: int): int;
+@symbol("strftime") extern native "c" func cStrftime(out: int, max: int, fmt: string, tm: int): int;
+@symbol("tzset") extern native "c" func cTzset(): void;
 
 ## The size of the scratch buffer C calls write into.
 const SCRATCH: int = 4096;
@@ -587,6 +592,111 @@ pub class PosixNative {
     }
 
     ## uname(): [sysname, nodename, release, version, machine].
+    # ------------------------------------------------------------ time
+
+    ## localtime_r() of secs, as time.localtime gives it: [year, month,
+    ## mday, hour, minute, second, weekday (Monday 0), yday (from 1), isdst,
+    ## gmtoff] and the zone name; ([], "") when it fails. Darwin's struct tm
+    ## is nine ints, then tm_gmtoff at 40 and tm_zone at 48 (56 bytes).
+    pub modifier func localTime(secs: int): (list[int], string) {
+        if (!this.poke(this.buf, bytesFromInts(le64Bytes(secs)))) {
+            return ([], "");
+        }
+        let tm = this.buf + 64;
+        if (cLocaltimeR(this.buf, tm) == 0) {
+            return ([], "");
+        }
+        let b = this.read(tm, 56);
+        let zonePtr = le64(b, 48);
+        let zone = if (zonePtr == 0) { "" } else { this.readString(zonePtr) };
+        let fields = [les32(b, 20) + 1900, les32(b, 16) + 1, les32(b, 12), les32(b, 8), les32(b, 4), les32(b, 0),
+            (les32(b, 24) + 6) % 7, les32(b, 28) + 1, les32(b, 32), le64(b, 40)];
+        return (fields, zone);
+    }
+
+    ## Writes a struct tm for time.mktime and time.strftime at p: fields as
+    ## time.struct_time has them (year, month, mday, hour, minute, second,
+    ## weekday, yday, isdst, gmtoff), tmWday the C weekday (Sunday 0, or -1),
+    ## zone the address of a C string or 0.
+    modifier func pokeTm(p: int, fields: list[int], tmWday: int, zone: int): bool {
+        var out: list[int] = [];
+        let tmVals = [fields[5], fields[4], fields[3], fields[2], fields[1] - 1, fields[0] - 1900,
+            tmWday, fields[7] - 1, fields[8]];
+        for (v in tmVals) {
+            let le = le64Bytes(v);
+            var k = 0;
+            while (k < 4) {
+                out.push(le[k]);
+                k += 1;
+            }
+        }
+        for (z in [0, 0, 0, 0]) {
+            out.push(z);
+        }
+        for (v in le64Bytes(fields[9])) {
+            out.push(v);
+        }
+        for (v in le64Bytes(zone)) {
+            out.push(v);
+        }
+        return this.poke(p, bytesFromInts(out));
+    }
+
+    ## mktime() of the fields (see pokeTm), with tm_wday set to -1 first as
+    ## CPython does: None when mktime() fails (tm_wday still -1).
+    pub modifier func makeTime(fields: list[int]): Option[int] {
+        let tm = this.buf + 64;
+        if (!this.pokeTm(tm, fields, -1, 0)) {
+            return None;
+        }
+        let t = cMktime(tm);
+        let b = this.read(tm, 56);
+        if (les32(b, 24) == -1) {
+            return None;
+        }
+        return Some(t);
+    }
+
+    ## strftime() of fields (see pokeTm) in the C locale, with the zone
+    ## name for %Z; None when the result does not fit.
+    pub modifier func formatTime(fmt: string, fields: list[int], zone: string): Option[string] {
+        let tm = this.buf + 64;
+        let zoneAt = this.buf + 256;
+        var zb: list[int] = [];
+        let zoneBytes = toBytes(zone);
+        var k = 0;
+        while (k < zoneBytes.length() and k < 200) {
+            zb.push(zoneBytes[k]);
+            k += 1;
+        }
+        zb.push(0);
+        let wday = if (fields[6] == 6) { 0 } else { fields[6] + 1 };
+        if (!this.poke(zoneAt, bytesFromInts(zb)) or !this.pokeTm(tm, fields, wday, zoneAt)) {
+            return None;
+        }
+        # As CPython: a bigger buffer until the result fits, or the buffer
+        # is 256 times the format (then the result is "").
+        var size = 3500;
+        var out = this.buf + 512;
+        while (true) {
+            let n = cStrftime(out, size, fmt, tm);
+            if (n > 0 or size >= 256 * fmt.len()) {
+                return Some(this.read(out, n).decode());
+            }
+            size = size * 8;
+            out = this.bufFor(size);
+            if (out == 0) {
+                return None;
+            }
+        }
+        return None;
+    }
+
+    ## tzset(): rereads the TZ environment variable.
+    pub modifier func resetTimezone(): void {
+        cTzset();
+    }
+
     pub modifier func unameFields(): list[string] {
         let rc = cUname(this.buf) as int;
         if (rc < 0) {

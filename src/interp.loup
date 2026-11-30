@@ -28,6 +28,8 @@ from runtime import (PyExc, Flow);
 from builtins import (Builtins);
 from strutil import (strRepr, asciiRepr, asciiEscape, stripChars, intText);
 from pylib import (libSource, libPackages);
+from io.fs import (isFile, isDir, readBytes, writeBytes, rename, createDir);
+from astcodec import (encodeModule, decodeModule, CODEC_VERSION);
 from compiler import (compileFunction, compileModule, compileGenFunction, compileGenExp, BINOP_INPLACE,
     OPC_YIELD_FROM);
 
@@ -377,16 +379,30 @@ pub class Interp : Builtins {
             None => {},
         }
         var location = "unknown location";
+        var path = Value.VNone;
         match this.getAttrOpt(mod, "__file__") {
             Some(f) => {
                 match f {
-                    Value.VStr(fs) => { location = fs; },
+                    Value.VStr(fs) => {
+                        location = fs;
+                        path = f;
+                    },
                     _ => {},
                 }
             },
             None => {},
         }
-        return this.raiseErr("ImportError", i"cannot import name {$ strRepr(name) $} from {$ strRepr(module) $} ({$ location $})");
+        # As CPython: the error's name is the module, name_from the name.
+        let e = this.makeExc("ImportError", i"cannot import name {$ strRepr(name) $} from {$ strRepr(module) $} ({$ location $})");
+        match e {
+            Value.VInst(o) => {
+                o.setAttr("name", Value.VStr(s_ = module));
+                o.setAttr("path", path);
+                o.setAttr("name_from", Value.VStr(s_ = name));
+            },
+            _ => {},
+        }
+        return this.raiseValue(e);
     }
 
     pub safe modifier func execBlock(stmts: list[Stmt], scope: Scope): Flow {
@@ -1371,6 +1387,20 @@ pub class Interp : Builtins {
         if (name == ".templatelib") {
             return this.importModule("_templatelib");
         }
+        if (name == "ExceptionGroup" or name == "BaseExceptionGroup") {
+            # Builtins written in Python (lib/_exceptiongroup.py), loaded the
+            # first time a program names one.
+            let groups = this.importModule("_exceptiongroup");
+            for (gn in ["BaseExceptionGroup", "ExceptionGroup"]) {
+                let cls = this.getAttr(groups, gn);
+                this.builtinsDict[gn] = cls;
+                match this.loadedModule("builtins") {
+                    Some(bm) => { this.setAttr(bm, gn, cls); },
+                    None => {},
+                }
+            }
+            return this.builtinsDict[name];
+        }
         return this.raiseErr("NameError", i"name '{$ name $}' is not defined");
     }
 
@@ -1820,6 +1850,28 @@ pub class Interp : Builtins {
     }
 
     pub safe modifier func recordAnnotation(name: string, annv: Value, scope: Scope): void {
+        # A class body run in a metaclass's __prepare__ namespace keeps its
+        # annotations there, as every other name it binds.
+        if (scope.kind == SC_CLASS) {
+            match scope.nsMap {
+                Value.VNone => {},
+                _ => {
+                    let key = Value.VStr(s_ = "__annotations__");
+                    var ann = Value.VNone;
+                    try {
+                        ann = this.getItem(scope.nsMap, key);
+                    } catch (PyExc as e) {
+                        if (!this.excIs(e.pyval, "KeyError")) {
+                            throw e;
+                        }
+                        ann = Value.VDict(o_ = this.newDict());
+                        this.setItem(scope.nsMap, key, ann);
+                    }
+                    this.setItem(ann, Value.VStr(s_ = name), annv);
+                    return;
+                },
+            }
+        }
         match vget(scope.vars, "__annotations__") {
             Some(av) => {
                 match av {
@@ -2720,6 +2772,12 @@ pub class Interp : Builtins {
         } catch (SyntaxErr as se) {
             return this.raiseValue(this.syntaxErrorValue(se.message, se.line, filename));
         }
+        if ((env("LOUP_PYTHON_CACHE_CHECK") ?? "") != "") {
+            match mod {
+                Some(m) => { this.checkCodec(m.body, filename); },
+                None => {},
+            }
+        }
         if (mode == "eval") {
             var single = false;
             match mod {
@@ -2806,6 +2864,7 @@ pub class Interp : Builtins {
             _ => { src = this.strOf(pargs[0], i"{$ name $}() arg 1"); },
         }
         var target = scope;
+        var defaultName = false;
         var nsDicts: list[PyDict] = [];
         var k = 1;
         while (k < pargs.len()) {
@@ -2827,6 +2886,13 @@ pub class Interp : Builtins {
             k += 1;
         }
         if (nsDicts.len() > 0) {
+            # As CPython: globals without __builtins__ get the builtins dict.
+            var globalsDict = nsDicts[0];
+            let bkey = Value.VStr(s_ = "__builtins__");
+            match this.dictGet(globalsDict, bkey) {
+                Some(_) => {},
+                None => { this.dictSet(edits: globalsDict, bkey, this.builtinsDictValue()); },
+            }
             let ns = Scope(SC_MODULE, None, None, None, None);
             for (d in nsDicts) {
                 for (slot in d.liveSlots()) {
@@ -2837,7 +2903,10 @@ pub class Interp : Builtins {
                 }
             }
             if (!ns.vars.contains_key("__name__")) {
+                # Read through to builtins.__name__, as in CPython, but not
+                # added to the dict afterwards.
                 ns.setVar("__name__", Value.VStr(s_ = "builtins"));
+                defaultName = true;
             }
             target = ns;
         }
@@ -2867,6 +2936,16 @@ pub class Interp : Builtins {
         if (nsDicts.len() > 0) {
             var out = nsDicts[nsDicts.len() - 1];
             for ((key, val) in target.vars.entries()) {
+                if (defaultName and key == "__name__") {
+                    match val {
+                        Value.VStr(n) => {
+                            if (n == "builtins") {
+                                continue;
+                            }
+                        },
+                        _ => {},
+                    }
+                }
                 this.dictSet(edits: out, Value.VStr(s_ = key), val);
             }
         }
@@ -3821,6 +3900,31 @@ pub class Interp : Builtins {
         return false;
     }
 
+    ## The builtins namespace as a dict, made once: what exec() and eval()
+    ## put in globals that have no __builtins__.
+    pub safe modifier func builtinsDictValue(): Value {
+        match this.builtinsAsDict {
+            Some(d) => { return d; },
+            None => {},
+        }
+        let d = this.mkDict();
+        match d {
+            Value.VDict(pd) => {
+                var target = pd;
+                for ((k, v) in this.builtinsDict.entries()) {
+                    this.dictSet(edits: target, Value.VStr(s_ = k), v);
+                }
+            },
+            _ => {},
+        }
+        this.builtinsAsDict = Some(d);
+        return d;
+    }
+
+    pub safe modifier override func importNamed(name: string): Value {
+        return this.importModule(name);
+    }
+
     pub safe modifier override func codecFallback(fname: string, args: list[Value]): Value {
         let codecs = this.importModule("_codecs");
         let function = this.getAttr(codecs, fname);
@@ -3878,23 +3982,208 @@ pub class Interp : Builtins {
             },
             None => {},
         }
+        # As CPython's PathFinder: a top-level module is searched for along
+        # sys.path, a submodule along its package's __path__.
+        let dot = name.lastIndexOf(".");
+        let topLevel = dot < 0;
+        var entries: list[string] = [];
+        var last = name;
+        if (topLevel) {
+            entries = this.sysPathEntries();
+        } else {
+            let parentName = name.slice(0, dot);
+            last = name.slice(dot + 1, name.len());
+            let parent = this.importModule(parentName);
+            match this.getAttrOpt(parent, "__path__") {
+                Some(p) => {
+                    for (item in this.toList(p)) {
+                        match item {
+                            Value.VStr(s) => { entries.push(s); },
+                            _ => {},
+                        }
+                    }
+                },
+                None => {
+                    return this.raiseNoModule(name, i"No module named {$ strRepr(name) $}; {$ strRepr(parentName) $} is not a package");
+                },
+            }
+        }
+        let (kind, location, portions) = this.locateIn(name, entries);
+        if (kind == "embedded") {
+            match this.embeddedModule(name) {
+                Some(m) => { return m; },
+                None => {},
+            }
+        }
+        if (kind == "source") {
+            return this.execModuleSource(name, readText(location), location);
+        }
+        if (kind == "namespace") {
+            return this.namespacePackage(name, portions);
+        }
+        return this.raiseNoModule(name, i"No module named {$ strRepr(name) $}");
+    }
+
+    ## Where an import of name finds it along the given search path,
+    ## without running anything: ("embedded", its "<lib>/..." file name, []),
+    ## ("source", the file, []), ("namespace", "", the portions) or
+    ## ("", "", []). importlib.util.find_spec uses it too
+    ## (_loup.find_module).
+    ##
+    ## The embedded library stands where CPython's library directory is in
+    ## sys.path (or after the last entry when that one is missing), so the
+    ## script's directory and $PYTHONPATH shadow it, and it shadows
+    ## CPython's files. An embedded package's __path__ entry
+    ## ("<lib>/encodings") finds its embedded submodules first, then
+    ## CPython's files of that package.
+    pub safe modifier func locateIn(name: string, entries: list[string]): (string, string, list[string]) {
+        let topLevel = !name.contains(".");
+        let last = if (topLevel) { name } else { name.slice(name.lastIndexOf(".") + 1, name.len()) };
+        let lib = this.stdlibPath();
+        var embeddedTried = false;
+        var portions: list[string] = [];
+        for (entry in entries) {
+            var dir = entry;
+            if (entry.startsWith("<lib>/")) {
+                match libSource(name) {
+                    Some(_) => { return ("embedded", this.embeddedFile(name), []); },
+                    None => {},
+                }
+                if (lib == "") {
+                    continue;
+                }
+                dir = lib + entry.slice(5, entry.len());
+            } else if (topLevel and !embeddedTried and lib != "" and entry == lib) {
+                embeddedTried = true;
+                match libSource(name) {
+                    Some(_) => { return ("embedded", this.embeddedFile(name), []); },
+                    None => {},
+                }
+            }
+            if (dir == "") {
+                dir = ".";
+            }
+            let base = dir + "/" + last;
+            let file = base + ".py";
+            if (isFile(file)) {
+                return ("source", file, []);
+            }
+            let init = base + "/__init__.py";
+            if (isFile(init)) {
+                return ("source", init, []);
+            }
+            if (isDir(base)) {
+                portions.push(base);
+            }
+        }
+        if (topLevel and !embeddedTried) {
+            match libSource(name) {
+                Some(_) => { return ("embedded", this.embeddedFile(name), []); },
+                None => {},
+            }
+        }
+        if (portions.len() > 0) {
+            return ("namespace", "", portions);
+        }
+        return ("", "", []);
+    }
+
+    ## The file name an embedded module reports: <lib>/name.py, or
+    ## <lib>/name/__init__.py for a package.
+    pub safe modifier func embeddedFile(name: string): string {
         let rel = name.replace(".", "/");
-        let path1 = this.scriptDir + "/" + rel + ".py";
-        if (exists(path1)) {
-            return this.execModuleSource(name, readText(path1), path1);
+        let file = if (libPackages().contains(name)) { "<lib>/" + rel + "/__init__.py" } else { "<lib>/" + rel + ".py" };
+        return file;
+    }
+
+    ## _loup.find_module(name, path): (kind, location, portions) as
+    ## locateIn gives them, "builtin" for a native module; path is the
+    ## search path (sys.path when None).
+    pub safe modifier override func findModuleInfo(args: list[Value]): Value {
+        this.needArgs("find_module", args, 1, 2);
+        let name = this.strOf(args[0], "find_module() argument 1");
+        if (this.builtinModuleNames().contains(name)) {
+            return this.mkTuple([Value.VStr(s_ = "builtin"), Value.VNone, this.mkList([])]);
         }
-        let path2 = this.scriptDir + "/" + rel + "/__init__.py";
-        if (exists(path2)) {
-            return this.execModuleSource(name, readText(path2), path2);
+        var entries: list[string] = [];
+        let pathArg = if (args.len() > 1) { args[1] } else { Value.VNone };
+        match pathArg {
+            Value.VNone => { entries = this.sysPathEntries(); },
+            _ => {
+                for (item in this.toList(pathArg)) {
+                    match item {
+                        Value.VStr(entry) => { entries.push(entry); },
+                        _ => {},
+                    }
+                }
+            },
         }
-        match libSource(name) {
-            Some(src) => {
-                let libFile = if (libPackages().contains(name)) { "<lib>/" + rel + "/__init__.py" } else { "<lib>/" + rel + ".py" };
-                return this.execModuleSource(name, src, libFile);
+        let (kind, location, portions) = this.locateIn(name, entries);
+        var items: list[Value] = [];
+        for (portion in portions) {
+            items.push(Value.VStr(s_ = portion));
+        }
+        let loc = if (location == "") { Value.VNone } else { Value.VStr(s_ = location) };
+        return this.mkTuple([Value.VStr(s_ = kind), loc, this.mkList(items)]);
+    }
+
+    ## The search path of top-level imports: the strings of sys.path (other
+    ## items are skipped, as CPython does), or its starting value before
+    ## sys is first imported.
+    pub safe modifier func sysPathEntries(): list[string] {
+        match this.loadedModule("sys") {
+            Some(sys) => {
+                var entries: list[string] = [];
+                match this.getAttrOpt(sys, "path") {
+                    Some(p) => {
+                        for (item in this.toList(p)) {
+                            match item {
+                                Value.VStr(s) => { entries.push(s); },
+                                _ => {},
+                            }
+                        }
+                    },
+                    None => {},
+                }
+                return entries;
             },
             None => {},
         }
-        let e = this.makeExc("ModuleNotFoundError", i"No module named {$ strRepr(name) $}");
+        return this.defaultSysPath();
+    }
+
+    ## Runs the embedded library's module of that name, if there is one.
+    pub safe modifier func embeddedModule(name: string): Option[Value] {
+        match libSource(name) {
+            Some(src) => {
+                return Some(this.execModuleSource(name, src, this.embeddedFile(name)));
+            },
+            None => {},
+        }
+        return None;
+    }
+
+    ## A namespace package (PEP 420): directories of that name with no
+    ## __init__.py, found along the search path, make up its __path__.
+    pub safe modifier func namespacePackage(name: string, portions: list[string]): Value {
+        let sc = Scope(SC_MODULE, None, None, None, None);
+        sc.setVar("__name__", Value.VStr(s_ = name));
+        sc.setVar("__file__", Value.VNone);
+        sc.setVar("__doc__", Value.VNone);
+        sc.setVar("__package__", Value.VStr(s_ = name));
+        var items: list[Value] = [];
+        for (p in portions) {
+            items.push(Value.VStr(s_ = p));
+        }
+        sc.setVar("__path__", this.mkList(items));
+        let mv = Value.VModule(o_ = PyModule(this.newId(), name, sc));
+        this.registerModule(name, mv);
+        return mv;
+    }
+
+    ## Raises ModuleNotFoundError with its name attribute set.
+    pub safe modifier func raiseNoModule(name: string, message: string): Value {
+        let e = this.makeExc("ModuleNotFoundError", message);
         match e {
             Value.VInst(o) => { o.setAttr("name", Value.VStr(s_ = name)); },
             _ => {},
@@ -3921,7 +4210,7 @@ pub class Interp : Builtins {
         this.sources[filename] = src.split("\n");
         var parsed: Option[Module] = None;
         try {
-            parsed = Some(parseProgram(src, filename));
+            parsed = Some(if (name == "__main__") { parseProgram(src, filename) } else { this.parseCached(name, src, filename) });
         } catch (SyntaxErr as se) {
             let e = this.syntaxErrorValue(se.message, se.line, filename);
             var tb = this.traceback();
@@ -3977,7 +4266,201 @@ pub class Interp : Builtins {
         } finally {
             this.popFrame();
         }
+        # As CPython's import: the module is what sys.modules holds once its
+        # code has run, which the code may have replaced (decimal puts
+        # _pydecimal there).
+        if (name != "__main__") {
+            match this.loadedModule(name) {
+                Some(replaced) => { return replaced; },
+                None => {},
+            }
+        }
         return mv;
+    }
+
+    # ------------------------------------------------------- module cache
+
+    ## A module's syntax tree, from its cache file when that one is current,
+    ## else parsed (and the cache file written), as CPython does with
+    ## __pycache__/*.pyc. A file's cache is <dir>/__pycache__/<name>.
+    ## loup-python-315.lpc (or under sys.pycache_prefix); an embedded module's
+    ## is in the library directory's __pycache__. The key holds the codec
+    ## version, the executable's size and modification time, and the
+    ## source's; there is no cache under `loup run`.
+    pub safe modifier func parseCached(name: string, src: string, filename: string): Module {
+        let check = (env("LOUP_PYTHON_CACHE_CHECK") ?? "") != "";
+        let path = this.cachePath(name, filename);
+        let key = if (path == "") { "" } else { this.cacheKey(filename) };
+        if (key != "" and !check) {
+            var data: Option[bytes] = None;
+            try {
+                data = Some(readBytes(path));
+            } catch (IoError as e) {
+            }
+            match data {
+                Some(d) => {
+                    match decodeModule(d, key) {
+                        Some(body) => { return Module(body = body, filename = filename); },
+                        None => {},
+                    }
+                },
+                None => {},
+            }
+        }
+        let m = parseProgram(src, filename);
+        if (check) {
+            this.checkCodec(m.body, filename);
+        }
+        if (key != "" and !this.dontWriteBytecode()) {
+            match encodeModule(m.body, key) {
+                Some(b) => { this.writeCache(path, b); },
+                None => {},
+            }
+        }
+        return m;
+    }
+
+    ## LOUP_PYTHON_CACHE_CHECK: a tree encoded, decoded and encoded again
+    ## must give the same bytes, or the codec lost something.
+    pub safe modifier func checkCodec(body: list[Stmt], filename: string): void {
+        match encodeModule(body, "check") {
+            Some(first) => {
+                match decodeModule(first, "check") {
+                    Some(again) => {
+                        match encodeModule(again, "check") {
+                            Some(second) => {
+                                if (first != second) {
+                                    printErr(i"loup-python: cache codec changed the tree of {$ filename $}");
+                                }
+                            },
+                            None => { printErr(i"loup-python: cache codec cannot re-encode {$ filename $}"); },
+                        }
+                    },
+                    None => { printErr(i"loup-python: cache codec cannot decode {$ filename $}"); },
+                }
+            },
+            None => { printErr(i"loup-python: cache codec cannot encode {$ filename $}"); },
+        }
+    }
+
+    ## Where a module's cache file goes, or "" for none.
+    pub safe modifier func cachePath(name: string, filename: string): string {
+        if (!this.pn.available()) {
+            return "";
+        }
+        if (filename.startsWith("<lib>/")) {
+            let lib = this.stdlibPath();
+            if (lib == "" or !isDir(lib)) {
+                return "";
+            }
+            return this.cacheDirFor(lib) + "/" + name + ".embedded.loup-python-315.lpc";
+        }
+        if (!filename.endsWith(".py") or !filename.startsWith("/")) {
+            return "";
+        }
+        let slash = filename.lastIndexOf("/");
+        let dir = if (slash == 0) { "/" } else { filename.slice(0, slash) };
+        let stem = filename.slice(slash + 1, filename.len() - 3);
+        return this.cacheDirFor(dir) + "/" + stem + ".loup-python-315.lpc";
+    }
+
+    ## The directory holding the cache files of the sources in dir:
+    ## dir/__pycache__, or dir under sys.pycache_prefix.
+    pub safe modifier func cacheDirFor(dir: string): string {
+        let prefix = this.pycachePrefix();
+        if (prefix != "") {
+            return prefix + dir;
+        }
+        return dir + "/__pycache__";
+    }
+
+    ## sys.pycache_prefix ($PYTHONPYCACHEPREFIX), "" when it is None.
+    pub safe modifier func pycachePrefix(): string {
+        match this.loadedModule("sys") {
+            Some(sys) => {
+                match this.getAttrOpt(sys, "pycache_prefix") {
+                    Some(v) => {
+                        match v {
+                            Value.VStr(p) => { return p; },
+                            _ => { return ""; },
+                        }
+                    },
+                    None => { return ""; },
+                }
+            },
+            None => {},
+        }
+        return env("PYTHONPYCACHEPREFIX") ?? "";
+    }
+
+    ## sys.dont_write_bytecode ($PYTHONDONTWRITEBYTECODE).
+    pub safe modifier func dontWriteBytecode(): bool {
+        match this.loadedModule("sys") {
+            Some(sys) => {
+                match this.getAttrOpt(sys, "dont_write_bytecode") {
+                    Some(v) => { return this.truthy(v); },
+                    None => { return false; },
+                }
+            },
+            None => {},
+        }
+        return (env("PYTHONDONTWRITEBYTECODE") ?? "") != "";
+    }
+
+    ## The key a module's cache file must hold: the codec version, the
+    ## executable's size and modification time, and the source's ("" when a
+    ## stat fails).
+    pub safe modifier func cacheKey(filename: string): string {
+        if (!this.cacheExeKnown) {
+            this.cacheExeKnown = true;
+            let exe = this.exePath();
+            if (exe != "") {
+                let st = this.pn.stat(exe, true);
+                if (st.len() > 11) {
+                    this.cacheExeKey = i"{$ CODEC_VERSION $}:{$ intText(st[7]) $}:{$ intText(st[10]) $}.{$ intText(st[11]) $}";
+                }
+            }
+        }
+        if (this.cacheExeKey == "") {
+            return "";
+        }
+        if (filename.startsWith("<lib>/")) {
+            return this.cacheExeKey + "|embedded";
+        }
+        let st = this.pn.stat(filename, true);
+        if (st.len() <= 11) {
+            return "";
+        }
+        return i"{$ this.cacheExeKey $}|{$ intText(st[7]) $}:{$ intText(st[10]) $}.{$ intText(st[11]) $}";
+    }
+
+    ## Writes a cache file through a temporary file and a rename, so a
+    ## reader never sees half of one. Failures are ignored, as CPython
+    ## ignores them.
+    pub safe modifier func writeCache(path: string, data: bytes): void {
+        let slash = path.lastIndexOf("/");
+        let dir = path.slice(0, slash);
+        try {
+            if (!isDir(dir)) {
+                this.makeDirs(dir);
+            }
+            let tmp = i"{$ path $}.{$ intText(this.pn.ids()[0]) $}.tmp";
+            writeBytes(tmp, data);
+            rename(tmp, path);
+        } catch (IoError as e) {
+        }
+    }
+
+    ## Creates a directory and the missing ones above it.
+    pub safe modifier func makeDirs(dir: string): void {
+        if (dir == "" or isDir(dir)) {
+            return;
+        }
+        let slash = dir.lastIndexOf("/");
+        if (slash > 0) {
+            this.makeDirs(dir.slice(0, slash));
+        }
+        createDir(dir);
     }
 
     ## The package a relative import of the given level starts from, taken
@@ -4067,22 +4550,39 @@ pub class Interp : Builtins {
         return lines;
     }
 
-    pub safe modifier func excHeader(v: Value): string {
-        let c = this.typeOf(v);
-        var name = c.name;
-        if (c.module != "builtins" and c.module != "__main__") {
-            name = c.module + "." + name;
+    ## An uncaught exception goes to sys.excepthook when the program has
+    ## replaced it, as in CPython, called with no traceback object
+    ## (loup-python has none). An exception it raises is printed, then the
+    ## original one. False when sys.excepthook is still the builtin.
+    pub safe modifier func callUserExcepthook(e: PyExc): bool {
+        match this.loadedModule("sys") {
+            Some(sys) => {
+                match this.getAttrOpt(sys, "excepthook") {
+                    Some(hook) => {
+                        match hook {
+                            Value.VBuiltin(b) => {
+                                if (b.name == "sys.excepthook") {
+                                    return false;
+                                }
+                            },
+                            _ => {},
+                        }
+                        try {
+                            this.callValue(hook, [Value.VClass(o_ = this.typeOf(e.pyval)), e.pyval, Value.VNone], {});
+                        } catch (PyExc as he) {
+                            this.writeErr("Error in sys.excepthook:\n");
+                            this.printException(he);
+                            this.writeErr("\nOriginal exception was:\n");
+                            this.printException(e);
+                        }
+                        return true;
+                    },
+                    None => {},
+                }
+            },
+            None => {},
         }
-        var msg = "";
-        try {
-            msg = this.pyStr(v);
-        } catch (PyExc as e) {
-            msg = "<exception str() failed>";
-        }
-        if (msg == "") {
-            return name;
-        }
-        return name + ": " + msg;
+        return false;
     }
 
     pub safe modifier func printException(e: PyExc): void {
@@ -5234,7 +5734,9 @@ pub class Interp : Builtins {
                 code = this.exitCodeOf(if (args.len() > 0) { args[0] } else { Value.VNone });
             } else {
                 this.flush();
-                this.printException(e);
+                if (!this.callUserExcepthook(e)) {
+                    this.printException(e);
+                }
                 code = 1;
             }
         }

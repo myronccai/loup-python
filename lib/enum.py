@@ -3,7 +3,8 @@
 
     Members are created by Enum.__init_subclass__; the EnumType metaclass
     gives the enumeration class its iteration, len(), `in`, item access,
-    reversed() and repr.
+    reversed(), repr, value lookup (Color(3)) and the functional API
+    (Enum("Color", "RED GREEN"), _convert_).
 """
 
 __all__ = ["EnumType", "EnumMeta", "Enum", "IntEnum", "StrEnum", "Flag",
@@ -12,7 +13,21 @@ __all__ = ["EnumType", "EnumMeta", "Enum", "IntEnum", "StrEnum", "Flag",
            "UNIQUE", "CONTINUOUS", "NAMED_FLAGS", "STRICT", "CONFORM", "EJECT",
            "KEEP"]
 
+import sys
+
 _builtin_property = property
+
+
+class _NotGiven:
+    """
+        The default of EnumType.__call__'s names argument (None is a value).
+    """
+
+    def __repr__(self) -> str:
+        return "<not given>"
+
+
+_not_given = _NotGiven()
 
 
 class auto:
@@ -80,6 +95,95 @@ class EnumType(type):
     """
         Metaclass for Enum: what an enumeration class does as an object.
     """
+
+    def __call__(cls, value, names=_not_given, *values, module=None, qualname=None, type=None, start=1, boundary=None):
+        """
+        Either returns an existing member, or creates a new enum class.
+
+        This method is used both when an enum class is given a value to
+        match to an enumeration member (i.e. Color(3)) and for the
+        functional API (i.e. Color = Enum('Color', names='RED GREEN BLUE')).
+        """
+        if cls._member_map_:
+            # simple value lookup if members exist
+            if names is not _not_given:
+                value = (value, names) + values
+            return cls.__new__(cls, value)
+        # otherwise, functional API: we're creating a new Enum type
+        if names is _not_given and type is None:
+            raise TypeError(
+                    f"{cls} has no members; specify `names=()` if you meant to create a new, empty, enum"
+                    )
+        return cls._create_(
+                class_name=value,
+                names=None if names is _not_given else names,
+                module=module,
+                qualname=qualname,
+                type=type,
+                start=start,
+                boundary=boundary,
+                )
+
+    def _create_(cls, class_name, names, *, module=None, qualname=None, type=None, start=1, boundary=None):
+        """
+        Convenience method to create a new Enum class (CPython's, with the
+        class made by calling the metaclass, which makes the members).
+        """
+        metacls = cls.__class__
+        bases = (cls, ) if type is None else (type, cls)
+        classdict = {}
+        if isinstance(names, str):
+            names = names.replace(',', ' ').split()
+        if isinstance(names, (tuple, list)) and names and isinstance(names[0], str):
+            original_names, names = names, []
+            last_values = []
+            for count, name in enumerate(original_names):
+                value = cls._generate_next_value_(name, start, count, last_values[:])
+                last_values.append(value)
+                names.append((name, value))
+        if names is None:
+            names = ()
+        for item in names:
+            if isinstance(item, str):
+                member_name, member_value = item, names[item]
+            else:
+                member_name, member_value = item
+            classdict[member_name] = member_value
+        if module is None:
+            try:
+                module = sys._getframemodulename(2)
+            except (AttributeError, ValueError):
+                module = None
+        if module is not None:
+            classdict['__module__'] = module
+        if qualname is not None:
+            classdict['__qualname__'] = qualname
+        if boundary is not None:
+            result = metacls(class_name, bases, classdict, boundary=boundary)
+        else:
+            result = metacls(class_name, bases, classdict)
+        return result
+
+    def _convert_(cls, name, module, filter, source=None, *, boundary=None, as_global=False):
+        """
+        Create a new Enum subclass that replaces a collection of global constants
+        """
+        module_globals = sys.modules[module].__dict__
+        if source:
+            source = source.__dict__
+        else:
+            source = module_globals
+        members = [(member, value) for member, value in source.items() if filter(member)]
+        try:
+            members.sort(key=lambda t: (t[1], t[0]))
+        except TypeError:
+            members.sort(key=lambda t: t[0])
+        new_cls = cls._create_(name, members, module=module, boundary=boundary)
+        target = sys.modules[module]
+        for member_name, member_value in new_cls.__members__.items():
+            setattr(target, member_name, member_value)
+        setattr(target, name, new_cls)
+        return new_cls
 
     def __iter__(cls) -> object:
         result = iter([cls._member_map_[name] for name in cls._member_names_])
@@ -182,6 +286,13 @@ class Enum(metaclass=EnumType):
                 value = tuple(parts)
             last_values.append(value)
             cls._add_member_(name, value)
+        # As CPython: a __new__ the enum defines made its members; it is kept
+        # as __new_member__ (for subclasses), and Enum.__new__, which looks
+        # members up by value, takes its place.
+        custom_new = cls.__dict__.get("__new__")
+        if custom_new is not None and "_internal_" not in cls.__dict__ and not isinstance(custom_new, type(len)):
+            type.__setattr__(cls, "__new_member__", custom_new)
+            type.__setattr__(cls, "__new__", Enum.__dict__["__new__"])
         finish = getattr(cls, "_finish_flag_", None)
         if finish is not None:
             finish()
@@ -201,12 +312,16 @@ class Enum(metaclass=EnumType):
         new_fn = cls.__dict__.get("__new__")
         if new_fn is None:
             for base in cls.__mro__[1:]:
+                if "__new_member__" in base.__dict__:
+                    new_fn = base.__dict__["__new_member__"]
+                    break
                 if "__new__" in base.__dict__ and "_internal_" not in base.__dict__:
                     new_fn = base.__dict__["__new__"]
                     break
         member_type = cls._member_type_()
-        if new_fn is not None and not isinstance(new_fn, type(len)) and cls._member_type_new_ is not None:
-            enum_member = cls._member_type_new_(cls, *args)
+        if new_fn is not None and not isinstance(new_fn, type(len)):
+            # The enum's own __new__ (or a mixin's) makes the member.
+            enum_member = new_fn(cls, *args)
         elif member_type is object:
             enum_member = object.__new__(cls)
         else:
@@ -229,8 +344,6 @@ class Enum(metaclass=EnumType):
             cls._unhashable_values_.append(enum_member._value_)
         type.__setattr__(cls, name, enum_member)
         return
-
-    _member_type_new_ = None
 
     @classmethod
     def _member_type_(cls) -> type:

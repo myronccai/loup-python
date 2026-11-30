@@ -91,7 +91,35 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
    - _ast, whose node table (class names, fields, attributes, field types
      and docstrings) tools/gen_ast.py takes from CPython 3.15's _ast
      (Parser/Python.asdl), with the node behavior of Python/Python-ast.c
-     written in Python.
+     written in Python;
+   - importlib's import_module, reload and their checks, adapted from
+     Lib/importlib/__init__.py and Lib/importlib/_bootstrap.py; the import
+     search along sys.path and __path__ (namespace packages included)
+     follows Lib/importlib/_bootstrap_external.py's PathFinder, and module
+     reprs and types.ModuleType follow _bootstrap's _module_repr and
+     Objects/moduleobject.c;
+   - _io is Lib/_pyio.py adapted (its base classes renamed as in the C
+     module and made plain classes, no import of io, StringIO rewritten
+     after Modules/_io/stringio.c, FileIO.readall without
+     bytearray.resize(), a UTF-8 codec of its own, the C module's error
+     messages, open() registered as builtins.open, and the streams open()
+     made closed at exit);
+   - _tokenize, the pure-Python tokenizer of Python 3.11's Lib/tokenize.py
+     under the C module's TokenizerIter interface; _opcode, tables
+     tools/gen_opcode.py takes from CPython 3.15's _opcode; _signal, _imp and
+     _time (time's calendar functions), written in Python after
+     Modules/signalmodule.c, Python/import.c and Modules/timemodule.c;
+     importlib.util and importlib.machinery, with ModuleSpec and the util
+     functions adapted from Lib/importlib/_bootstrap.py, util.py and
+     _bootstrap_external.py; os.PathLike and the os.supports_* sets from
+     Lib/os.py; enum's EnumType.__call__, _create_ and _convert_ adapted from
+     Lib/enum.py; BaseExceptionGroup and ExceptionGroup written in Python
+     after Objects/exceptions.c; sys.stdlib_module_names, CPython 3.15's
+     list;
+   - _contextvars, written in Python after Python/context.c; _thread's
+     _ThreadHandle, _excepthook and _ExceptHookArgs follow
+     Modules/_threadmodule.c; bytearray.resize and take_bytes follow
+     Objects/bytearrayobject.c.
 
    They were rewritten or adapted to the parts of the language and runtime
    loup-python supports:
@@ -110,8 +138,14 @@ sources unmodified. They keep their own notices. Those added so far:
    - Lib/stat.py (lib/stat.py);
    - Lib/string/templatelib.py (lib/string/templatelib.py);
    - Lib/codecs.py (lib/codecs.py);
+   - Lib/io.py (lib/io.py) and Lib/contextvars.py (lib/contextvars.py);
    - Lib/encodings/: __init__.py, aliases.py, ascii.py, charmap.py,
      cp1252.py, latin_1.py, punycode.py, raw_unicode_escape.py, rot_13.py,
      undefined.py, unicode_escape.py, utf_7.py, utf_8.py, utf_8_sig.py,
      utf_16.py, utf_16_be.py, utf_16_le.py, utf_32.py, utf_32_be.py and
      utf_32_le.py (lib/encodings/).
+
+tools/install_stdlib.py copies a Python 3.15 installation's Lib/ unmodified,
+with its LICENSE.txt, to <prefix>/lib/loup-python3.15 for loup-python to
+import from. Those copies are made on the user's machine and are not part of
+this repository.

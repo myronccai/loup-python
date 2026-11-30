@@ -186,6 +186,23 @@ pub class PyRuntime {
     pub var outLen: int = 0;
     pub var argv: list[string] = [];
     pub var scriptDir: string = ".";
+    ## CPython's library on disk (Builtins.stdlibPath), found on first use.
+    pub var stdlibDir: string = "";
+    pub var stdlibKnown: bool = false;
+    ## The executable's part of the module cache key (Interp.cacheKey).
+    pub var cacheExeKey: string = "";
+    pub var cacheExeKnown: bool = false;
+    ## Entries type.__dict__ shows beyond type's attributes: the
+    ## __annotations__ and __annotate__ descriptors annotationlib reads
+    ## (Builtins.setupBuiltins makes them).
+    pub var typeDictExtras: dict[string, Value] = {};
+    ## sys.getswitchinterval(), and what sys.settrace and sys.setprofile
+    ## were given (nothing calls them).
+    pub var switchInterval: float = 0.005;
+    pub var traceFunc: Value = Value.VNone;
+    pub var profileFunc: Value = Value.VNone;
+    ## The dict exec() and eval() put under __builtins__ (Interp.builtinsDictValue).
+    pub var builtinsAsDict: Option[Value] = None;
     pub var mainFile: string = "<string>";
     pub var reprActive: set[int] = {};
     ## Set while `%` formats bytes: %s and %b take bytes, %r is ascii().
@@ -595,6 +612,7 @@ pub class PyRuntime {
         this.excClass("EOFError", "Exception");
         this.excClass("ImportError", "Exception");
         this.excClass("ModuleNotFoundError", "ImportError");
+        this.excClass("ImportCycleError", "ImportError");
         this.excClass("LookupError", "Exception");
         this.excClass("IndexError", "LookupError");
         this.excClass("KeyError", "LookupError");
@@ -610,12 +628,23 @@ pub class PyRuntime {
         this.excClass("IsADirectoryError", "OSError");
         this.excClass("NotADirectoryError", "OSError");
         this.excClass("TimeoutError", "OSError");
+        this.excClass("BlockingIOError", "OSError");
+        this.excClass("ChildProcessError", "OSError");
+        this.excClass("ConnectionError", "OSError");
+        this.excClass("BrokenPipeError", "ConnectionError");
+        this.excClass("ConnectionAbortedError", "ConnectionError");
+        this.excClass("ConnectionRefusedError", "ConnectionError");
+        this.excClass("ConnectionResetError", "ConnectionError");
+        this.excClass("InterruptedError", "OSError");
+        this.excClass("ProcessLookupError", "OSError");
         this.excClass("ReferenceError", "Exception");
         this.excClass("RuntimeError", "Exception");
         this.excClass("NotImplementedError", "RuntimeError");
         this.excClass("RecursionError", "RuntimeError");
+        this.excClass("PythonFinalizationError", "RuntimeError");
         this.excClass("SyntaxError", "Exception");
         this.excClass("IndentationError", "SyntaxError");
+        this.excClass("TabError", "IndentationError");
         this.excClass("SystemError", "Exception");
         this.excClass("TypeError", "Exception");
         this.excClass("ValueError", "Exception");
@@ -870,6 +899,16 @@ pub class PyRuntime {
         return this.raiseErr("LookupError", "no codec registry");
     }
 
+    ## Imports a module (Interp overrides it with the import system).
+    pub safe modifier func importNamed(name: string): Value {
+        return this.raiseErr("ImportError", i"cannot import {$ name $} here");
+    }
+
+    ## _loup.find_module (Interp overrides it with the import search).
+    pub safe modifier func findModuleInfo(args: list[Value]): Value {
+        return this.raiseErr("ImportError", "no import search here");
+    }
+
     ## The members of a union (X | Y, or typing.Union[X, Y]), else None.
     pub safe modifier func unionArgs(spec: Value): Option[list[Value]] {
         match spec {
@@ -944,6 +983,33 @@ pub class PyRuntime {
                 return false;
             },
         }
+    }
+
+    ## type.__flags__: CPython's Py_TPFLAGS bits as they show for a class:
+    ## a user class's heap-type bits (0x561c for a plain one), a builtin's
+    ## (0x1502), the subclass bits of the builtins it derives from, and
+    ## Py_TPFLAGS_IS_ABSTRACT (1 << 20), which inspect.isabstract reads.
+    pub safe modifier func typeFlags(c: PyClass): int {
+        var flags = if (c.module == "builtins") { 0x1502 } else { 0x561c };
+        for (k in c.mro) {
+            if (k.kind == BK_INT or k.kind == BK_BOOL) { flags = flags | 0x1000000; }
+            if (k.kind == BK_LIST) { flags = flags | 0x2000000; }
+            if (k.kind == BK_TUPLE) { flags = flags | 0x4000000; }
+            if (k.kind == BK_BYTES) { flags = flags | 0x8000000; }
+            if (k.kind == BK_STR) { flags = flags | 0x10000000; }
+            if (k.kind == BK_DICT) { flags = flags | 0x20000000; }
+            if (k.isExc) { flags = flags | 0x40000000; }
+            if (k.kind == BK_TYPE) { flags = flags | 0x80000000; }
+        }
+        match vget(c.attrs, "__abstractmethods__") {
+            Some(am) => {
+                if (this.truthy(am)) {
+                    flags = flags | 0x100000;
+                }
+            },
+            None => {},
+        }
+        return flags;
     }
 
     ## The builtin kind of the nearest builtin container base of a user class
@@ -3125,6 +3191,49 @@ pub class PyRuntime {
         return "0x" + intToBase(0x7f3a10000000 + this.identity(v) * 48, 16, "").slice(0);
     }
 
+    ## repr() of a module, by CPython's rules (importlib._bootstrap's
+    ## _module_repr): a module from a file names it, a namespace package
+    ## lists its __path__, a module made by types.ModuleType (it has
+    ## __spec__ or __loader__) shows its loader, and loup-python's native
+    ## modules are "(built-in)".
+    pub safe modifier func moduleRepr(m: PyModule): string {
+        let name = strRepr(m.name);
+        let fileV = vget(m.scope.vars, "__file__");
+        let made = m.scope.vars.contains_key("__spec__") or m.scope.vars.contains_key("__loader__");
+        if (made) {
+            match fileV {
+                Some(fv) => { return i"<module {$ name $} from {$ this.pyRepr(fv) $}>"; },
+                None => {},
+            }
+            match vget(m.scope.vars, "__loader__") {
+                Some(lv) => {
+                    match lv {
+                        VNone => {},
+                        _ => { return i"<module {$ name $} ({$ this.pyRepr(lv) $})>"; },
+                    }
+                },
+                None => {},
+            }
+            return i"<module {$ name $}>";
+        }
+        match fileV {
+            Some(fv) => {
+                match fv {
+                    VStr(fs) => { return i"<module {$ name $} from {$ strRepr(fs) $}>"; },
+                    VNone => {
+                        match vget(m.scope.vars, "__path__") {
+                            Some(pv) => { return i"<module {$ name $} (namespace) from {$ this.pyRepr(pv) $}>"; },
+                            None => {},
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return i"<module {$ name $} (built-in)>";
+    }
+
     pub safe modifier func pyRepr(v: Value): string {
         match v {
             VComplex(r, i) => { return complexRepr(r, i); },
@@ -3287,17 +3396,7 @@ pub class PyRuntime {
                 return i"<bound method {$ fname $} of {$ this.pyRepr(m.selfv) $}>";
             },
             VModule(m) => {
-                # CPython's form: a module loaded from a file names it.
-                match vget(m.scope.vars, "__file__") {
-                    Some(fv) => {
-                        match fv {
-                            VStr(fs) => { return i"<module {$ strRepr(m.name) $} from {$ strRepr(fs) $}>"; },
-                            _ => {},
-                        }
-                    },
-                    None => {},
-                }
-                return i"<module {$ strRepr(m.name) $} (built-in)>";
+                return this.moduleRepr(m);
             },
             VIter(it) => { return i"<{$ it.typeName $} object at {$ this.addr(v) $}>"; },
             VGen(g) => {
@@ -3382,6 +3481,31 @@ pub class PyRuntime {
             o.setAttr("filename2", if (args.len() == 5) { args[4] } else { Value.VNone });
             if (args.len() > 2 and !this.isNoneValue(args[2])) {
                 o.setAttr("args", this.mkTuple([args[0], args[1]]));
+            }
+            return;
+        }
+        if (this.isSubclass(o.cls, this.types["SyntaxError"])) {
+            # SyntaxError(msg, (filename, lineno, offset, text[, end_lineno,
+            # end_offset])): the attributes of those names, None by default.
+            o.setAttr("msg", if (args.len() >= 1) { args[0] } else { Value.VNone });
+            for (attr in ["filename", "lineno", "offset", "text", "end_lineno", "end_offset", "print_file_and_line"]) {
+                o.setAttr(attr, Value.VNone);
+            }
+            if (args.len() == 2) {
+                let info = this.toList(args[1]);
+                if (info.len() < 4) {
+                    this.typeError(i"function takes at least 4 arguments ({$ info.len() $} given)");
+                }
+                o.setAttr("filename", info[0]);
+                o.setAttr("lineno", info[1]);
+                o.setAttr("offset", info[2]);
+                o.setAttr("text", info[3]);
+                if (info.len() > 4) {
+                    o.setAttr("end_lineno", info[4]);
+                }
+                if (info.len() > 5) {
+                    o.setAttr("end_offset", info[5]);
+                }
             }
             return;
         }
@@ -3491,6 +3615,10 @@ pub class PyRuntime {
             Some(text) => { return text; },
             None => {},
         }
+        match this.syntaxErrorStr(v) {
+            Some(text) => { return text; },
+            None => {},
+        }
         let args = this.excArgs(v);
         if (args.len() == 0) {
             return "";
@@ -3506,6 +3634,39 @@ pub class PyRuntime {
             return this.pyStr(args[0]);
         }
         return this.pyRepr(this.mkTuple(args));
+    }
+
+    ## str() of a SyntaxError, as Objects/exceptions.c's SyntaxError_str:
+    ## its msg, then "(file, line N)" with the file's base name, when known.
+    pub safe modifier func syntaxErrorStr(v: Value): Option[string] {
+        let o = match v {
+            VInst(x) => x,
+            _ => { return None; },
+        };
+        if (!o.cls.isExc or !this.isSubclass(o.cls, this.types["SyntaxError"])) {
+            return None;
+        }
+        let msg = this.pyStr(vget(o.attrs, "msg") ?? Value.VNone);
+        var filename = "";
+        match vget(o.attrs, "filename") ?? Value.VNone {
+            VStr(f) => { filename = f.slice(f.lastIndexOf("/") + 1, f.len()); },
+            _ => {},
+        }
+        var lineno = "";
+        match vget(o.attrs, "lineno") ?? Value.VNone {
+            VInt(n) => { lineno = i"{$ n $}"; },
+            _ => {},
+        }
+        if (filename != "" and lineno != "") {
+            return Some(i"{$ msg $} ({$ filename $}, line {$ lineno $})");
+        }
+        if (filename != "") {
+            return Some(i"{$ msg $} ({$ filename $})");
+        }
+        if (lineno != "") {
+            return Some(i"{$ msg $} (line {$ lineno $})");
+        }
+        return Some(msg);
     }
 
     ## str() of an OSError made with an errno: "[Errno N] text", with
@@ -3676,10 +3837,35 @@ pub class PyRuntime {
         var argList: list[Value] = [];
         var mapping: Option[Value] = None;
         var isTuple = false;
-        match args {
+        # A tuple subclass (a namedtuple) gives its items, as a tuple does.
+        let native = match args {
+            VInst(_) => this.nativeOf(args),
+            _ => args,
+        };
+        match native {
             VTuple(t) => {
                 argList = t.items;
                 isTuple = true;
+            },
+            _ => {},
+        }
+        match args {
+            VTuple(_) => {},
+            VInst(o) => {
+                if (!isTuple) {
+                    # Any other object with __getitem__ is a mapping, as in
+                    # CPython (a dict subclass, a UserDict).
+                    argList = [args];
+                    match this.classLookup(o.cls, "__getitem__") {
+                        Some(_) => { mapping = Some(args); },
+                        None => {
+                            match native {
+                                VDict(_) => { mapping = Some(args); },
+                                _ => {},
+                            }
+                        },
+                    }
+                }
             },
             VDict(_) => {
                 mapping = Some(args);
@@ -5576,10 +5762,30 @@ pub class PyRuntime {
                     }
                     return Some(Value.VClass(o_ = c.bases[0]));
                 }
+                if (name == "__flags__") {
+                    return Some(Value.VInt(i_ = this.typeFlags(c)));
+                }
+                if (name == "__annotations__" and c.module != "builtins") {
+                    # PEP 649 (3.14): a class's own annotations, {} when it
+                    # has none, never a base's.
+                    match vget(c.attrs, "__annotations__") {
+                        Some(own) => { return Some(own); },
+                        None => {},
+                    }
+                    let fresh = Value.VDict(o_ = this.newDict());
+                    let owner = c;
+                    owner.setAttr("__annotations__", fresh);
+                    return Some(fresh);
+                }
                 if (name == "__dict__") {
                     var d = this.newDict();
                     for ((k, val) in c.attrs.entries()) {
                         this.dictSet(edits: d, Value.VStr(s_ = k), val);
+                    }
+                    if (c.kind == BK_TYPE) {
+                        for ((k, val) in this.typeDictExtras.entries()) {
+                            this.dictSet(edits: d, Value.VStr(s_ = k), val);
+                        }
                     }
                     # A builtin class lists its methods, as CPython's do (enum
                     # finds a data type by '__new__' in base.__dict__).
@@ -5679,7 +5885,8 @@ pub class PyRuntime {
                     match this.methodNames.get(tn) {
                         Some(names) => {
                             if (names.contains(name)) {
-                                if (name == "fromkeys" or name == "maketrans" or name == "fromhex" or name == "from_bytes") {
+                                if (name == "fromkeys" or name == "maketrans" or name == "fromhex" or name == "from_bytes"
+                                    or name == "__getformat__") {
                                     return Some(this.mkBuiltin(name, v, true, builtinKind));
                                 }
                                 return Some(this.mkBuiltin(name, Value.VNone, false, builtinKind));
@@ -6303,6 +6510,15 @@ pub class PyRuntime {
 
     pub safe modifier func setAttr(obj: Value, name: string, v: Value): void {
         match obj {
+            VWrap(w) => {
+                # A property's __doc__ is writable, as in CPython
+                # (namedtuple and dis document their fields that way).
+                if (w.kind == WR_PROPERTY and name == "__doc__") {
+                    let pw = w;
+                    pw.setDoc(v);
+                    return;
+                }
+            },
             VInst(o) => {
                 match this.userMethod(o.cls, "__setattr__") {
                     Some(m) => {

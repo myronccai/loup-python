@@ -1,0 +1,77 @@
+1 'def' (1, 0) (1, 3)
+1 'f' (1, 4) (1, 5)
+55 '(' (1, 5) (1, 6)
+1 'a' (1, 6) (1, 7)
+55 ',' (1, 7) (1, 8)
+1 'b' (1, 9) (1, 10)
+55 '=' (1, 10) (1, 11)
+2 '2' (1, 11) (1, 12)
+55 ')' (1, 12) (1, 13)
+55 ':' (1, 13) (1, 14)
+4 '\n' (1, 14) (1, 15)
+5 '    ' (2, 0) (2, 4)
+1 'return' (2, 4) (2, 10)
+1 'a' (2, 11) (2, 12)
+55 '**' (2, 13) (2, 15)
+1 'b' (2, 16) (2, 17)
+65 '# note' (2, 19) (2, 25)
+4 '\n' (2, 25) (2, 26)
+6 '' (3, 0) (3, 0)
+1 'x' (3, 0) (3, 1)
+55 '=' (3, 2) (3, 3)
+55 '[' (3, 4) (3, 5)
+2 '1' (3, 5) (3, 6)
+55 ',' (3, 6) (3, 7)
+2 '2.5' (3, 8) (3, 11)
+55 ']' (3, 11) (3, 12)
+4 '\n' (3, 12) (3, 13)
+0 '' (4, 0) (4, 0)
+[1, 22, 7, 2, 12, 2, 8, 4, 0]
+no extra_tokens -> TypeError tokenizeriter() missing required argument 'extra_tokens' (pos 2)
+unterminated -> SyntaxError unterminated triple-quoted string literal (detected at line 1) (<string>, line 1)
+a.b.x a.x
+no package -> ImportError no package specified for '.x' (required for relative module names)
+None built-in
+pkg.mod pkg.mod o [] False
+['.py'] ['.pyc']
+42 lp_runtime_mod True True SourceFileLoader
+time.struct_time(tm_year=2023, tm_mon=11, tm_mday=14, tm_hour=22, tm_min=13, tm_sec=20, tm_wday=1, tm_yday=318, tm_isdst=0) UTC 0 9 (2023, 11, 14, 22, 13, 20, 1, 318, 0)
+time.struct_time(tm_year=1970, tm_mon=1, tm_mday=1, tm_hour=0, tm_min=0, tm_sec=0, tm_wday=3, tm_yday=1, tm_isdst=0) (1969, 12, 30, 23, 59, 59)
+Tue Nov 14 22:13:20 2023 2023-11-14 22:13:20 Tue Nov 318 46 2 23 %
+Tuesday November PM 10 Tue Nov 14 22:13:20 2023 11/14/23 22:13:20
+time.struct_time(tm_year=2020, tm_mon=2, tm_mday=29, tm_hour=12, tm_min=30, tm_sec=45, tm_wday=5, tm_yday=60, tm_isdst=0) None time 11 9
+Tue Mar  5 09:08:07 2024
+short tuple -> TypeError time.struct_time() takes an at least 9-sequence (2-sequence given)
+month -> ValueError month out of range
+not a tuple -> TypeError Tuple or struct_time argument required
+asctime short -> TypeError asctime(): illegal time tuple argument
+gmtime str -> TypeError must be real number, not str
+clock -> ValueError unknown clock
+ExceptionGroup many (3 sub-exceptions) ExceptionGroup('many', [ValueError(1), TypeError('t'), ExceptionGroup('inner', [KeyError('k')])]) many 3
+ExceptionGroup BaseExceptionGroup
+(<class 'ExceptionGroup'>, <class 'BaseExceptionGroup'>, <class 'Exception'>, <class 'BaseException'>, <class 'object'>)
+ExceptionGroup('many', [ValueError(1), ExceptionGroup('inner', [KeyError('k')])])
+ExceptionGroup('many', [TypeError('t')]) ExceptionGroup('many', [ValueError(1), ExceptionGroup('inner', [KeyError('k')])])
+empty group -> ValueError second argument (exceptions) must be a non-empty sequence
+not exceptions -> ValueError Item 0 of second argument (exceptions) is not an exception
+nested base -> TypeError Cannot nest BaseExceptions in an ExceptionGroup
+caught raised (1 sub-exception) v
+m dir/f.py 3 1 'x = (' 3 5 m (f.py, line 3)
+only None None
+details -> TypeError function takes at least 4 arguments (2 given)
+1-2 Point(x=1, y=2)
+5 u
+[<Kind.POS: 0>, <Kind.KW: 1>] keyword 1 0
+[<Animal.ANT: 1>, <Animal.BEE: 2>, <Animal.CAT: 3>] 2 Animal.CAT
+[<Shape.SQUARE: 4>, <Shape.TRI: 3>] 3 5
+no members -> TypeError <enum 'Enum'> has no members; specify `names=()` if you meant to create a new, empty, enum
+5.97e+24 Planet.EARTH
+True False os os.PathLike[str]
+dict ['__builtins__', 'x']
+(<class 'bool'>, <class 'int'>, <class 'object'>) True
+{'x': <class 'int'>, 'y': 'str'} {}
+the x coordinate
+True False 0x561c 0x1502
+2305843009213693951 64 True IEEE, little-endian
+True True
+--- exit 0

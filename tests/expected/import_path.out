@@ -1,0 +1,42 @@
+True
+d1 <root>/d1/first.py d2
+The package. True ['<root>/d1/pkg'] pkg
+42 pkg <root>/d1/pkg/sub.py <root>/d1/pkg/helper.py
+pkg.other: No module named 'pkg.other' pkg.other
+extra <root>/extra/late.py
+None ns None ['<root>/d1/ns', '<root>/d2/ns']
+d1 d2 d2 deeper None
+True True True
+<module 'ns' (namespace) from ['<root>/d1/ns', '<root>/d2/ns']> <module 'pkg' from '<root>/d1/pkg/__init__.py'> <module 'sys' (built-in)>
+d1, not the library
+No module named 'first.child'; 'first' is not a package | first.child
+os nothing_like_this True
+No module named 'nothing_like_this' | nothing_like_this
+ImportError pkg missing_name <root>/d1/pkg/__init__.py cannot import name 'missing_name' from 'pkg' (<root>/d1/pkg/__init__.py)
+broken: No module named 'does_not_exist_anywhere' | does_not_exist_anywhere | False
+d2 <root>/d2/first.py
+extra late
+True True
+21 None
+True d2, rewritten 1 kept
+True a
+b
+relative without package -> TypeError the 'package' argument is required to perform a relative import for '.x'
+beyond top level -> ImportError attempted relative import beyond top-level package
+not a str -> AttributeError 'int' object has no attribute 'startswith'
+empty -> ValueError Empty module name
+missing -> ModuleNotFoundError No module named 'pkg.nope'
+reload a str -> TypeError reload() argument must be a module
+reload unknown -> ImportError module not_loaded not in sys.modules
+none -> TypeError module() missing required argument 'name' (pos 1)
+int -> TypeError module() argument 'name' must be str, not int
+three -> TypeError module() takes at most 2 arguments (3 given)
+kw -> TypeError module() got an unexpected keyword argument 'foo'
+both -> TypeError argument for module() given by name ('name') and position (1)
+doc kw <module 'a'> a d None None ['__doc__', '__loader__', '__name__', '__package__', '__spec__']
+name kw <module 'n'> n None None None ['__doc__', '__loader__', '__name__', '__package__', '__spec__']
+True 2 Doc.
+<module 'made_by_hand' ('LOADER')>
+<module 'made_by_hand' from None>
+False
+--- exit 0

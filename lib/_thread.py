@@ -95,6 +95,127 @@ start_new = _no_threads
 start_joinable_thread = _no_threads
 
 
+class _ThreadHandle:
+    """
+        A thread's handle, which threading.Thread joins and asks whether
+        the thread is done. Only the main thread's ever runs.
+    """
+
+    def __init__(self) -> None:
+        self._ident = 0
+        self._done = False
+        return
+
+    @property
+    def ident(self) -> int:
+        return self._ident
+
+    def is_done(self) -> bool:
+        return self._done
+
+    def _set_done(self) -> None:
+        self._done = True
+        return
+
+    def join(self, timeout: object = None) -> None:
+        if self._done is False:
+            raise RuntimeError("Cannot join current thread")
+        return
+
+
+_ThreadHandle.__module__ = "_thread"
+
+
+def _make_thread_handle(ident: int) -> _ThreadHandle:
+    """
+        The handle of a thread that is already running (the main thread).
+
+        :param ident: Its identifier.
+
+        :returns: The handle.
+    """
+    handle = _ThreadHandle()
+    handle._ident = ident
+    return handle
+
+
+def _shutdown() -> None:
+    """
+        Waits for the threads that are not daemons: there are none.
+    """
+    return
+
+
+class _ExceptHookArgs(tuple):
+    """
+        The argument of threading.excepthook: exc_type, exc_value,
+        exc_traceback and thread (a struct sequence in CPython).
+    """
+
+    n_fields = 4
+    n_sequence_fields = 4
+    n_unnamed_fields = 0
+
+    def __new__(cls, args: tuple) -> "_ExceptHookArgs":
+        values = tuple(args)
+        if len(values) != 4:
+            msg = f"_thread._ExceptHookArgs() takes a 4-sequence ({len(values)}-sequence given)"
+            raise TypeError(msg)
+        result = tuple.__new__(cls, values)
+        return result
+
+    @property
+    def exc_type(self) -> object:
+        return self[0]
+
+    @property
+    def exc_value(self) -> object:
+        return self[1]
+
+    @property
+    def exc_traceback(self) -> object:
+        return self[2]
+
+    @property
+    def thread(self) -> object:
+        return self[3]
+
+    def __repr__(self) -> str:
+        text = (f"_thread._ExceptHookArgs(exc_type={self[0]!r}, exc_value={self[1]!r}, "
+                f"exc_traceback={self[2]!r}, thread={self[3]!r})")
+        return text
+
+
+_ExceptHookArgs.__module__ = "_thread"
+
+
+def _excepthook(args: _ExceptHookArgs) -> None:
+    """
+        Handle uncaught Thread.run() exception.
+    """
+    if args.exc_type is SystemExit:
+        return
+    import sys
+    if args.thread is not None:
+        name = args.thread.name
+    else:
+        name = get_ident()
+    print(f"Exception in thread {name}:", file=sys.stderr, flush=True)
+    # loup-python cannot print another thread's traceback; only one thread
+    # runs, so this is never reached in practice.
+    print(f"{args.exc_type.__name__}: {args.exc_value}", file=sys.stderr, flush=True)
+    return
+
+
+def set_name(name: str) -> None:
+    """
+        Names the current thread for the operating system; a no-op here.
+
+        :param name: The name.
+    """
+    return
+
+
 def exit() -> None:
     """
         Exits the current thread (SystemExit, as in CPython).
