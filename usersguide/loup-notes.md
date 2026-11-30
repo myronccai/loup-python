@@ -478,33 +478,48 @@ own (`cMkdir`, `cStat`, ...) bound with `@symbol`, and where the C name
 is also a Loup function's, another C function does the job
 (`renameat(AT_FDCWD, ...)` for `rename`).
 
-## 28. Native: passing a list field to a function copies the list
+## 28. Native: a list field passed to a function can be copied on every call (loup#2368)
 
-Calling a function with a list that is a field (`f(this.src, ...)` in a
-`modifier` method) or slicing a field list (`this.src.slice(a, b)`) copies
-the whole list each time, although the parameter is a read-only borrow and
-the field a `let`. The lexer passed its source's characters to the
-f-string scanner that way, once per f-string, so lexing grew with the
-square of the file's size: `typing.py` took 105 ms to parse, against 15 ms
-now. The parser's constructor and `tokenize()` also copied the token list.
+When a list read from a field is passed to a function, the native build
+copies the whole list for the call if loup-llvm's may-write summary says
+the call may overwrite that field. The summary matches a method call
+`x.m(...)` to every user method and function named `m`, whatever `x`'s
+type, so a built-in call such as `prefix.contains("f")` on a string takes
+on the effects of `Runtime.contains`, which runs Python code and may write
+anything. Every function that calls `.contains()` on anything, directly or
+through its callees, is then "may write anything", and each list field
+passed to it is copied. Any other method name that a "may write anything"
+user method has would do the same.
+
+The lexer's f-string scanner hit this: `stringBodyEnd(this.src, ...)`
+reaches `skipStringLiteral`, which calls `prefix.contains(...)`, so
+`this.src` (the whole file's characters) was copied once per f-string and
+parsing grew with the square of the file's size: `typing.py` took 97 ms to
+parse, and twice its text 348 ms (16.5 and 31.8 ms now). The same lexer
+built alone, without `Runtime`, copies nothing. `LOUP_MAYWRITE_DUMP=<function>`
+at build time prints a function's summary (`top=true` is the bad case).
+`loup run` is not affected.
 
 Workaround (`src/lexer.loup`): lists that are passed around live in a small
 class (`Chars` for the characters, `Tokens` for the tokens), whose
-instances are shared references, and code indexes them through the field
-path (`chars.cs[i]`, `this.toks.items[this.p]`), which copies nothing.
-Comparing a list element's field through the path (`this.toks.items[this.p].kind`)
-also avoids copying the element, which `let t = this.toks[this.p]` does.
+instances are shared references, so passing one copies no list, and code
+indexes the list through the field path (`chars.cs[i]`,
+`this.toks.items[this.p]`). Comparing a list element's field through the
+path (`this.toks.items[this.p].kind`) also avoids copying the element,
+which `let t = this.toks[this.p]` does.
 
-## 29. `loup run`: a stack overflow is a segmentation fault
+## 29. A Loup stack overflow is a segmentation fault (loup#2367)
 
-Natively, a Loup stack overflow raises `StackOverflowError`, which
-loup-python turns into `RecursionError`. Under `loup run` (1.35.0), deep Loup
-recursion crashes the interpreter with a segmentation fault and no output
-(the buffered stdout is lost). It showed when `open()` became Python
+Unbounded Loup recursion crashes the process with a segmentation fault
+(exit status 139, nothing on stderr) both natively and under `loup run`
+(1.35.0); no `StackOverflowError` is raised. loup-python counts its own
+Python frames against `sys.getrecursionlimit()` and raises `RecursionError`
+itself, which is enough natively. Under `loup run`, each Python frame takes
+many interpreter frames, so a Python program that recurses deeply can crash
+before the limit. The crash also showed when `open()` became Python
 (lib/_io.py) while the emulated file descriptors still read files with
-`open()`: each called the other until the stack ran out. A Python program
-that recurses deeply enough under `loup run` does the same before
-`sys.getrecursionlimit()` is reached.
+`open()`: each called the other until the stack ran out, and loup-python's
+buffered `sys.stdout` was lost with the process.
 
 ## Other Loup facts this code depends on
 
