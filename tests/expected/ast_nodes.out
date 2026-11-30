@@ -1,0 +1,36 @@
+1024 4096 8192 33792
+(<class 'ast.expr'>,) (<class 'ast.AST'>,) (<class 'object'>,) (<class 'ast.expr_context'>,)
+ast BinOp BinOp(expr left, operator op, expr right)
+('left', 'op', 'right') ('lineno', 'col_offset', 'end_lineno', 'end_col_offset') ('left', 'op', 'right')
+{'left': <class 'ast.expr'>, 'op': <class 'ast.operator'>, 'right': <class 'ast.expr'>}
+{'name': <class 'str'>, 'args': <class 'ast.arguments'>, 'body': list[ast.stmt], 'decorator_list': list[ast.expr], 'returns': ast.expr | None, 'type_comment': str | None, 'type_params': list[ast.type_param]}
+arguments(arg* posonlyargs, arg* args, arg? vararg, arg* kwonlyargs, expr?* kw_defaults, arg? kwarg, expr* defaults)
+expr_context = Load | Store | Del Load
+None None None None
+['Module', 'Interactive', 'Expression', 'FunctionType']
+True False True
+BinOp(left=Constant(value=1, kind=None), op=Add(), right=Name(id='x', ctx=Load()))
+1 x Load None
+[] None [] [] None
+List(elts=[Constant(value=0, kind=None), ..., Constant(value=4, kind=None)], ctx=Load())
+Module(body=[Expr(value=BinOp(left=BinOp(...), op=Add(...), right=Constant(...)))], type_ignores=[])
+List(elts=[], ctx=Load()) Constant(value='s', kind=None) Load()
+False 3
+(<class 'ast.Constant'>, (None,), {'value': 1})
+(<class 'ast.Name'>, (None, None), {'id': 'x', 'ctx': Load()})
+Constant(value=2, kind=None) Name(id='y', ctx=Load())
+matched 1 x
+missing one -> TypeError ast.Name.__init__ missing 1 required positional argument: 'id'
+missing three -> TypeError ast.BinOp.__init__ missing 3 required positional arguments: 'left', 'op', and 'right'
+missing two -> TypeError ast.Compare.__init__ missing 1 required positional argument: 'left'
+unknown keyword -> TypeError ast.Name.__init__ got an unexpected keyword argument 'foo'
+too many -> TypeError Name constructor takes at most 2 positional arguments
+too many for one -> TypeError Expr constructor takes at most 1 positional argument
+twice -> TypeError ast.Name got multiple values for argument 'id'
+no lineno -> AttributeError 'Name' object has no attribute 'lineno'
+replace unknown -> TypeError ast.Constant.__init__ got an unexpected keyword argument 'foo'
+AST args -> TypeError AST constructor takes at most 0 positional arguments
+expr() ast.AST()
+['Instantiating abstract AST node class ast.expr is deprecated. This will become an error in Python 3.20', 'Instantiating abstract AST node class ast.AST is deprecated. This will become an error in Python 3.20'] ['DeprecationWarning', 'DeprecationWarning']
+--- exit 0
+  attempt("AST args", lambda: _ast.AST(1))

@@ -1,0 +1,48 @@
+<class 'weakref.ReferenceType'> True True True <weakref at ADDR; to 'Node' at ADDR> <weakref at ADDR; to 'function' at ADDR (plain)>
+True True True None weakref.ReferenceType[int] True
+True True 2 2 0
+<class 'weakref.ProxyType'> <class 'weakref.CallableProxyType'> a hi a <weakproxy at ADDR; to 'Node' at ADDR> Node('a') True (<class 'weakref.ProxyType'>, <class 'weakref.CallableProxyType'>)
+5 True
+False 1
+3 3 True [3, 1, 2] [1, 2, 3] [3, 1, 2, 9] [0, 3, 1, 2] True True True
+[7, 2, 8] Bag
+
+TypeError: cannot create weak reference to 'int' object; 
+TypeError: cannot create weak reference to 'str' object; 
+TypeError: cannot create weak reference to 'bytes' object; 
+TypeError: cannot create weak reference to 'tuple' object; 
+TypeError: cannot create weak reference to 'list' object; 
+TypeError: cannot create weak reference to 'dict' object; 
+TypeError: cannot create weak reference to 'NoneType' object; 
+TypeError: cannot create weak reference to 'float' object; 
+TypeError: cannot create weak reference to 'object' object; ok set; ok frozenset; ok function; ok type; ok builtin_function_or_method; 
+TypeError: cannot create weak reference to 'Slotted' object
+ok SlottedWeak
+ok Bag
+TypeError: cannot create weak reference to 'weakref.ProxyType' object
+hash proxy -> TypeError: unhashable type: 'weakref.ProxyType'
+ref no args -> TypeError: __new__ expected at least 1 argument, got 0
+ref three args -> TypeError: __new__ expected at most 2 arguments, got 3
+hi a method True True
+WeakMethod of a function -> TypeError: argument should be a bound method, not <class 'function'>
+key True True
+['x', 'y'] Node('x') True none 2 <WeakValueDictionary at ADDR> [('x', Node('x')), ('y', Node('y'))]
+Node('z') Node('z') 2 2 ['x', 'y']
+missing value key -> KeyError: 'nope'
+1 True False 2 ['x', 'y'] [1, 2] 2 <WeakKeyDictionary at ADDR>
+unweakrefable key -> TypeError: cannot create weak reference to 'int' object
+2 True False False ['y', 'z'] ['x', 'y', 'z'] True
+True True True <finalize object at ADDR; for 'Node' at ADDR>
+finalize called
+None False None <finalize object at ADDR; dead>
+True False
+True True False <locked _thread.lock object at ADDR>
+False lock True True
+inside True
+reentrant True <locked _thread.RLock object
+release unlocked -> RuntimeError: release unlocked lock
+3
+main module done
+atexit lambda
+finalize at exit
+--- exit 0

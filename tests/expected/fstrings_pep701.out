@@ -1,0 +1,25 @@
+ @d
+ def f(x):
+  pass
+a, b
+a
+b
+nesteddouble
+v v 1
+2 6
+      3.14| 3.14   3.14159   |
+4.14159
+3.14159
+triple a'b '
+\d\d '\t'
+   3.14159 x=3.14159 x = 3.1  x = 3.14159
+1 ['a', 'b']
+} { {}{}
+a lam
+XX
+f"{x" -> SyntaxError
+f"{" -> SyntaxError
+f"{}" -> SyntaxError
+f"}" -> SyntaxError
+f'{x!z}' -> SyntaxError
+--- exit 0

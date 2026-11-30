@@ -406,6 +406,78 @@ loup#1287 (fix on a branch, not in 1.35.0) covers the `scopedBuiltin` site
 The VM's value stack is already in a field (`VmStack`), so #18 will not
 apply once `Value` is released.
 
+## 25. Native: the C runtime lacks io.fs's handle calls and io.proc.pid
+
+`io.fs.directory()` (with `DirHandle.stat`, `list` and `FileHandle.info`,
+which give a file's size, modification time and kind) and `io.proc.pid()`
+call host primitives that only Loup's libOS runtime defines. A native macOS
+build links the C runtime, so reaching any of them from the program fails
+the build with `E_LIBOS_RUNTIME_ONLY` ("this build links the companion C
+runtime, and the program can reach N host primitive(s) that only the libOS
+runtime defines"), even if the call never runs. The only libOS shipped in
+1.35.0 is `linux_x86_64`. `io.fs` itself (exists, isFile, listDir, read and
+write) works in both runtimes but has no `stat`, and `system.env` reads one
+variable at a time and cannot list them.
+
+Workaround: `src/posixnative.loup` calls the C library itself (note 26).
+
+## 26. Native: `extern native` has no way to read memory C writes
+
+`extern native` passes pointers as `int` and strings as NUL-terminated
+copies, and Loup code cannot dereference a pointer, so the `struct stat`
+that `stat()` fills, the text `getcwd()` writes and the `char **` of the
+environment cannot be read directly. There are also no per-target
+declarations: a call site links its symbol on every target, so one module
+cannot bind Darwin's `__error()` and `_NSGetEnviron()` and Linux's
+`__errno_location()` and `environ` together.
+
+Workarounds (`src/posixnative.loup`):
+- Memory is read through a scratch file: `pwrite()` copies the bytes to an
+  unlinked temporary file opened read-write (`creat()`, `close()`, then a
+  two-argument `open()`: a variadic function called with only its fixed
+  arguments is safe on arm64), and `readBytes("/dev/fd/N")` reads them
+  back after an `lseek()` to 0. A read costs about six system calls.
+- Memory is written the other way (`PosixNative.poke`, for `os.write` and
+  the `timespec`s of `utimensat()`): `writeBytes("/dev/fd/N")` after an
+  `lseek()` to 0 puts the bytes at the start of the scratch file, and
+  `pread()` copies them into a buffer from `malloc()`. This relies on
+  Darwin's `/dev/fd`, whose `open()` duplicates the descriptor: the
+  offset is shared and `writeBytes`'s `O_TRUNC` is ignored. Every read
+  back reads the whole scratch file, so a file left long by a big
+  transfer is cut back with `ftruncate()` before a short one.
+- `extern native` cannot declare a variadic function, and on Darwin arm64
+  a variadic argument goes on the stack, not in the register a fixed
+  parameter uses. So `open(path, flags, mode)` cannot pass its mode:
+  `PosixNative.openFile` makes a file under `umask(0777)` (mode 0,
+  whatever the stack holds), then `fchmod()`s it to `mode & ~umask`. To
+  know whether it made the file, it opens without `O_CREAT` first, then
+  with `O_EXCL`. `fcntl()` and `ioctl()` are only called with requests
+  that take no third argument (`F_GETFD`, `F_GETFL`, `FIOCLEX`,
+  `FIONCLEX`), so `set_blocking()` and `F_DUPFD_CLOEXEC` are out of reach.
+- The bindings and struct layouts are Darwin's (arm64, 64-bit inodes). A
+  Linux build needs `__errno_location()`, `/proc/self/environ` and Linux's
+  `struct stat` and `struct utsname`.
+- Under `loup run` every call throws `TypeError` (note 23);
+  `PosixNative.available()` is false there, and `_os` falls back to `io.fs`.
+
+## 27. An `extern` named like a Loup function: wrong target on each lane
+
+A libc binding whose C name is also the name of a Loup function in the
+program (here `rename`, which `io.fs` defines) goes wrong both ways:
+- Under `loup run`, a module-level `extern native "c" func rename(...)` in
+  one module (not `pub`) replaced the `rename` that another module
+  imported from `io.fs`: the call there threw "unsupported instruction
+  ffiboundarycheck". Native builds resolved each name to its own module.
+- Natively, `@symbol("rename") extern native "c" func cRename(...)` called
+  io.fs's Loup `rename` (`loup.rename`, then `__loup_system_fs_rename`)
+  instead of the C library's, which read the C string as a Loup string and
+  crashed in `__loup_runtime_fs_nul_fault_of`.
+
+Workaround (`src/posixnative.loup`): every binding has a Loup name of its
+own (`cMkdir`, `cStat`, ...) bound with `@symbol`, and where the C name
+is also a Loup function's, another C function does the job
+(`renameat(AT_FDCWD, ...)` for `rename`).
+
 ## Other Loup facts this code depends on
 
 - **Lists, dicts and tuples are values.** `var b = a;` copies the whole list

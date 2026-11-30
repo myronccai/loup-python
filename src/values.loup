@@ -50,6 +50,10 @@ pub const OK_SCOPED: int = 102;
 ## PyBuiltin.ownerKind of functions and methods of Loup extension modules
 ## (extapi.loup); the name is the key into Builtins.extFuncs.
 pub const OK_EXT: int = 103;
+## PyBuiltin.ownerKind of a Python function made to act as a built-in
+## function (_loup.builtin_function): selfv is the function, and the
+## builtin neither binds as a method nor shows as a Python function.
+pub const OK_PYWRAP: int = 104;
 
 # Scope kinds.
 pub const SC_MODULE: int = 1;
@@ -99,6 +103,14 @@ pub const BK_AWAIT_STEP: int = 35;
 pub const BK_COMPLEX: int = 36;
 pub const BK_BYTES: int = 37;
 pub const BK_BYTEARRAY: int = 38;
+## frame objects (sys._getframe()), which the class cannot make.
+pub const BK_FRAME: int = 39;
+pub const BK_FROZENDICT: int = 40;
+## memoryview instances: a PyInstance whose attributes hold the view.
+pub const BK_MEMVIEW: int = 41;
+## sentinel (3.15) instances: a PyInstance with __name__, __module__ and
+## _sentinel_repr attributes.
+pub const BK_SENTINEL: int = 42;
 
 # PyGen kinds. A coroutine and an async generator are paused frames like a
 # generator; the step kinds have no frame of their own and drive `target`.
@@ -126,6 +138,9 @@ pub const IT_CALLABLE: int = 8;
 pub const IT_COUNT: int = 9;
 pub const IT_DONE: int = 10;
 pub const IT_SENTINEL: int = 11;
+## A range with a bound past 64 bits: subs holds the next value, the stop
+## and the step as Python ints.
+pub const IT_LONGRANGE: int = 12;
 
 # Wrapper kinds (PyWrapper.kind).
 pub const WR_STATIC: int = 1;
@@ -226,6 +241,8 @@ pub class PyDict {
     pub var linked: Option[Scope] = None;
     ## The dict behind a set: unhashable-key errors say "set element".
     pub var isSet: bool = false;
+    ## A frozendict (PEP 814): its type, and no item assignment or deletion.
+    pub var frozen: bool = false;
     pub var keys: list[Value] = [];
     pub var vals: list[Value] = [];
     ## Per slot: its DK_* kind, the text of a DK_STR key or the hash key of a
@@ -247,6 +264,10 @@ pub class PyDict {
     ## Slot of the str key `s`, or -1.
     pub modifier func markSet(): void {
         this.isSet = true;
+    }
+
+    pub modifier func markFrozen(): void {
+        this.frozen = true;
     }
 
     pub modifier func setLinked(sc: Scope): void {
@@ -833,12 +854,25 @@ pub class PyRange {
     pub let start: int;
     pub let stop: int;
     pub let step: int;
+    ## A range with a bound past 64 bits keeps its bounds here, as Python
+    ## ints (start, stop and step above are then 0, 0, 1 and unused).
+    pub var isLong: bool = false;
+    pub var bigStart: Value = Value.VNone;
+    pub var bigStop: Value = Value.VNone;
+    pub var bigStep: Value = Value.VNone;
 
     new(id: int, start: int, stop: int, step: int) {
         this.id = id;
         this.start = start;
         this.stop = stop;
         this.step = step;
+    }
+
+    pub modifier func setLong(a: Value, b: Value, c: Value): void {
+        this.isLong = true;
+        this.bigStart = a;
+        this.bigStop = b;
+        this.bigStep = c;
     }
 
     pub func length(): int {

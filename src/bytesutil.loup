@@ -363,6 +363,34 @@ pub func codecName(name: string): string {
     return "";
 }
 
+## Whether CPython's str.encode and bytes.decode convert an encoding name
+## themselves rather than through the codec registry: its
+## _Py_normalize_encoding form (lower case, each run of other characters
+## than letters, digits and dots one underscore) is utf_8, utf8, utf_16,
+## utf16, utf_32, utf32, ascii, us_ascii, latin1, latin_1, iso_8859_1 or
+## iso8859_1.
+pub func cpythonFastCodec(name: string): bool {
+    var parts: list[string] = [];
+    var pendingSep = false;
+    for (c in name.chars()) {
+        let lower = if (c >= "A" and c <= "Z") { charOf(codeOf(c) + 32) } else { c };
+        let alnum = (lower >= "a" and lower <= "z") or (lower >= "0" and lower <= "9") or lower == ".";
+        if (alnum) {
+            if (pendingSep and parts.len() > 0) {
+                parts.push("_");
+            }
+            pendingSep = false;
+            parts.push(lower);
+        } else {
+            pendingSep = true;
+        }
+    }
+    let key = parts.join("");
+    return key == "utf_8" or key == "utf8" or key == "utf_16" or key == "utf16" or key == "utf_32"
+        or key == "utf32" or key == "ascii" or key == "us_ascii" or key == "latin1" or key == "latin_1"
+        or key == "iso_8859_1" or key == "iso8859_1";
+}
+
 ## Whether an error handler is one the codecs here know.
 pub func knownErrorHandler(errors: string, encoding: bool): bool {
     if (errors == "strict" or errors == "ignore" or errors == "replace" or errors == "backslashreplace"

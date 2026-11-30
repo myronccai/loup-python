@@ -1,0 +1,662 @@
+@mode(host.native)
+
+## The C library calls loup-python's posix module needs (lib/posix.py,
+## through the native _os module): stat and lstat, getcwd and chdir, the
+## environment, the process's ids, uname, and the file operations whose
+## errno CPython reports. Loup's io.fs has no stat, and its handle-based
+## calls (io.fs.directory, io.proc.pid) exist only in the libOS runtime,
+## not in the C runtime a native macOS build links.
+##
+## Loup code cannot read memory a C function writes, so PosixNative.read
+## copies it out through a scratch file: the bytes are pwrite()n to an
+## unlinked temporary file, which readBytes() then reads back as
+## /dev/fd/N.
+##
+## The bindings are Darwin's: errno comes from __error(), the environment
+## from _NSGetEnviron(), and the struct stat and struct utsname layouts
+## are Darwin's (64-bit inodes). A Linux build needs __errno_location(),
+## environ and Linux's layouts instead; Loup has no per-target
+## declarations to hold both.
+##
+## `loup run` cannot make foreign calls (its interpreter raises a
+## TypeError), so available() is false there and _os falls back to io.fs.
+## Each binding has a Loup name of its own (cMkdir for mkdir(), ...): an
+## extern named like a Loup function (io.fs's rename) goes to the wrong
+## target (usersguide/loup-notes.md #27).
+
+from io.fs import (readBytes, writeBytes);
+
+@symbol("malloc") extern native "c" func cMalloc(n: int): int;
+@symbol("creat") extern native "c" func cCreat(path: string, mode: int32): int32;
+@symbol("open") extern native "c" func cOpen(path: string, flags: int32): int32;
+@symbol("close") extern native "c" func cClose(fd: int32): int32;
+@symbol("pwrite") extern native "c" func cPwrite(fd: int32, buf: int, n: int, off: int): int;
+@symbol("lseek") extern native "c" func cLseek(fd: int32, off: int, whence: int32): int;
+@symbol("strlen") extern native "c" func cStrlen(p: int): int;
+@symbol("__error") extern native "c" func cError(): int;
+@symbol("_NSGetEnviron") extern native "c" func cNSGetEnviron(): int;
+@symbol("getpid") extern native "c" func cGetpid(): int32;
+@symbol("getppid") extern native "c" func cGetppid(): int32;
+@symbol("getuid") extern native "c" func cGetuid(): int32;
+@symbol("geteuid") extern native "c" func cGeteuid(): int32;
+@symbol("getgid") extern native "c" func cGetgid(): int32;
+@symbol("getegid") extern native "c" func cGetegid(): int32;
+@symbol("lstat") extern native "c" func cLstat(path: string, buf: int): int32;
+@symbol("stat") extern native "c" func cStat(path: string, buf: int): int32;
+@symbol("getcwd") extern native "c" func cGetcwd(buf: int, n: int): int;
+@symbol("chdir") extern native "c" func cChdir(path: string): int32;
+@symbol("mkdir") extern native "c" func cMkdir(path: string, mode: int32): int32;
+@symbol("rmdir") extern native "c" func cRmdir(path: string): int32;
+@symbol("unlink") extern native "c" func cUnlink(path: string): int32;
+# renameat, not rename: a binding to the C symbol "rename" calls io.fs's
+# Loup function rename natively (usersguide/loup-notes.md #27).
+@symbol("renameat") extern native "c" func cRenameAt(srcDir: int32, src: string, dstDir: int32, dst: string): int32;
+@symbol("chmod") extern native "c" func cChmod(path: string, mode: int32): int32;
+@symbol("access") extern native "c" func cAccess(path: string, mode: int32): int32;
+@symbol("umask") extern native "c" func cUmask(mode: int32): int32;
+@symbol("readlink") extern native "c" func cReadlink(path: string, buf: int, n: int): int;
+@symbol("symlink") extern native "c" func cSymlink(target: string, path: string): int32;
+@symbol("link") extern native "c" func cLink(src: string, dst: string): int32;
+@symbol("isatty") extern native "c" func cIsatty(fd: int32): int32;
+@symbol("uname") extern native "c" func cUname(buf: int): int32;
+@symbol("strerror") extern native "c" func cStrerror(code: int32): int;
+@symbol("sysconf") extern native "c" func cSysconf(name: int32): int;
+@symbol("getentropy") extern native "c" func cGetentropy(buf: int, n: int): int32;
+@symbol("proc_pidpath") extern native "c" func cProcPidpath(pid: int32, buf: int, n: int32): int32;
+@symbol("free") extern native "c" func cFree(p: int): void;
+@symbol("read") extern native "c" func cRead(fd: int32, buf: int, n: int): int;
+@symbol("write") extern native "c" func cWrite(fd: int32, buf: int, n: int): int;
+@symbol("pread") extern native "c" func cPread(fd: int32, buf: int, n: int, off: int): int;
+@symbol("fstat") extern native "c" func cFstat(fd: int32, buf: int): int32;
+@symbol("ftruncate") extern native "c" func cFtruncate(fd: int32, n: int): int32;
+@symbol("truncate") extern native "c" func cTruncate(path: string, n: int): int32;
+@symbol("fsync") extern native "c" func cFsync(fd: int32): int32;
+@symbol("dup") extern native "c" func cDup(fd: int32): int32;
+@symbol("dup2") extern native "c" func cDup2(fd: int32, fd2: int32): int32;
+@symbol("pipe") extern native "c" func cPipe(fds: int): int32;
+@symbol("fchmod") extern native "c" func cFchmod(fd: int32, mode: int32): int32;
+# ioctl() and fcntl() are variadic: they are only called with requests
+# that take no third argument (FIOCLEX, FIONCLEX, F_GETFD, F_GETFL).
+@symbol("ioctl") extern native "c" func cIoctl(fd: int32, request: int): int32;
+@symbol("fcntl") extern native "c" func cFcntl(fd: int32, cmd: int32): int32;
+@symbol("utimensat") extern native "c" func cUtimensat(dirFd: int32, path: string, times: int, flags: int32): int32;
+
+## The size of the scratch buffer C calls write into.
+const SCRATCH: int = 4096;
+## Darwin's sysconf name for the number of online CPUs.
+const SC_NPROCESSORS_ONLN: int = 58;
+## The size of one field of Darwin's struct utsname.
+const UTS_FIELD: int = 256;
+## Darwin's AT_FDCWD: the current directory, for the *at() calls.
+const AT_FDCWD: int = -2;
+## Darwin's AT_SYMLINK_NOFOLLOW.
+const AT_SYMLINK_NOFOLLOW: int = 32;
+## Darwin's open() flags this module looks at.
+const O_CREAT: int = 512;
+const O_EXCL: int = 2048;
+const O_NONBLOCK: int = 4;
+## fcntl() commands and the close-on-exec descriptor flag.
+const F_GETFD: int = 1;
+const F_GETFL: int = 3;
+const FD_CLOEXEC: int = 1;
+## Darwin's ioctl() requests that set and clear close-on-exec: _IO('f', 1)
+## and _IO('f', 2).
+const FIOCLEX: int = 536897025;
+const FIONCLEX: int = 536897026;
+## errno values this module tests for.
+const ENOENT: int = 2;
+const EIO: int = 5;
+const ENOMEM: int = 12;
+const EEXIST: int = 17;
+## The largest read() a call asks for: a read may return fewer bytes than
+## requested, and callers loop.
+const MAX_READ: int = 16777216;
+## A scratch file longer than this is cut back when a shorter transfer
+## comes, as every read back reads the whole file.
+const DUMP_KEEP: int = 65536;
+
+## A little-endian unsigned 16-bit value.
+func le16(b: bytes, at: int): int {
+    return b[at] + 256 * b[at + 1];
+}
+
+## A little-endian unsigned 32-bit value.
+func le32(b: bytes, at: int): int {
+    return le16(b, at) + 65536 * le16(b, at + 2);
+}
+
+## A little-endian signed 32-bit value.
+func les32(b: bytes, at: int): int {
+    let v = le32(b, at);
+    return if (v >= 2147483648) { v - 4294967296 } else { v };
+}
+
+## A little-endian 64-bit value, as a (signed) Loup int.
+@overflowWrapping
+func le64(b: bytes, at: int): int {
+    var v = 0;
+    var i = 7;
+    while (i >= 0) {
+        v = v * 256 + b[at + i];
+        i -= 1;
+    }
+    return v;
+}
+
+## The 8 little-endian bytes of a 64-bit value (two's complement).
+func le64Bytes(v: int): list[int] {
+    var out: list[int] = [];
+    var x = v;
+    var i = 0;
+    while (i < 8) {
+        out.push(x & 255);
+        x = x >> 8;
+        i += 1;
+    }
+    return out;
+}
+
+## Darwin's struct stat (64-bit inodes), as PosixNative.stat reports it:
+## st_dev 0, st_mode 4, st_nlink 6, st_ino 8, st_uid 16, st_gid 20, st_rdev
+## 24, the access, modification, change and birth timespecs 32, 48, 64 and
+## 80, st_size 96, st_blocks 104, st_blksize 112, st_flags 116, st_gen 120.
+func statFields(b: bytes): list[int] {
+    return [0, le16(b, 4), le64(b, 8), les32(b, 0), le16(b, 6), le32(b, 16), le32(b, 20), le64(b, 96),
+        le64(b, 32), le64(b, 40), le64(b, 48), le64(b, 56), le64(b, 64), le64(b, 72),
+        les32(b, 112), le64(b, 104), les32(b, 24), le32(b, 116), le32(b, 120), le64(b, 80), le64(b, 88)];
+}
+
+## The text of a NUL-terminated field of n bytes at `at`.
+func fieldText(b: bytes, at: int, n: int): string {
+    var end = at;
+    while (end < at + n and b[end] != 0) {
+        end += 1;
+    }
+    return b.slice(at, end).decode();
+}
+
+pub class PosixNative {
+    ## 0 not tried yet, 1 the calls work, -1 they do not (`loup run`).
+    var state: int = 0;
+    ## The scratch file's descriptor and the path it is read back through.
+    var fd: int = -1;
+    var dumpPath: string = "";
+    ## A buffer of SCRATCH bytes from malloc.
+    var buf: int = 0;
+    ## A larger buffer from malloc, kept for later calls, and its size.
+    var big: int = 0;
+    var bigSize: int = 0;
+    ## The scratch file's length.
+    var dumpSize: int = 0;
+
+    new() {}
+
+    ## Whether the C calls are available (they are not under `loup run`).
+    pub modifier func available(): bool {
+        if (this.state == 0) {
+            try {
+                this.setUp();
+            } catch (TypeError as e) {
+                this.state = -1;
+            }
+        }
+        return this.state == 1;
+    }
+
+    modifier func setUp(): void {
+        let pid = cGetpid() as int;
+        let tmp = "/tmp/loup-python-" + pid.to_string() + ".scratch";
+        let made = cCreat(tmp, 384 as int32) as int;
+        if (made < 0) {
+            this.state = -1;
+            return;
+        }
+        let c = cClose(made as int32);
+        let fd = cOpen(tmp, 2 as int32) as int;
+        let u = cUnlink(tmp);
+        if (fd < 0) {
+            this.state = -1;
+            return;
+        }
+        this.fd = fd;
+        this.dumpPath = "/dev/fd/" + fd.to_string();
+        this.buf = cMalloc(SCRATCH);
+        this.state = if (this.buf == 0) { -1 } else { 1 };
+    }
+
+    ## A buffer of at least n bytes from malloc, or 0 if there is no memory.
+    modifier func bufFor(n: int): int {
+        if (n <= SCRATCH) {
+            return this.buf;
+        }
+        if (n > this.bigSize) {
+            if (this.big != 0) {
+                cFree(this.big);
+            }
+            this.big = cMalloc(n);
+            this.bigSize = if (this.big == 0) { 0 } else { n };
+        }
+        return this.big;
+    }
+
+    ## Notes that n bytes go through the scratch file next, cutting the file
+    ## back first when it is much longer.
+    modifier func dumpWillHold(n: int): void {
+        if (this.dumpSize > DUMP_KEEP and n < this.dumpSize) {
+            let t = cFtruncate(this.fd as int32, 0);
+            this.dumpSize = 0;
+        }
+        if (n > this.dumpSize) {
+            this.dumpSize = n;
+        }
+    }
+
+    ## n bytes of memory at p.
+    pub modifier func read(p: int, n: int): bytes {
+        if (n <= 0) {
+            return bytesFromInts([]);
+        }
+        this.dumpWillHold(n);
+        let w = cPwrite(this.fd as int32, p, n, 0);
+        let s = cLseek(this.fd as int32, 0, 0 as int32);
+        let all = readBytes(this.dumpPath);
+        return all.slice(0, n);
+    }
+
+    ## Copies data to the memory at p, which holds at least that many bytes:
+    ## writeBytes() puts it in the scratch file through /dev/fd/N (Darwin's
+    ## /dev/fd duplicates the descriptor, so the open's O_TRUNC is ignored and
+    ## the write starts at the shared offset, 0 after the lseek()), and
+    ## pread() copies it out. False if the copy failed.
+    pub modifier func poke(p: int, data: bytes): bool {
+        let n = data.length();
+        if (n == 0) {
+            return true;
+        }
+        this.dumpWillHold(n);
+        let s = cLseek(this.fd as int32, 0, 0 as int32);
+        try {
+            writeBytes(this.dumpPath, data);
+        } catch (IoError as e) {
+            return false;
+        }
+        return cPread(this.fd as int32, p, n, 0) == n;
+    }
+
+    ## The NUL-terminated string at p.
+    pub modifier func readString(p: int): string {
+        let n = cStrlen(p);
+        return this.read(p, n).decode();
+    }
+
+    ## errno after a failed call.
+    pub modifier func errno(): int {
+        let b = this.read(cError(), 4);
+        return les32(b, 0);
+    }
+
+    ## The C library's text for an errno value.
+    pub modifier func errorText(code: int): string {
+        return this.readString(cStrerror(code as int32));
+    }
+
+    ## 0, or errno after a call that returned rc.
+    pub modifier func status(rc: int): int {
+        return if (rc < 0) { this.errno() } else { 0 };
+    }
+
+    ## stat (or lstat when follow is false): [0, st_mode, st_ino, st_dev,
+    ## st_nlink, st_uid, st_gid, st_size, atime s, atime ns, mtime s,
+    ## mtime ns, ctime s, ctime ns, st_blksize, st_blocks, st_rdev,
+    ## st_flags, st_gen, birthtime s, birthtime ns], or [errno].
+    pub modifier func stat(path: string, follow: bool): list[int] {
+        let rc = if (follow) { cStat(path, this.buf) as int } else { cLstat(path, this.buf) as int };
+        if (rc < 0) {
+            return [this.errno()];
+        }
+        return statFields(this.read(this.buf, 144));
+    }
+
+    ## stat() of a descriptor, as stat() reports it.
+    pub modifier func fstat(fd: int): list[int] {
+        if ((cFstat(fd as int32, this.buf) as int) < 0) {
+            return [this.errno()];
+        }
+        return statFields(this.read(this.buf, 144));
+    }
+
+    # -------------------------------------------------- file descriptors
+
+    ## -errno for a call that returned -1, else rc.
+    modifier func orErr(rc: int): int {
+        return if (rc < 0) { -this.errno() } else { rc };
+    }
+
+    ## open(): the new descriptor, or -errno. open() is variadic, which
+    ## extern native cannot call with its mode argument, so a file O_CREAT
+    ## makes is made under umask 0777 (mode 0, whatever the missing argument
+    ## holds) and fchmod() then gives it mode & ~umask. To know whether it
+    ## made the file, the open is tried without O_CREAT first, then with
+    ## O_EXCL.
+    pub modifier func openFile(path: string, flags: int, mode: int): int {
+        if ((flags & O_CREAT) == 0) {
+            return this.orErr(cOpen(path, flags as int32) as int);
+        }
+        if ((flags & O_EXCL) == 0) {
+            let fd = cOpen(path, (flags & bnot(O_CREAT)) as int32) as int;
+            if (fd >= 0) {
+                return fd;
+            }
+            let e = this.errno();
+            if (e != ENOENT) {
+                return -e;
+            }
+        }
+        let old = cUmask(511 as int32) as int;
+        var fd = cOpen(path, (flags | O_EXCL) as int32) as int;
+        var e = if (fd < 0) { this.errno() } else { 0 };
+        var made = fd >= 0;
+        if (fd < 0 and e == EEXIST and (flags & O_EXCL) == 0) {
+            # Made meanwhile, or a dangling symbolic link (which O_CREAT
+            # follows and O_EXCL refuses): a file made now has mode 0.
+            fd = cOpen(path, flags as int32) as int;
+            e = if (fd < 0) { this.errno() } else { 0 };
+            if (fd >= 0) {
+                let st = this.fstat(fd);
+                made = st[0] == 0 and (st[1] & 4095) == 0;
+            }
+        }
+        let r = cUmask(old as int32);
+        if (fd < 0) {
+            return -e;
+        }
+        if (made) {
+            let c = cFchmod(fd as int32, (mode & bnot(old) & 4095) as int32);
+        }
+        return fd;
+    }
+
+    ## read(): up to n bytes (at most MAX_READ) and 0, or None and errno.
+    pub modifier func readFd(fd: int, n: int, at: int): (Option[bytes], int) {
+        let want = if (n > MAX_READ) { MAX_READ } else { n };
+        let p = this.bufFor(want);
+        if (p == 0) {
+            return (None, ENOMEM);
+        }
+        let got = if (at < 0) { cRead(fd as int32, p, want) } else { cPread(fd as int32, p, want, at) };
+        if (got < 0) {
+            return (None, this.errno());
+        }
+        return (Some(this.read(p, got)), 0);
+    }
+
+    ## write() (pwrite() at `at` when it is not negative): the number of
+    ## bytes written, or -errno.
+    pub modifier func writeFd(fd: int, data: bytes, at: int): int {
+        let n = data.length();
+        let p = this.bufFor(n);
+        if (p == 0) {
+            return -ENOMEM;
+        }
+        if (!this.poke(p, data)) {
+            return -EIO;
+        }
+        let w = if (at < 0) { cWrite(fd as int32, p, n) } else { cPwrite(fd as int32, p, n, at) };
+        return this.orErr(w);
+    }
+
+    ## lseek(): the new offset and 0, or -1 and errno.
+    pub modifier func seekFd(fd: int, pos: int, how: int): (int, int) {
+        let r = cLseek(fd as int32, pos, how as int32);
+        if (r < 0) {
+            return (-1, this.errno());
+        }
+        return (r, 0);
+    }
+
+    pub modifier func closeFd(fd: int): int {
+        return this.status(cClose(fd as int32) as int);
+    }
+
+    ## Closes the descriptors from low up to high (not included), ignoring
+    ## errors.
+    pub modifier func closeRange(low: int, high: int): void {
+        var fd = if (low < 0) { 0 } else { low };
+        while (fd < high) {
+            let c = cClose(fd as int32);
+            fd += 1;
+        }
+    }
+
+    pub modifier func truncateFd(fd: int, n: int): int {
+        return this.status(cFtruncate(fd as int32, n) as int);
+    }
+
+    pub modifier func truncatePath(path: string, n: int): int {
+        return this.status(cTruncate(path, n) as int);
+    }
+
+    pub modifier func syncFd(fd: int): int {
+        return this.status(cFsync(fd as int32) as int);
+    }
+
+    pub modifier func chmodFd(fd: int, mode: int): int {
+        return this.status(cFchmod(fd as int32, mode as int32) as int);
+    }
+
+    ## Sets or clears a descriptor's close-on-exec flag: 0, or errno.
+    pub modifier func setInheritable(fd: int, inheritable: bool): int {
+        let req = if (inheritable) { FIONCLEX } else { FIOCLEX };
+        return this.status(cIoctl(fd as int32, req) as int);
+    }
+
+    ## Whether a descriptor is inherited by programs it runs (1 or 0), or
+    ## -errno.
+    pub modifier func inheritable(fd: int): int {
+        let f = this.orErr(cFcntl(fd as int32, F_GETFD as int32) as int);
+        if (f < 0) {
+            return f;
+        }
+        return if ((f & FD_CLOEXEC) == 0) { 1 } else { 0 };
+    }
+
+    ## Whether a descriptor blocks (1 or 0), or -errno.
+    pub modifier func blocking(fd: int): int {
+        let f = this.orErr(cFcntl(fd as int32, F_GETFL as int32) as int);
+        if (f < 0) {
+            return f;
+        }
+        return if ((f & O_NONBLOCK) == 0) { 1 } else { 0 };
+    }
+
+    ## dup() (dup2() onto fd2 when it is not negative): the new descriptor,
+    ## close-on-exec unless inheritable, or -errno.
+    pub modifier func dupFd(fd: int, fd2: int, inheritable: bool): int {
+        let r = if (fd2 < 0) { cDup(fd as int32) as int } else { cDup2(fd as int32, fd2 as int32) as int };
+        if (r < 0) {
+            return -this.errno();
+        }
+        if (!inheritable) {
+            let c = this.setInheritable(r, false);
+        }
+        return r;
+    }
+
+    ## pipe(): [0, read end, write end], both close-on-exec, or [errno].
+    pub modifier func pipeFds(): list[int] {
+        if ((cPipe(this.buf) as int) < 0) {
+            return [this.errno()];
+        }
+        let b = this.read(this.buf, 8);
+        let r = les32(b, 0);
+        let w = les32(b, 4);
+        let c1 = this.setInheritable(r, false);
+        let c2 = this.setInheritable(w, false);
+        return [0, r, w];
+    }
+
+    ## utimensat(): times is None for now, else the access and modification
+    ## times in seconds and nanoseconds. 0, or errno.
+    pub modifier func setTimes(path: string, times: Option[list[int]], follow: bool): int {
+        var p = 0;
+        match times {
+            Some(t) => {
+                var raw: list[int] = [];
+                for (v in t) {
+                    for (x in le64Bytes(v)) {
+                        raw.push(x);
+                    }
+                }
+                if (!this.poke(this.buf, bytesFromInts(raw))) {
+                    return EIO;
+                }
+                p = this.buf;
+            },
+            None => {},
+        }
+        let flags = if (follow) { 0 } else { AT_SYMLINK_NOFOLLOW };
+        return this.status(cUtimensat(AT_FDCWD as int32, path, p, flags as int32) as int);
+    }
+
+    ## The current directory, or None (errno() then says why).
+    pub modifier func cwd(): Option[string] {
+        let p = cGetcwd(this.buf, SCRATCH);
+        if (p == 0) {
+            return None;
+        }
+        return Some(this.readString(this.buf));
+    }
+
+    pub modifier func changeDir(path: string): int {
+        return this.status(cChdir(path) as int);
+    }
+
+    pub modifier func makeDir(path: string, mode: int): int {
+        return this.status(cMkdir(path, mode as int32) as int);
+    }
+
+    pub modifier func removeDir(path: string): int {
+        return this.status(cRmdir(path) as int);
+    }
+
+    pub modifier func unlinkPath(path: string): int {
+        return this.status(cUnlink(path) as int);
+    }
+
+    pub modifier func renamePath(src: string, dst: string): int {
+        return this.status(cRenameAt(AT_FDCWD as int32, src, AT_FDCWD as int32, dst) as int);
+    }
+
+    pub modifier func chmodPath(path: string, mode: int): int {
+        return this.status(cChmod(path, mode as int32) as int);
+    }
+
+    pub modifier func accessPath(path: string, mode: int): int {
+        return this.status(cAccess(path, mode as int32) as int);
+    }
+
+    pub modifier func symlinkPath(target: string, path: string): int {
+        return this.status(cSymlink(target, path) as int);
+    }
+
+    pub modifier func linkPath(src: string, dst: string): int {
+        return this.status(cLink(src, dst) as int);
+    }
+
+    pub modifier func setUmask(mode: int): int {
+        return cUmask(mode as int32) as int;
+    }
+
+    ## The target of a symbolic link, or None (errno in the second item).
+    pub modifier func readLink(path: string): (Option[string], int) {
+        let n = cReadlink(path, this.buf, SCRATCH);
+        if (n < 0) {
+            return (None, this.errno());
+        }
+        return (Some(this.read(this.buf, n).decode()), 0);
+    }
+
+    pub modifier func isTerminal(fd: int): bool {
+        return (cIsatty(fd as int32) as int) == 1;
+    }
+
+    ## [pid, ppid, uid, euid, gid, egid].
+    pub modifier func ids(): list[int] {
+        return [cGetpid() as int, cGetppid() as int, cGetuid() as int, cGeteuid() as int, cGetgid() as int,
+            cGetegid() as int];
+    }
+
+    ## uname(): [sysname, nodename, release, version, machine].
+    pub modifier func unameFields(): list[string] {
+        let rc = cUname(this.buf) as int;
+        if (rc < 0) {
+            return [];
+        }
+        let b = this.read(this.buf, 5 * UTS_FIELD);
+        var out: list[string] = [];
+        var i = 0;
+        while (i < 5) {
+            out.push(fieldText(b, i * UTS_FIELD, UTS_FIELD));
+            i += 1;
+        }
+        return out;
+    }
+
+    ## The absolute path of this program's executable, or "" if it is not
+    ## known.
+    pub modifier func executablePath(): string {
+        let n = cProcPidpath(cGetpid(), this.buf, SCRATCH as int32) as int;
+        if (n <= 0) {
+            return "";
+        }
+        return this.read(this.buf, n).decode();
+    }
+
+    ## The number of online CPUs, or 0 if it is not known.
+    pub modifier func cpuCount(): int {
+        let n = cSysconf(SC_NPROCESSORS_ONLN as int32);
+        return if (n > 0) { n } else { 0 };
+    }
+
+    ## n random bytes from the kernel (getentropy, at most 256 a call).
+    pub modifier func entropy(n: int): Option[bytes] {
+        var chunks: list[bytes] = [];
+        var left = n;
+        while (left > 0) {
+            let take = if (left > 256) { 256 } else { left };
+            if ((cGetentropy(this.buf, take) as int) != 0) {
+                return None;
+            }
+            chunks.push(this.read(this.buf, take));
+            left -= take;
+        }
+        var out: list[int] = [];
+        for (c in chunks) {
+            var i = 0;
+            while (i < c.length()) {
+                out.push(c[i]);
+                i += 1;
+            }
+        }
+        return Some(bytesFromInts(out));
+    }
+
+    ## The environment's entries ("NAME=value"), as bytes.
+    pub modifier func environ(): list[bytes] {
+        var out: list[bytes] = [];
+        let envp = le64(this.read(cNSGetEnviron(), 8), 0);
+        if (envp == 0) {
+            return out;
+        }
+        var at = envp;
+        while (true) {
+            let entry = le64(this.read(at, 8), 0);
+            if (entry == 0) {
+                break;
+            }
+            out.push(this.read(entry, cStrlen(entry)));
+            at += 8;
+        }
+        return out;
+    }
+}

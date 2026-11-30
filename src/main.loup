@@ -29,8 +29,17 @@ func main(): int {
         dir = ".";
     }
     # Like CPython (3.9+), sys.path[0] and the main module's __file__ are
-    # absolute; sys.argv[0] stays as given.
-    let pwd = env("PWD") ?? "";
+    # absolute; sys.argv[0] stays as given. The current directory comes from
+    # the C library natively, and from $PWD under `loup run`.
+    var pwd = env("PWD") ?? "";
+    safe {
+        if (it.pn.available()) {
+            match it.pn.cwd() {
+                Some(d) => { pwd = d; },
+                None => {},
+            }
+        }
+    }
     var mainPath = path;
     if (!dir.startsWith("/") and pwd != "") {
         while (dir.startsWith("./")) {

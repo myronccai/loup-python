@@ -466,6 +466,51 @@ pub func expandTabs(s: string, size: int): string {
     return out.join("");
 }
 
+## The number of spaces a line starts with.
+pub func leadingSpaces(line: string): int {
+    var n = 0;
+    for (c in line.chars()) {
+        if (c != " ") {
+            return n;
+        }
+        n += 1;
+    }
+    return n;
+}
+
+## A docstring as CPython 3.13+ stores it (_PyCompile_CleanDoc): tabs are
+## expanded, the first line loses its leading spaces and the later lines
+## lose the indentation they share. Lines of only spaces do not count
+## toward that indentation; blank lines are kept.
+pub func cleanDoc(doc: string): string {
+    if (!doc.contains("\n") and !doc.contains("\t") and !doc.startsWith(" ")) {
+        return doc;
+    }
+    let lines = expandTabs(doc, 8).split("\n");
+    var margin = -1;
+    var i = 1;
+    while (i < lines.len()) {
+        let n = leadingSpaces(lines[i]);
+        if (n < lines[i].len() and (margin < 0 or n < margin)) {
+            margin = n;
+        }
+        i += 1;
+    }
+    if (margin < 0) {
+        margin = 0;
+    }
+    var out: list[string] = [lines[0].slice(leadingSpaces(lines[0]), lines[0].len())];
+    i = 1;
+    while (i < lines.len()) {
+        let line = lines[i];
+        let n = leadingSpaces(line);
+        let cut = if (n < margin) { n } else { margin };
+        out.push(line.slice(cut, line.len()));
+        i += 1;
+    }
+    return out.join("\n");
+}
+
 pub func splitLines(s: string, keepends: bool): list[string] {
     var out: list[string] = [];
     var cur: list[string] = [];

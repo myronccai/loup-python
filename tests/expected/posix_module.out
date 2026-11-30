@@ -1,0 +1,37 @@
+stat_result os True False
+0o644 5 True 10 1
+True True
+['data.txt', 'sub'] [b'data.txt', b'sub']
+[('data.txt', False, True, False), ('sub', True, False, False)]
+True <DirEntry 'data.txt'> 5
+True False
+stat missing -> FileNotFoundError 2 No such file or directory
+mkdir existing -> FileExistsError 17 File exists
+mkdir no parent -> FileNotFoundError 2 No such file or directory
+rmdir file -> NotADirectoryError 20 Not a directory
+remove missing -> FileNotFoundError 2 No such file or directory
+stat '' -> FileNotFoundError 2 No such file or directory
+stat 3.5 -> TypeError None None
+['moved.txt', 'sub']
+listdir removed -> FileNotFoundError 2 No such file or directory
+a b'b' /some/where
+fspath(3) -> TypeError None None
+True True bytes
+No such file or directory Permission denied True
+os.stat_result(st_mode=0, st_ino=1, st_dev=2, st_nlink=3, st_uid=4, st_gid=5, st_size=6, st_atime=7, st_mtime=8, st_ctime=9)
+stat_result((1, 2)) -> TypeError None None
+os.terminal_size(columns=80, lines=24) 24
+2 17 ENOENT EACCES
+True collections collections
+[('a', 5), ('b', 2), ('c', 1), ('d', 1), ('r', 2)]
+0 0 1 4300
+[('case.event', (1, 'two'))] True True lib
+utf-8 surrogateescape True
+FileNotFoundError [Errno 2] No such file or directory: 'f' 2 No such file or directory f None (2, 'No such file or directory')
+FileExistsError [Errno 17] File exists 17 File exists None None (17, 'File exists')
+PermissionError [Errno 13] Permission denied: 'a' -> 'b' 13 Permission denied a b (13, 'Permission denied')
+OSError plain None None None None ('plain',)
+OSError [Errno 99] x: 'f' 99 x f None (99, 'x')
+FileNotFoundError [Errno 2] no filename 2 no filename None None (2, 'no filename', None)
+MyError [Errno 2] gone: 'p' FileNotFoundError
+--- exit 0

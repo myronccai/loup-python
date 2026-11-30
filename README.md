@@ -48,6 +48,12 @@ walker.
     CPython-style tracebacks.
   - `with`, `match` (structural pattern matching), the walrus operator,
     f-strings (including `=` and format specs), and `exec`/`eval`.
+  - 3.12 f-strings (PEP 701: nested quotes, backslashes, comments and
+    line breaks in replacement fields) and template strings (`t"..."`,
+    PEP 750).
+  - Type parameters and type aliases (PEP 695): `def f[T]`, `class C[T]`,
+    `type X[T] = ...`, with bounds, constraints and defaults evaluated on
+    first use.
   - Imports: local modules, packages and relative imports, 3.15's
     `lazy import` (PEP 810), plus a live `sys.modules`.
 - **Types**
@@ -56,12 +62,20 @@ walker.
   - `complex`, with CPython 3.14's arithmetic, repr, hash and string
     syntax.
   - `bytes` and `bytearray`, with every method, `str.encode` and
-    `bytes.decode` (UTF-8, UTF-16, UTF-32, ASCII, Latin-1), and binary
-    files and `io.BytesIO`.
-  - Also `str`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range`, `slice`
-    and `bool`, plus the builtin exception hierarchy.
+    `bytes.decode` (UTF-8, UTF-16, UTF-32, ASCII and Latin-1 natively, the
+    other codecs through the codec registry), and binary files and
+    `io.BytesIO`.
+  - `frozendict` and `sentinel` (both new in 3.15), and `memoryview` over
+    bytes.
+  - Union types: `int | str` and `typing.Union[...]` are one type, as since
+    3.14.
+  - Also `str`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range` (with
+    bounds of any size), `slice` and `bool`, plus the builtin exception
+    hierarchy.
+  - Frame objects from `sys._getframe()`.
 - **Native modules** (written in Loup): `builtins`, `math`, `sys`, `time`, and
-  the private helpers `_random`, `_os`, `_io` and `_regex`.
+  the private helpers `_random`, `_os`, `_io`, `_regex` and `_loup`. `_os`
+  calls the C library natively (stat, getcwd, chdir and the rest).
 - **Loup extension modules**: Python code can import modules written in Loup
   and call them like any Python module. Plain typed Loup functions and
   classes get generated bindings, and a low-level interface covers the rest
@@ -71,18 +85,21 @@ walker.
 
   | Module | Notes |
   |---|---|
-  | `re` | Own backtracking engine: lookaround, backreferences, atomic groups, possessive quantifiers, conditionals, inline flags |
+  | `re` | Own backtracking engine: lookaround, backreferences, atomic groups, possessive quantifiers, conditionals, inline flags; `str` and `bytes` patterns |
   | `collections`, `collections.abc` | `deque`, `defaultdict`, `OrderedDict`, `Counter`, `namedtuple`, `ChainMap`, `UserDict`/`UserList`/`UserString`; every ABC with its mixins, `register` and structural checks |
   | `dataclasses` | `field`, `InitVar`, `KW_ONLY`, `frozen`, `order`, `asdict`, `replace`, `make_dataclass` |
   | `enum` | `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `auto`, `unique`, `verify` |
-  | `typing` | Aliases, `TypeVar`, `Generic`, `Protocol`, `NamedTuple`, `TypedDict`, `get_type_hints` |
+  | `typing`, `_typing` | Aliases, `TypeVar`, `ParamSpec`, `TypeVarTuple`, `TypeAliasType`, `Generic`, `Protocol`, `NamedTuple`, `TypedDict`, `get_type_hints` (`_typing` is CPython's C module, which CPython's `typing.py` imports) |
   | `functools`, `itertools`, `operator` | Most of each module |
   | `json` | `dumps`/`loads`/`dump`/`load` with CPython's formatting and error messages |
   | `random` | Mersenne Twister: same sequences as CPython for int seeds |
   | `heapq`, `bisect`, `copy`, `abc`, `string`, `textwrap` | |
   | `types`, `_types` | Every type of CPython's `types` module; CPython's own `types.py` also imports over this `_types` |
   | `warnings` | Filters, `catch_warnings`, `@deprecated`; CPython's output format and default filters |
-  | `os`, `os.path` (`posixpath`), `io` | Files, directories and environment variables. No process control and no `stat` |
+  | `os`, `os.path` (`posixpath`), `io` | Files, directories, file descriptors and environment variables. No process control |
+  | `posix`, `errno`, `stat`, `_collections` | The C modules CPython's own `os` and `collections` are built on (`stat` is CPython's source), so CPython's `os.py` runs unmodified: `stat`, `lstat`, `walk`, `chdir`, `environ`, `chmod`, `readlink`, `uname`, file descriptors and the rest. No processes |
+  | `codecs`, `_codecs`, `encodings` | CPython's `codecs.py` and `encodings` package (the Unicode codecs, ASCII, Latin-1, the escape codecs, `rot_13`, `punycode` and `cp1252`) over loup-python's `_codecs`: the codec and error-handler registries, incremental and stream codecs, custom error handlers |
+  | `weakref`, `atexit`, `_thread` | Weak references that never expire (no object is freed yet), exit handlers, single-thread locks |
   | `__future__` | |
 
 The full list of behaviors and known differences is in
@@ -90,10 +107,14 @@ The full list of behaviors and known differences is in
 
 ## What does not work
 
-- `except*` and `memoryview`.
-- Codecs other than UTF-8, UTF-16, UTF-32, ASCII and Latin-1.
-- Modules not in the list above, such as `datetime`, `pathlib`, `argparse`,
-  `subprocess` and `threading`.
+- `except*`, and threads (there is one thread).
+- Codecs other than those listed above (the other 8-bit tables and the
+  CJK codecs).
+- Modules not in the list above, such as `datetime`, `pathlib`,
+  `subprocess` and `threading`. CPython's own sources of some more
+  (`contextlib`, `glob`, `fnmatch`, `getopt`, `gettext`, `html`, `json`,
+  `locale`, `optparse`, `tomllib`) import and run unmodified; see
+  [specs/stdlib-modules.md](specs/stdlib-modules.md).
 - Speed. Native builds are about 3 to 10 times slower than CPython on
   compute-bound code. `loup run` is 100 to 300 times slower than that. Library
   modules are parsed from source on every run. See
@@ -108,7 +129,7 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 22 golden tests pass on Loup 1.35.0 three ways: the native build,
+All 36 golden tests pass on Loup 1.35.0 three ways: the native build,
 `loup run`, and with `LOUP_PYTHON_VM=0`. See
 [usersguide/testing.md](usersguide/testing.md).
 
@@ -127,7 +148,7 @@ three runs; execution rows time the workload inside the script.
 | Coroutines: 100k `await`s of an `async def` call | 7.6 ms | 6.6 ms | 145 ms | ~19x |
 | `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.18 ms | | 1.3 ms | ~7x |
 | Startup: `print(1)` | 15 ms | 12 ms | 2.6 ms | faster |
-| Startup with `import typing, dataclasses, enum, collections` | 26 ms | 17 ms | 37 ms | ~1.4x |
+| Startup with `import typing, dataclasses, enum, collections` | 27 ms | 18 ms | 53 ms | ~2x |
 
 Generators and coroutines are slowest because their yield-free statements
 still run on the tree walker, and each coroutine call creates a frame

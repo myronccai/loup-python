@@ -10,12 +10,12 @@
 ## compile to generator-mode code (compiler.loup) that Interp.genRun runs
 ## until the next yield, saving the frame in the PyGen.
 
-from values import (Value, vget, OK_SCOPED, VmStack, PyLazyImport, PyFuncCode, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+from values import (Value, vget, OK_PYWRAP, OK_SCOPED, VmStack, PyLazyImport, PyFuncCode, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
     PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
     PyWrapper, PySuper, PyGen, CodeObj, BigInt, SC_MODULE, SC_FUNC, SC_CLASS, SC_COMP,
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
     BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
-    GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE);
+    GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE, BK_FRAME);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
     UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT, CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT,
@@ -23,7 +23,7 @@ from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, P
     PARAM_NORMAL, PARAM_STAR, PARAM_KWONLY, PARAM_DSTAR, OP_ADD, OP_SUB, OP_MUL, OP_MOD,
     OP_FLOORDIV);
 from lexer import (SyntaxErr);
-from parser import (parseProgram, compIsAsync, scopeVarsOf, staticAttrsOf);
+from parser import (parseProgram, compIsAsync, scopeVarsOf, staticAttrsOf, docOf);
 from runtime import (PyExc, Flow);
 from builtins import (Builtins);
 from strutil import (strRepr, asciiRepr, asciiEscape, stripChars, intText);
@@ -442,7 +442,11 @@ pub class Interp : Builtins {
         match target {
             Expr.Name(id, _) => {
                 match src {
-                    Value.VRange(r) => { return this.execForRange(id, r.start, r.stop, r.step, body, orelse, scope); },
+                    Value.VRange(r) => {
+                        if (!r.isLong) {
+                            return this.execForRange(id, r.start, r.stop, r.step, body, orelse, scope);
+                        }
+                    },
                     Value.VList(_) => { return this.execForName(id, this.getIter(src), body, orelse, scope); },
                     _ => {},
                 }
@@ -510,10 +514,19 @@ pub class Interp : Builtins {
                     _ => { return this.evalCallSlow(callee, args, scope); },
                 }
             },
-            Expr.Attribute(objE, name, _) => {
-                let o = this.evalExpr(objE, scope);
-                let (pargs, kw) = this.evalArgs(args, scope);
-                return this.callMethod(o, name, pargs, kw);
+            Expr.Attribute(_, name, _) => {
+                if (name == "_getframe") {
+                    return this.evalCallSlow(callee, args, scope);
+                }
+                match callee {
+                    Expr.Attribute(objE, aname, _) => {
+                        let o = this.evalExpr(objE, scope);
+                        let (pargs, kw) = this.evalArgs(args, scope);
+                        return this.callMethod(o, aname, pargs, kw);
+                    },
+                    _ => {},
+                }
+                return this.evalCallSlow(callee, args, scope);
             },
             _ => { return this.evalCallSlow(callee, args, scope); },
         }
@@ -540,7 +553,7 @@ pub class Interp : Builtins {
         };
         let fd = pfn.fd;
         if (this.useVM and fd.vmIdx >= 0 and kwargs.len() == 0) {
-            match this.vmTryCall(pfn, args) {
+            match this.vmTryCall(fv, pfn, args) {
                 Some(v) => { return v; },
                 None => {},
             }
@@ -550,7 +563,7 @@ pub class Interp : Builtins {
         if (fd.isGen or fd.isAsync) {
             return this.makeGenerator(pfn, scope);
         }
-        this.pushFrame(pfn.name, pfn.filename, fd.line);
+        this.pushFrame(fv, fd.line);
         var result = Value.VNone;
         try {
             let f = this.execBlock(fd.body, scope);
@@ -595,7 +608,11 @@ pub class Interp : Builtins {
             },
             Value.VList(_) => { return this.callBuiltinNamed(name, BK_LIST, obj, true, args, kwargs); },
             Value.VStr(_) => { return this.callBuiltinNamed(name, BK_STR, obj, true, args, kwargs); },
-            Value.VDict(_) => { return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs); },
+            Value.VDict(d) => {
+                if (!d.frozen) {
+                    return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs);
+                }
+            },
             _ => {},
         }
         return this.callMethodSlow(obj, name, args, kwargs);
@@ -610,7 +627,7 @@ pub class Interp : Builtins {
         return None;
     }
 
-    pub safe modifier override func pushFrame(name: string, file: string, line: int): void {
+    pub safe modifier override func pushFrame(runs: Value, line: int): void {
         let n = this.frameLines.len();
         if (n >= this.recursionLimit) {
             this.raiseErr("RecursionError", "maximum recursion depth exceeded");
@@ -618,18 +635,16 @@ pub class Interp : Builtins {
         if (n > 0) {
             this.frameLines[n - 1] = this.curLine;
         }
-        this.frameNames.push(name);
-        this.frameFiles.push(file);
         this.frameLines.push(line);
+        this.frameFns.push(runs);
         this.curLine = line;
     }
 
     pub safe modifier override func popFrame(): void {
         let n = this.frameLines.len();
         if (n > 0) {
-            this.frameNames.pop();
-            this.frameFiles.pop();
             this.frameLines.pop();
+            this.frameFns.pop();
         }
         if (n > 1) {
             this.curLine = this.frameLines[n - 2];
@@ -642,6 +657,9 @@ pub class Interp : Builtins {
                 return Value.VInt(i_ = this.length(args[0]));
             }
             return this.callGlobal(name, args, kwargs);
+        }
+        if (ownerKind == OK_PYWRAP) {
+            return this.callValue(selfv, args, kwargs);
         }
         if (bound and !name.contains(".") and name != "__new__") {
             return this.typeMethod(name, ownerKind, selfv, args, kwargs);
@@ -955,11 +973,7 @@ pub class Interp : Builtins {
         }
         g.setStarted(true);
         g.setRunning(true);
-        let file = match g.code {
-            Some(c) => c.filename,
-            None => this.mainFile,
-        };
-        this.pushFrame(g.name, file, g.line);
+        this.pushFrame(gv, g.line);
         var r: Option[Value] = None;
         try {
             r = this.genRun(g, sent, exc, hasThrow);
@@ -1310,7 +1324,13 @@ pub class Interp : Builtins {
         }
         if (scope.kind == SC_FUNC) {
             match scope.fnObj {
-                Some(f) => { return f.qualname + ".<locals>."; },
+                Some(f) => {
+                    if (f.fd.annScope) {
+                        # The prefix of the annotation scope's own name.
+                        return f.qualname.slice(0, f.qualname.len() - f.fd.name.len());
+                    }
+                    return f.qualname + ".<locals>.";
+                },
                 None => {},
             }
         }
@@ -1336,6 +1356,20 @@ pub class Interp : Builtins {
         match vget(this.builtinsDict, name) {
             Some(v) => { return v; },
             None => {},
+        }
+        return this.intrinsicGlobal(name);
+    }
+
+    ## A name no Python code can spell, which the parser's code uses:
+    ## `.typing` is the _typing module (PEP 695), `.templatelib` the
+    ## _templatelib module (template strings). Any other missing name
+    ## raises NameError.
+    pub safe modifier func intrinsicGlobal(name: string): Value {
+        if (name == ".typing") {
+            return this.importModule("_typing");
+        }
+        if (name == ".templatelib") {
+            return this.importModule("_templatelib");
         }
         return this.raiseErr("NameError", i"name '{$ name $}' is not defined");
     }
@@ -1370,7 +1404,7 @@ pub class Interp : Builtins {
                 Some(v) => { return v; },
                 None => {},
             }
-            return this.raiseErr("NameError", i"name '{$ name $}' is not defined");
+            return this.intrinsicGlobal(name);
         }
         match vget(scope.vars, name) {
             Some(v) => { return v; },
@@ -1486,6 +1520,41 @@ pub class Interp : Builtins {
         }
     }
 
+    ## del of a nonlocal name: unbinds it in the enclosing function that
+    ## owns it, as storeNonlocal finds that function.
+    pub safe modifier func deleteNonlocal(name: string, start: Option[Scope]): void {
+        var cur = start;
+        while (true) {
+            match cur {
+                None => {
+                    this.raiseErr("SyntaxError", i"no binding for nonlocal '{$ name $}' found");
+                    return;
+                },
+                Some(s) => {
+                    if (s.kind == SC_FUNC) {
+                        match s.fd {
+                            Some(fd) => {
+                                if (fd.locals.contains(name)) {
+                                    if (!s.vars.contains_key(name)) {
+                                        this.raiseErr("NameError", i"cannot access free variable '{$ name $}' where it is not associated with a value in enclosing scope");
+                                    }
+                                    s.delVar(name);
+                                    return;
+                                }
+                                if (fd.nonlocalsDecl.contains(name)) {
+                                    this.deleteNonlocal(name, s.parent);
+                                    return;
+                                }
+                            },
+                            None => {},
+                        }
+                    }
+                    cur = s.parent;
+                },
+            }
+        }
+    }
+
     ## `:=` binds in the nearest scope that is not a comprehension.
     pub safe modifier func storeWalrus(name: string, v: Value, scope: Scope): void {
         var cur = scope;
@@ -1514,6 +1583,9 @@ pub class Interp : Builtins {
                 Some(fd) => {
                     if (fd.globalsDecl.contains(name)) {
                         target = this.moduleOf(scope);
+                    } else if (fd.nonlocalsDecl.contains(name)) {
+                        this.deleteNonlocal(name, scope.parent);
+                        return;
                     }
                 },
                 None => {},
@@ -2542,6 +2614,17 @@ pub class Interp : Builtins {
             Expr.Attribute(objE, name, _) => {
                 let o = this.evalExpr(objE, scope);
                 let (pargs, kw) = this.evalArgs(args, scope);
+                if (name == "_getframe") {
+                    match o {
+                        Value.VModule(m) => {
+                            if (m.name == "sys") {
+                                # The innermost frame's f_locals needs the caller's scope.
+                                return this.sysGetFrame(pargs, Some(scope));
+                            }
+                        },
+                        _ => {},
+                    }
+                }
                 return this.callMethod(o, name, pargs, kw);
             },
             Expr.Name(id, _) => {
@@ -2626,6 +2709,11 @@ pub class Interp : Builtins {
         if (mode != "exec" and mode != "eval" and mode != "single") {
             return this.raiseErr("ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
         }
+        # PyCF_ONLY_AST (ast.parse): loup-python's parser has its own tree.
+        let flagsV = this.argOr(pargs, kw, 3, "flags", Value.VInt(i_ = 0));
+        if ((this.toIndex(flagsV) & 1024) != 0) {
+            return this.raiseErr("NotImplementedError", "compile() cannot make an AST yet (PyCF_ONLY_AST, ast.parse)");
+        }
         var mod: Option[Module] = None;
         try {
             mod = Some(parseProgram(src, filename));
@@ -2695,12 +2783,7 @@ pub class Interp : Builtins {
             return this.callGlobal(name, pargs, kw);
         }
         if (name == "__import__") {
-            let mod = this.strOf(pargs[0], "__import__() argument 1");
-            let m = this.importModule(mod);
-            if (mod.contains(".")) {
-                return this.importModule(mod.split(".")[0]);
-            }
-            return m;
+            return this.dunderImport(pargs, kw);
         }
         if (name == "compile") {
             return this.compileSource(pargs, kw);
@@ -3399,6 +3482,135 @@ pub class Interp : Builtins {
         return code;
     }
 
+    # -------------------------------------------------------- frame objects
+
+    ## The frame class (types.FrameType) of sys._getframe()'s objects.
+    pub safe modifier func frameClass(): PyClass {
+        if (!this.types.contains_key("frame")) {
+            # Its own kind: frames cannot be made by calling the class.
+            let c = this.mkClass("frame", BK_FRAME, Some(this.types["object"]));
+            c.setModule("builtins");
+            c.setAttr("__repr__", this.mkBuiltin("frame.__repr__", Value.VNone, false, BK_TUPLE));
+        }
+        return this.types["frame"];
+    }
+
+    ## The frame of `depth` (0 is the caller's), as sys._getframe() gives it.
+    pub safe modifier override func sysGetFrame(args: list[Value], scope: Option[Scope]): Value {
+        if (args.len() > 1) {
+            return this.typeError(i"_getframe expected at most 1 argument, got {$ args.len() $}");
+        }
+        var depth = if (args.len() > 0) { this.toIndex(args[0]) } else { 0 };
+        if (depth < 0) {
+            depth = 0;
+        }
+        let at = this.frameFns.len() - 1 - depth;
+        if (at < 0) {
+            return this.raiseErr("ValueError", "call stack is not deep enough");
+        }
+        return this.frameObject(at, if (depth == 0) { scope } else { None });
+    }
+
+    ## sys._getframemodulename(depth): the __name__ of that frame's module.
+    pub safe modifier override func sysGetFrameModuleName(args: list[Value]): Value {
+        var depth = if (args.len() > 0) { this.toIndex(args[0]) } else { 0 };
+        if (depth < 0) {
+            depth = 0;
+        }
+        let at = this.frameFns.len() - 1 - depth;
+        if (at < 0) {
+            return Value.VNone;
+        }
+        match this.frameGlobalsScope(this.frameFns[at]) {
+            Some(g) => { return vget(g.vars, "__name__") ?? Value.VNone; },
+            None => { return Value.VNone; },
+        }
+    }
+
+    ## The module scope a frame's code runs in.
+    pub safe modifier func frameGlobalsScope(runs: Value): Option[Scope] {
+        match runs {
+            Value.VFunc(f) => { return Some(f.globals); },
+            Value.VModule(m) => { return Some(m.scope); },
+            Value.VGen(g) => {
+                match g.scope {
+                    Some(sc) => { return Some(this.moduleOf(sc)); },
+                    None => { return None; },
+                }
+            },
+            _ => { return None; },
+        }
+    }
+
+    ## The code object of what runs in a frame.
+    pub safe modifier func frameCode(runs: Value, file: string): Value {
+        match runs {
+            Value.VFunc(f) => { return this.funcCodeOf(f); },
+            Value.VGen(g) => {
+                match g.scope {
+                    Some(sc) => {
+                        match sc.fnObj {
+                            Some(f) => { return this.funcCodeOf(f); },
+                            None => {},
+                        }
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        let inst = PyInstance(this.newId(), this.codeClass());
+        inst.setAttr("co_name", Value.VStr(s_ = "<module>"));
+        inst.setAttr("co_qualname", Value.VStr(s_ = "<module>"));
+        inst.setAttr("co_filename", Value.VStr(s_ = file));
+        inst.setAttr("co_firstlineno", Value.VInt(i_ = 1));
+        inst.setAttr("co_argcount", Value.VInt(i_ = 0));
+        inst.setAttr("co_posonlyargcount", Value.VInt(i_ = 0));
+        inst.setAttr("co_kwonlyargcount", Value.VInt(i_ = 0));
+        inst.setAttr("co_nlocals", Value.VInt(i_ = 0));
+        inst.setAttr("co_varnames", this.mkTuple([]));
+        inst.setAttr("co_cellvars", this.mkTuple([]));
+        inst.setAttr("co_freevars", this.mkTuple([]));
+        inst.setAttr("co_flags", Value.VInt(i_ = 0));
+        return Value.VInst(o_ = inst);
+    }
+
+    ## A frame object for frame i of the stack, with its callers in f_back.
+    ## f_locals is there for module and generator frames and, when the
+    ## caller's scope is known, for the innermost frame.
+    pub safe modifier func frameObject(i: int, localsScope: Option[Scope]): Value {
+        let runs = this.frameFns[i];
+        let top = this.frameLines.len() - 1;
+        let inst = PyInstance(this.newId(), this.frameClass());
+        inst.setAttr("f_lineno", Value.VInt(i_ = if (i == top) { this.curLine } else { this.frameLines[i] }));
+        inst.setAttr("f_lasti", Value.VInt(i_ = -1));
+        inst.setAttr("f_trace", Value.VNone);
+        inst.setAttr("f_trace_lines", Value.VBool(b_ = true));
+        inst.setAttr("f_trace_opcodes", Value.VBool(b_ = false));
+        inst.setAttr("f_code", this.frameCode(runs, this.frameFileAt(i)));
+        inst.setAttr("f_generator", match runs {
+            Value.VGen(_) => runs,
+            _ => Value.VNone,
+        });
+        match this.frameGlobalsScope(runs) {
+            Some(g) => { inst.setAttr("f_globals", this.scopeDict(g)); },
+            None => {},
+        }
+        inst.setAttr("f_builtins", this.getAttr(this.importModule("builtins"), "__dict__"));
+        var locals: Option[Scope] = localsScope;
+        match runs {
+            Value.VModule(m) => { locals = Some(m.scope); },
+            Value.VGen(g) => { locals = g.scope; },
+            _ => {},
+        }
+        match locals {
+            Some(sc) => { inst.setAttr("f_locals", this.scopeDict(sc)); },
+            None => {},
+        }
+        inst.setAttr("f_back", if (i > 0) { this.frameObject(i - 1, None) } else { Value.VNone });
+        return Value.VInst(o_ = inst);
+    }
+
     pub safe modifier func strTuple(xs: list[string]): Value {
         var vs: list[Value] = [];
         for (x in xs) {
@@ -3471,10 +3683,154 @@ pub class Interp : Builtins {
 
     # ----------------------------------------------------------- imports
 
+    pub safe modifier override func unionOr(a: Value, b: Value): Value {
+        let types = this.importModule("_types");
+        let build = this.getAttr(types, "_union_or");
+        return this.callValue(build, [a, b], {});
+    }
+
+    ## __import__(name, globals=None, locals=None, fromlist=(), level=0), as
+    ## importlib's __import__: the top package for a plain import, the
+    ## module itself when fromlist names something, whose submodules are
+    ## then imported too; level counts the leading dots of a relative
+    ## import, resolved against globals' __package__ or __name__.
+    pub safe modifier func dunderImport(pargs: list[Value], kw: dict[string, Value]): Value {
+        if (pargs.len() == 0 and !kw.containsKey("name")) {
+            return this.typeError("__import__() missing required argument 'name' (pos 1)");
+        }
+        let nameArg = if (pargs.len() > 0) { pargs[0] } else { kw["name"] };
+        let mod = this.strOf(nameArg, "__import__() argument 1");
+        let globalsArg = if (pargs.len() > 1) { pargs[1] } else { vget(kw, "globals") ?? Value.VNone };
+        let fromlist = if (pargs.len() > 3) { pargs[3] } else { vget(kw, "fromlist") ?? Value.VNone };
+        let levelArg = if (pargs.len() > 4) { pargs[4] } else { vget(kw, "level") ?? Value.VInt(i_ = 0) };
+        let level = this.toIndex(levelArg);
+        if (level < 0) {
+            return this.raiseErr("ValueError", "level must be >= 0");
+        }
+        var full = mod;
+        if (level > 0) {
+            var package = "";
+            match globalsArg {
+                Value.VDict(d) => {
+                    match this.dictGet(d, Value.VStr(s_ = "__package__")) {
+                        Some(p) => {
+                            match p {
+                                Value.VStr(ps) => { package = ps; },
+                                _ => {},
+                            }
+                        },
+                        None => {},
+                    }
+                    if (package == "") {
+                        match this.dictGet(d, Value.VStr(s_ = "__name__")) {
+                            Some(n) => {
+                                match n {
+                                    Value.VStr(ns) => {
+                                        let isPackage = match this.dictGet(d, Value.VStr(s_ = "__path__")) {
+                                            Some(_) => true,
+                                            None => false,
+                                        };
+                                        if (isPackage) {
+                                            package = ns;
+                                        } else if (ns.contains(".")) {
+                                            let parts = ns.split(".");
+                                            package = parts.slice(0, parts.len() - 1).join(".");
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                            },
+                            None => {},
+                        }
+                    }
+                },
+                _ => {},
+            }
+            if (package == "") {
+                return this.raiseErr("ImportError", "attempted relative import with no known parent package");
+            }
+            let parts = package.split(".");
+            if (level - 1 >= parts.len()) {
+                return this.raiseErr("ImportError", "attempted relative import beyond top-level package");
+            }
+            let base = parts.slice(0, parts.len() - (level - 1)).join(".");
+            full = if (mod == "") { base } else { base + "." + mod };
+        } else if (mod == "") {
+            return this.raiseErr("ValueError", "Empty module name");
+        }
+        let m = this.importModule(full);
+        let names = if (this.isNoneValue(fromlist)) { [] } else { this.toList(fromlist) };
+        if (names.len() > 0) {
+            this.importFromList(m, full, names);
+            return m;
+        }
+        if (level == 0) {
+            return this.importModule(full.split(".")[0]);
+        }
+        if (mod == "") {
+            return m;
+        }
+        let cut = full.len() - mod.len() + mod.split(".")[0].len();
+        return this.importModule(full.slice(0, cut));
+    }
+
+    ## importlib's _handle_fromlist: the submodules of package m that
+    ## fromlist names and m does not have yet ("*" stands for its __all__).
+    pub safe modifier func importFromList(m: Value, full: string, names: list[Value]): void {
+        match this.getAttrOpt(m, "__path__") {
+            Some(_) => {},
+            None => { return; },
+        }
+        for (item in names) {
+            let itemName = this.strOf(item, "Item in __import__() fromlist");
+            if (itemName == "*") {
+                match this.getAttrOpt(m, "__all__") {
+                    Some(all) => { this.importFromList(m, full, this.toList(all)); },
+                    None => {},
+                }
+                continue;
+            }
+            match this.getAttrOpt(m, itemName) {
+                Some(_) => { continue; },
+                None => {},
+            }
+            let sub = full + "." + itemName;
+            try {
+                this.importModule(sub);
+            } catch (PyExc as e) {
+                # A missing submodule is left for the caller's attribute
+                # lookup to report, as importlib does.
+                if (!this.excIs(e.pyval, "ModuleNotFoundError") or !this.missingModuleIs(e.pyval, sub)) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    ## Whether a ModuleNotFoundError is for the module of that name.
+    pub safe modifier func missingModuleIs(exc: Value, name: string): bool {
+        match this.getAttrOpt(exc, "name") {
+            Some(n) => {
+                match n {
+                    Value.VStr(ns) => { return ns == name; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return false;
+    }
+
+    pub safe modifier override func codecFallback(fname: string, args: list[Value]): Value {
+        let codecs = this.importModule("_codecs");
+        let function = this.getAttr(codecs, fname);
+        return this.callValue(function, args, {});
+    }
+
     pub safe modifier override func unionOf(a: Value, b: Value): Value {
-        let typing = this.importModule("typing");
-        let u = this.getAttr(typing, "Union");
-        return this.getItem(u, this.mkTuple([a, b]));
+        let types = this.importModule("_types");
+        let build = this.getAttr(types, "_union_of");
+        return this.callValue(build, [this.mkTuple([a, b])], {});
     }
 
     pub safe modifier func importModule(name: string): Value {
@@ -3583,7 +3939,10 @@ pub class Interp : Builtins {
         let sc = Scope(SC_MODULE, None, None, None, None);
         sc.setVar("__name__", Value.VStr(s_ = name));
         sc.setVar("__file__", Value.VStr(s_ = filename));
-        sc.setVar("__doc__", Value.VNone);
+        sc.setVar("__doc__", match docOf(body) {
+            Some(doc) => Value.VStr(s_ = doc),
+            None => Value.VNone,
+        });
         # __package__: the package itself for an __init__ file, else the
         # parent package ("" for a top-level module).
         let isPackage = filename.endsWith("/__init__.py");
@@ -3603,7 +3962,7 @@ pub class Interp : Builtins {
         let m = PyModule(this.newId(), name, sc);
         let mv = Value.VModule(o_ = m);
         this.registerModule(name, mv);
-        this.pushFrame("<module>", filename, 1);
+        this.pushFrame(mv, 1);
         try {
             if (this.useVM) {
                 this.vmRun(compileModule(body, filename), sc, []);
@@ -3691,10 +4050,10 @@ pub class Interp : Builtins {
     pub safe modifier override func traceback(): list[string] {
         var lines: list[string] = [];
         var i = 0;
-        while (i < this.frameNames.len()) {
-            let file = this.frameFiles[i];
-            let line = if (i == this.frameNames.len() - 1) { this.curLine } else { this.frameLines[i] };
-            lines.push(i"  File \"{$ file $}\", line {$ line $}, in {$ this.frameNames[i] $}");
+        while (i < this.frameLines.len()) {
+            let file = this.frameFileAt(i);
+            let line = if (i == this.frameLines.len() - 1) { this.curLine } else { this.frameLines[i] };
+            lines.push(i"  File \"{$ file $}\", line {$ line $}, in {$ this.frameNameAt(i) $}");
             match this.sources.get(file) {
                 Some(src) => {
                     if (line >= 1 and line <= src.len()) {
@@ -3782,7 +4141,7 @@ pub class Interp : Builtins {
 
     ## Runs a call from the tree walker or a builtin on the VM when the
     ## function compiles and the call needs no argument binding.
-    pub safe modifier func vmTryCall(pfn: PyFunction, args: list[Value]): Option[Value] {
+    pub safe modifier func vmTryCall(fv: Value, pfn: PyFunction, args: list[Value]): Option[Value] {
         var ci = pfn.fd.vmIdx;
         if (ci == 0) {
             ci = this.vmPrepare(pfn);
@@ -3790,7 +4149,7 @@ pub class Interp : Builtins {
         if (ci < 0 or !pfn.simple or pfn.fd.params.len() != args.len()) {
             return None;
         }
-        this.pushFrame(pfn.name, pfn.filename, pfn.fd.line);
+        this.pushFrame(fv, pfn.fd.line);
         var result = Value.VNone;
         try {
             result = this.vmRun(this.vmCodes[ci - 1], pfn.globals, args);
@@ -3918,7 +4277,7 @@ pub class Interp : Builtins {
                         } else if (this.builtinsDict.contains_key(name)) {
                             vs.s.push(this.builtinsDict[name]);
                         } else {
-                            this.raiseErr("NameError", i"name '{$ name $}' is not defined");
+                            vs.s.push(this.intrinsicGlobal(name));
                         }
                     },
                     6 => {
@@ -4002,9 +4361,8 @@ pub class Interp : Builtins {
                                         this.raiseErr("RecursionError", "maximum recursion depth exceeded");
                                     }
                                     this.frameLines[nfr - 1] = code.lines[ip - 2];
-                                    this.frameNames.push(pfn.name);
-                                    this.frameFiles.push(pfn.filename);
                                     this.frameLines.push(pfn.fd.line);
+                                    this.frameFns.push(fv);
                                     this.curLine = pfn.fd.line;
                                     fIp.push(ip);
                                     fBase.push(base);
@@ -4056,9 +4414,8 @@ pub class Interp : Builtins {
                         base = fBase.pop();
                         code = fCode.pop();
                         g = fG.pop();
-                        this.frameNames.pop();
-                        this.frameFiles.pop();
                         this.frameLines.pop();
+                        this.frameFns.pop();
                         this.curLine = this.frameLines[this.frameLines.len() - 1];
                     },
                     10 => {
@@ -4181,8 +4538,13 @@ pub class Interp : Builtins {
                         let v = vs.s.pop();
                         match v {
                             Value.VRange(r) => {
-                                vs.s.push(v);
-                                vs.s.push(Value.VInt(i_ = r.start));
+                                if (r.isLong) {
+                                    vs.s.push(this.getIter(v));
+                                    vs.s.push(Value.VNone);
+                                } else {
+                                    vs.s.push(v);
+                                    vs.s.push(Value.VInt(i_ = r.start));
+                                }
                             },
                             Value.VList(_) => {
                                 vs.s.push(v);
@@ -4259,7 +4621,7 @@ pub class Interp : Builtins {
             # unwinds, rebuild the entries of the frames still on the stack
             # and keep the old entries of deeper frames that already returned.
             let depth = fIp.len();
-            let top = this.frameNames.len() - 1;
+            let top = this.frameLines.len() - 1;
             let first = top - depth;
             var j = 0;
             while (j < depth) {
@@ -4876,7 +5238,26 @@ pub class Interp : Builtins {
                 code = 1;
             }
         }
+        this.runAtexit();
         this.flushAll();
         return code;
+    }
+
+    ## Runs the functions registered with atexit, as CPython does at exit
+    ## (after an uncaught exception's traceback too).
+    pub safe modifier func runAtexit(): void {
+        if (!this.modules.contains_key("atexit")) {
+            return;
+        }
+        let m = this.modules["atexit"];
+        try {
+            match this.getAttrOpt(m, "_run_exitfuncs") {
+                Some(f) => { this.callValue(f, [], {}); },
+                None => {},
+            }
+        } catch (PyExc as e) {
+            this.flush();
+            this.printException(e);
+        }
     }
 }

@@ -20,22 +20,36 @@ Measured on 2026-11-27 with the native build. Per-module detail is in
 |---|---|---|
 | Public library modules | 192 (296 with private ones) | 21 in `lib/` (Python, about 10k lines, rewritten or ported) and 4 in Loup (`builtins`, `math`, `sys`, `time`) |
 | Pure-Python library code | about 290k lines (without the Tk GUI and IDE packages) | |
-| Modules written in C (in Loup for loup-python) | about 100, of which 80 are loaded by some public module on macOS | 10 (`builtins`, `math`, `sys`, `time`, `_random`, `_os`, `_io`, `_regex` in Loup; `_types` and `_sre` in Python) |
+| Modules written in C (in Loup for loup-python) | about 100, of which 80 are loaded by some public module on macOS | 12 (`builtins`, `math`, `sys`, `time`, `_random`, `_os`, `_io`, `_regex` in Loup; `_types`, `_sre`, `_weakref` and `_thread` in Python) |
 
 **Imports from CPython's sources.** With CPython 3.15's own library sources
-placed where loup-python finds them first, 34 of 192 public modules import
+placed where loup-python finds them first, 41 of 192 public modules import
 unmodified. Most of those are empty package `__init__` files or
-loup-python's own `builtins`, `math`, `sys` and `time`. About 17 are real
-modules that work as they are: `bisect`, `heapq`, `cmd`, `colorsys`,
-`datetime`, `enum`, `graphlib`, `http`, `keyword`, `linecache`,
-`mimetypes`, `operator`, `quopri`, `stat`, `this`, `token` and `types`.
+loup-python's own `builtins`, `math`, `sys` and `time`. About 23 are real
+modules that work as they are: `abc`, `atexit`, `bisect`, `heapq`, `cmd`,
+`collections`, `colorsys`, `datetime`, `difflib`, `enum`, `graphlib`,
+`http`, `keyword`, `linecache`, `mimetypes`, `numbers`, `operator`,
+`quopri`, `reprlib`, `stat`, `this`, `token`, `types` and `weakref`.
 
-The first failure for the other 158:
+**2026-11-29.** 66 modules import from CPython's sources and 64 work,
+after union types, the `sentinel` builtin, bytes patterns in `_sre`,
+`posix`, `errno`, `_collections` and `_codecs` (CPython's `os`,
+`functools`, `re`, `contextlib`, `glob`, `textwrap`, `html`, `tomllib`,
+`codecs`, `encodings`, `json`, `locale` and `optparse` among them).
+`argparse` imports, but `ArgumentParser()` imports `shutil`, which needs
+`posix`'s file-descriptor calls (`os.open`). The first blockers now:
+CPython's `_io` names (`io`, `configparser`, `tokenize`, `shlex`,
+`fileinput`, `pickletools`), `posix` file descriptors, `_contextvars`,
+`binascii`, `_imp`, `_struct`, `_socket` and `time.struct_time`
+(`calendar`, `mailbox`), and the 3.12 f-string and t-string syntax.
+
+The first failure for the other 151, as measured on 2026-11-27:
 
 | First blocker | Modules |
 |---|---|
-| A missing C module | 142: `_weakref` 79 (`re`, `json`, `textwrap` and `html` reach it through CPython's `functools` and `abc`), `binascii` 6, `errno` 4, `_socket` 4, `_imp` 4, `_ast` 3, `_contextvars` 3, then single modules |
-| Syntax loup-python cannot parse | 10: 3.12 f-strings 4, type parameters 4 (`typing`, and `copyreg`, `pickle` and `shelve` through it), template strings `t"..."` (3.14) 2 |
+| An import CPython's module makes that fails | 66: CPython's `os` finds no `posix` module 39 (loup-python's own `os` is separate), `types.UnionType` 15 (`functools`, and `re`, `json`, `textwrap` and `html` through it: `int \| str` needs a native union type), `_io` names 12 (CPython's `io` wants `DEFAULT_BUFFER_SIZE`, `FileIO` and the rest) |
+| A missing C module | 66: `_contextvars` 6, `binascii` 6, `errno` 4, `_socket` 4, `_imp` 4, `_ast` 3, `select` 3, then single modules |
+| Syntax loup-python cannot parse | 13: 3.12 f-strings 4, template strings `t"..."` (3.14) 4, type parameters 5 (`typing`, and `copyreg`, `pickle` and `shelve` through it) |
 | Other | 6: no `_codecs` (`codecs`, `encodings`, `locale`, `calendar`, `pickletools`, `tokenize`) |
 
 **Parsing.** 681 of the 694 library source files already parse (636 before
@@ -78,11 +92,12 @@ stdlib-modules.md).
 | `_bz2`, `_lzma`, `_signal`, `_socket` | 12 |
 
 **Language gaps**, beyond the syntax above:
-- the `memoryview` type and the buffer protocol (`bytes`, `bytearray` and
-  `complex` were done on 2026-11-27);
+- the buffer protocol beyond `memoryview` over bytes (`bytes`,
+  `bytearray`, `complex`, `memoryview` and `frozendict` were done on
+  2026-11-27 and 2026-11-28);
 - metaclasses, which are accepted and ignored;
-- weak references and `__del__`;
-- `sys._getframe` and frame objects;
+- weak references that expire, and `__del__` (both wait for Value release;
+  `_weakref` exists, with references that never expire);
 - `__reduce_ex__` (the protocol `copy` and `pickle` use);
 - `except*`;
 - 3.14's unparenthesized `except A, B:`.
@@ -148,9 +163,15 @@ import; the groundwork for everything after.
   moved onto it.
 - **Syntax:**
   - `lazy import` (PEP 810; done 2026-11-27);
-  - template strings and `string.templatelib` (PEP 750);
-  - 3.12 f-strings (PEP 701);
-  - type parameters and `type` aliases (PEP 695);
+  - template strings and `string.templatelib` (PEP 750; done 2026-11-29);
+  - 3.12 f-strings (PEP 701; done 2026-11-29: CPython's `dataclasses`
+    parses, and with t-strings `annotationlib` gets as far as `_ast`);
+  - `_ast`'s node classes (done 2026-11-29, generated from CPython: its
+    `ast` imports; `annotationlib` then needs PEP 649's `type.__dict__`
+    descriptors, and `ast.parse` needs `compile()` to make an AST);
+  - type parameters and `type` aliases (PEP 695; done 2026-11-29, with
+    `_typing`: CPython's `typing.py` now gets as far as `annotationlib`'s
+    template strings);
   - unparenthesized `except` (PEP 758; done 2026-11-27);
   - `async def`, `await`, `async for`, `async with` and async
     comprehensions, as coroutine objects on the generator-frame machinery
@@ -165,7 +186,9 @@ import; the groundwork for everything after.
     `__init__`, `__instancecheck__` and `__subclasscheck__`; the
     `__class_*__` hooks loup-python had instead are removed (done
     2026-11-27: CPython's `enum` runs unmodified);
-  - weak references (`_weakref`), with `__del__`;
+  - weak references (`_weakref`), with `__del__` (done 2026-11-28 with
+    references that never expire, since no object is freed yet; they
+    become real when Value release works);
   - `__reduce_ex__` and `copyreg`;
   - `__class__` assignment;
   - `sys._getframe` with frame and code objects that carry `f_back`,
@@ -191,17 +214,17 @@ Unlocks 89 modules (112 cumulative), including:
 |---|---|
 | `_io` | `_pyio` first; a Loup accelerator later |
 | `_sre` | Loup: CPython's `re` compiles patterns to SRE opcodes, so this is an SRE engine (the existing `_regex` engine takes another format) |
-| `_collections` | Loup: `deque`, `defaultdict`, `_count_elements`, `_tuplegetter` |
+| `_collections` | Loup: `deque`, `defaultdict`, `_count_elements`, `_tuplegetter` (done in Python 2026-11-29, without `_tuplegetter`, which CPython's `collections` does without) |
 | `_functools` | Loup: `partial`, `reduce`, `cmp_to_key`, `_lru_cache_wrapper` |
 | `itertools` | Loup (loup-python has a Python version to start from) |
 | `_operator`, `_abc`, `_warnings`, `_json`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` | CPython's pure-Python fallbacks |
-| `_codecs` and the `encodings` package | Loup: UTF-8, UTF-16, UTF-32, Latin-1, ASCII and charmap codecs; the CJK codecs wait for milestone 4 |
-| `_struct`, `binascii`, `_string`, `_stat`, `errno`, `atexit` | Loup (small) |
+| `_codecs` and the `encodings` package | Loup: UTF-8, UTF-16, UTF-32, Latin-1, ASCII and charmap codecs; the CJK codecs wait for milestone 4 (done 2026-11-29 as `lib/_codecs.py` over the native str/bytes codecs, with CPython's `codecs.py` and the `encodings` modules that need nothing more; the other 8-bit tables wait for the library on disk) |
+| `_struct`, `binascii`, `_string`, `_stat`, `errno`, `atexit` | Loup (small); `errno` and `atexit` done in Python, and CPython's `stat` needs no `_stat` |
 | `unicodedata` | Loup, with tables generated from the Unicode database |
 | `math`, `_math_integer`, `cmath`, `time`, `_random` | Loup: extend the existing modules |
 | `_contextvars` | Loup |
 | `_thread`, `_signal` | Loup, single-threaded first (locks, `get_ident`, `signal` constants) |
-| `posix` | Loup, the core first: `stat`, `open`, `read`, `write`, `close`, `scandir`, `environ`, `getcwd`, `urandom` |
+| `posix` | Loup, the core first: `stat`, `open`, `read`, `write`, `close`, `scandir`, `environ`, `getcwd`, `urandom` (done 2026-11-29 without the descriptor calls: `lib/posix.py` over `_os`, which calls the C library through `src/posixnative.loup`; usersguide/loup-notes.md #25 and #26 say why) |
 | `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig` | Loup: shims and data tables |
 | `_ast`, `_tokenize` | Loup: CPython's node classes and token stream, on loup-python's own parser and lexer |
 
@@ -402,12 +425,16 @@ These are Loup toolchain issues the plan depends on (usersguide/loup-notes.md):
    CPython's own `types` now imports.
 5. The milestone 1 runtime work, by modules unblocked: real metaclasses
    (done 2026-11-27: CPython's `enum` and `http` now work); `_weakref` (the
-   first blocker of 77 modules); `_sre` on loup-python's regex engine and
+   first blocker of 79 modules; done 2026-11-28 with references that never
+   expire, together with `range` past 64 bits, `sys._getframe` and frame
+   objects, `frozendict`, `memoryview`, `_thread` and `atexit`, which the
+   same modules needed next: CPython's `collections` and `weakref` now
+   work); `_sre` on loup-python's regex engine and
    `complex` (both done 2026-11-27); `bytes` and `bytearray` (done
    2026-11-27: CPython's `datetime` now works); type parameters, which
    CPython's `typing` (and through `int | str`, `copyreg`, `pickle` and
    `shelve`) needs; and `_codecs` (`codecs`, `encodings`, `locale`,
-   `calendar`, `pickletools`, `tokenize`).
+   `calendar`, `pickletools`, `tokenize`; done 2026-11-29).
    Once compiled modules are cached, loup-python's own `enum` can give way
    to CPython's, which runs unmodified but takes about 13 ms more to
    import.

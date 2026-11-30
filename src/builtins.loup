@@ -6,16 +6,17 @@
 ## Layer 3 of the interpreter class chain PyRuntime -> TypeMethods ->
 ## Builtins -> Interp.
 
-from values import (Value, vget, reversedValues, OK_SCOPED, OK_EXT, ExtObject, PyLazyImport, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+from values import (Value, vget, OK_PYWRAP, reversedValues, OK_SCOPED, OK_EXT, ExtObject, PyLazyImport, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
     PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
     PyWrapper, PySuper, PyGen, BigInt, SC_MODULE,
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
-    BK_DICT, BK_SET, BK_FROZENSET, BK_TYPE, BK_NONE, BK_RANGE, BK_FUNCTION,
+    BK_DICT, BK_SET, BK_FROZENSET, BK_TYPE, BK_NONE, BK_RANGE, BK_FUNCTION, BK_METHOD,
     BK_SLICE, BK_PROPERTY, BK_STATICMETHOD, BK_CLASSMETHOD, BK_SUPER, BK_EXCEPTION,
-    BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED, BK_COMPLEX, BK_BYTES, BK_BYTEARRAY,
+    BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED, BK_COMPLEX, BK_BYTES, BK_BYTEARRAY, BK_FROZENDICT, BK_MEMVIEW, BK_SENTINEL, PyByteArray,
+    BK_BUILTIN, BK_GENERATOR, BK_COROUTINE, BK_ASYNC_GENERATOR, BK_NOTIMPL, BK_ELLIPSIS, BK_FRAME,
     IT_SEQ, IT_RANGE, IT_ENUM, IT_ZIP, IT_MAP, IT_FILTER, IT_SENTINEL,
     WR_STATIC, WR_CLASS, WR_PROPERTY, GK_ANEXT_DEFAULT);
-from bytesutil import (latin1FromInts, intsFromLatin1);
+from bytesutil import (latin1FromInts, intsFromLatin1, bytesRepr);
 from runtime import (PyRuntime, PyExc);
 from extapi import (ExtModule, ExtFunc, ExtType, ExtCall, EXT_FUNC);
 from ext.registry import (extensionNames, registerExtension);
@@ -35,6 +36,7 @@ from system.time import (monotonicNs, realtimeNs, processCpuNs, sleepNs);
 from libm import (mErf, mErfc, mExpm1, mLog1p, mAsinh, mAcosh, mAtanh, mGamma, mLgamma, MATH_EDOM, MATH_ERANGE);
 from system.text import (parseFloat);
 from io.fs import (appendText, isFile, isDir, listDir, remove, createDir, removeDir, rename, readBytes);
+from posixnative import (PosixNative);
 
 pub func globalFuncNames(): list[string] {
     return ["print", "len", "abs", "min", "max", "sum", "sorted", "any", "all",
@@ -76,13 +78,25 @@ func latin1FromLoupBytes(b: bytes): string {
     return parts.join("");
 }
 
+## The byte values of a Loup bytes value.
+func intsOfBytes(b: bytes): list[int] {
+    var out: list[int] = [];
+    var i = 0;
+    let n = b.length();
+    while (i < n) {
+        out.push(b[i]);
+        i += 1;
+    }
+    return out;
+}
+
 pub class Builtins : TypeMethods {
     pub var regexes: list[RxProg] = [];
     pub var rxSubject: RxSubject = RxSubject();
     pub var dspFileMethod: dict[string, int] = {"__enter__": 1, "__iter__": 1, "isatty": 1, "fileno": 1, "close": 1, "__exit__": 1, "write": 2, "writelines": 2, "flush": 2, "read": 2, "readline": 2, "readlines": 2, "__next__": 2, "getvalue": 2, "seek": 2, "tell": 2, "truncate": 2, "readable": 2, "writable": 2};
     pub var dspMathFunc: dict[string, int] = {"floor": 1, "ceil": 1, "trunc": 1, "isqrt": 1, "factorial": 1, "comb": 1, "perm": 1, "gcd": 2, "lcm": 2, "isclose": 2, "prod": 2, "fsum": 2, "dist": 3, "hypot": 3, "frexp": 3, "ldexp": 3, "modf": 4, "isfinite": 4, "isinf": 4, "isnan": 4, "copysign": 4, "fmod": 4, "atan2": 5, "pow": 5, "log": 5, "nextafter": 6, "ulp": 6, "remainder": 6, "sumprod": 6};
-    pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6, "lazy_import.__repr__": 6, "lazy_import.resolve": 6, "code.replace": 6, "code.__repr__": 6, "object.__subclasshook__": 6, "object.__reduce_ex__": 4, "object.__getstate__": 4, "property.__get__": 6, "property.__set__": 6, "property.__delete__": 6, "staticmethod.__get__": 6, "classmethod.__get__": 6};
-    pub var dspCallBuiltinType: dict[int, int] = {BK_INT: 1, BK_FLOAT: 1, BK_COMPLEX: 1, BK_STR: 1, BK_BOOL: 1, BK_LIST: 2, BK_TUPLE: 2, BK_DICT: 2, BK_SET: 2, BK_FROZENSET: 2, BK_TYPE: 3, BK_RANGE: 3, BK_SLICE: 3, BK_PROPERTY: 3, BK_STATICMETHOD: 4, BK_CLASSMETHOD: 4, BK_SUPER: 4, BK_ENUMERATE: 4, BK_ZIP: 4, BK_MAP: 5, BK_FILTER: 5, BK_REVERSED: 5, BK_OBJECT: 5, BK_NONE: 6, BK_BYTES: 6, BK_BYTEARRAY: 6};
+    pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6, "lazy_import.__repr__": 6, "lazy_import.resolve": 6, "code.replace": 6, "code.__repr__": 6, "frame.__repr__": 6, "object.__subclasshook__": 6, "object.__reduce_ex__": 4, "object.__getstate__": 4, "property.__get__": 6, "property.__set__": 6, "property.__delete__": 6, "staticmethod.__get__": 6, "classmethod.__get__": 6};
+    pub var dspCallBuiltinType: dict[int, int] = {BK_INT: 1, BK_FLOAT: 1, BK_COMPLEX: 1, BK_STR: 1, BK_BOOL: 1, BK_LIST: 2, BK_TUPLE: 2, BK_DICT: 2, BK_SET: 2, BK_FROZENSET: 2, BK_TYPE: 3, BK_RANGE: 3, BK_SLICE: 3, BK_PROPERTY: 3, BK_STATICMETHOD: 4, BK_CLASSMETHOD: 4, BK_SUPER: 4, BK_ENUMERATE: 4, BK_ZIP: 4, BK_MAP: 5, BK_FILTER: 5, BK_REVERSED: 5, BK_OBJECT: 5, BK_NONE: 6, BK_BYTES: 6, BK_BYTEARRAY: 6, BK_METHOD: 6, BK_FROZENDICT: 2, BK_MEMVIEW: 6, BK_SENTINEL: 6};
     pub var dspCallGlobal: dict[string, int] = {"print": 1, "len": 1, "isinstance": 1, "abs": 1, "min": 2, "max": 2, "sum": 2, "sorted": 2, "any": 2, "all": 2, "issubclass": 3, "hasattr": 3, "getattr": 3, "setattr": 3, "delattr": 4, "repr": 4, "ascii": 4, "chr": 4, "ord": 5, "hex": 5, "oct": 5, "bin": 5, "round": 5, "divmod": 5, "pow": 6, "hash": 6, "id": 6, "iter": 6, "next": 7, "aiter": 7, "anext": 7, "callable": 7, "input": 7, "format": 7, "vars": 8, "dir": 8, "exit": 8, "quit": 8, "open": 8};
     pub var errBuf: string = "";
     pub var stdoutV: Value = Value.VNone;
@@ -93,6 +107,10 @@ pub class Builtins : TypeMethods {
     pub var mtStates: dict[int, MTState] = {};
     pub var mtNext: int = 0;
     pub var platformName: string = "linux";
+    ## The C library calls behind _os (posixnative.loup).
+    pub var pn: PosixNative = PosixNative();
+    ## The hooks sys.addaudithook added, which sys.audit calls.
+    pub var auditHooks: list[Value] = [];
     ## Loup extension modules (extapi.loup): every registered function,
     ## method and constructor by qualified name, and the Python class of
     ## every extension type by "module.Type".
@@ -115,6 +133,22 @@ pub class Builtins : TypeMethods {
         obj.setAttr("__reduce_ex__", this.mkBuiltin("object.__reduce_ex__", Value.VNone, false, BK_OBJECT));
         obj.setAttr("__getstate__", this.mkBuiltin("object.__getstate__", Value.VNone, false, BK_OBJECT));
         # File objects (open(), sys.stdout, io.StringIO).
+        # memoryview: instances keep the view in attributes; its methods
+        # are class attributes, as for files.
+        let mvc = this.mkClass("memoryview", BK_MEMVIEW, Some(obj));
+        for (m in ["__len__", "__getitem__", "__setitem__", "__iter__", "__eq__", "__ne__", "__hash__",
+            "__repr__", "__enter__", "__exit__", "__bytes__", "tobytes", "tolist", "hex", "release",
+            "toreadonly", "cast", "count", "index"]) {
+            mvc.setAttr(m, this.mkBuiltin("memoryview." + m, Value.VNone, false, BK_MEMVIEW));
+        }
+        this.builtinsDict["memoryview"] = Value.VClass(o_ = mvc);
+        # sentinel (3.15): unique named objects.
+        let snc = this.mkClass("sentinel", BK_SENTINEL, Some(obj));
+        for (m in ["__repr__", "__reduce__", "__copy__", "__deepcopy__", "__or__", "__ror__", "__setattr__"]) {
+            snc.setAttr(m, this.mkBuiltin("sentinel." + m, Value.VNone, false, BK_SENTINEL));
+        }
+        snc.setAttr("__doc__", Value.VStr(s_ = "Create a unique sentinel object with the given name."));
+        this.builtinsDict["sentinel"] = Value.VClass(o_ = snc);
         # Text files are TextIOWrapper; binary ones (open(..., "rb")) are
         # BufferedReader, BufferedWriter or BufferedRandom, and io.BytesIO.
         for (fcName in ["TextIOWrapper", "BufferedReader", "BufferedWriter", "BufferedRandom", "BytesIO"]) {
@@ -204,6 +238,9 @@ pub class Builtins : TypeMethods {
         if (ownerKind == OK_EXT) {
             return this.callExt(name, selfv, bound, args, kwargs);
         }
+        if (ownerKind == OK_PYWRAP) {
+            return this.callValue(selfv, args, kwargs);
+        }
         if (ownerKind == 0 or ownerKind == OK_SCOPED) {
             return this.callGlobal(name, args, kwargs);
         }
@@ -233,6 +270,12 @@ pub class Builtins : TypeMethods {
     pub safe modifier func callSpecial(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name.startsWith("file.")) {
             return this.fileMethod(name.slice(5), sv, args, kwargs);
+        }
+        if (name.startsWith("memoryview.")) {
+            return this.memViewMethod(name.slice(11), sv, args, kwargs);
+        }
+        if (name.startsWith("sentinel.")) {
+            return this.sentinelMethod(name.slice(9), sv, args);
         }
         if (name.startsWith("view.")) {
             return this.viewMethod(name, sv, args);
@@ -521,6 +564,18 @@ pub class Builtins : TypeMethods {
                     let cf = this.pyStr(vget(o.attrs, "co_filename") ?? Value.VStr(s_ = "?"));
                     let cl = this.pyStr(vget(o.attrs, "co_firstlineno") ?? Value.VInt(i_ = 1));
                     return Value.VStr(s_ = i"<code object {$ cn $} at {$ this.addr(sv) $}, file \"{$ cf $}\", line {$ cl $}>");
+                },
+                _ => {},
+            }
+        }
+        if (name == "frame.__repr__") {
+            match sv {
+                VInst(o) => {
+                    let code = vget(o.attrs, "f_code") ?? Value.VNone;
+                    let cn = this.pyStr(this.getAttrOpt(code, "co_name") ?? Value.VStr(s_ = "?"));
+                    let cf = this.pyStr(this.getAttrOpt(code, "co_filename") ?? Value.VStr(s_ = "?"));
+                    let ln = this.pyStr(vget(o.attrs, "f_lineno") ?? Value.VInt(i_ = 0));
+                    return Value.VStr(s_ = i"<frame at {$ this.addr(sv) $}, file {$ strRepr(cf) $}, line {$ ln $}, code {$ cn $}>");
                 },
                 _ => {},
             }
@@ -952,27 +1007,6 @@ pub class Builtins : TypeMethods {
         return this.raiseErr("NotImplementedError", i"{$ name $}() is not supported by loup-python");
     }
 
-    pub safe modifier func intValueOf(v: Value): Value {
-        match v {
-            VInt(_) => { return v; },
-            VBig(_) => { return v; },
-            VBool(b) => { return Value.VInt(i_ = if (b) { 1 } else { 0 }); },
-            _ => {
-                match this.callDunder(v, "__index__", []) {
-                    Some(r) => { return this.intValueOf(r); },
-                    None => {},
-                }
-                let nv = this.nativeOf(v);
-                match nv {
-                    VInt(_) => { return nv; },
-                    VBig(_) => { return nv; },
-                    _ => {},
-                }
-                return this.typeError(i"'{$ this.typeName(v) $}' object cannot be interpreted as an integer");
-            },
-        }
-    }
-
     pub safe modifier func bPrint(args: list[Value], kwargs: dict[string, Value]): Value {
         var sep = " ";
         var end = "\n";
@@ -1306,6 +1340,22 @@ pub class Builtins : TypeMethods {
         return this.dirOf(Value.VClass(o_ = c));
     }
 
+    ## The methods a builtin type in an MRO provides (dir(list), dir of a
+    ## list subclass).
+    pub safe modifier func addBuiltinMethodNames(edits names: set[string], c: PyClass): void {
+        if (c.kind == BK_USER or c.kind == BK_OBJECT or c.kind == BK_EXCEPTION) {
+            return;
+        }
+        match this.methodNames.get(this.kindName(c.kind)) {
+            Some(ns) => {
+                for (n in ns) {
+                    names.add(n);
+                }
+            },
+            None => {},
+        }
+    }
+
     pub safe modifier func dirOf(v: Value): Value {
         var names: set[string] = {};
         match v {
@@ -1328,6 +1378,7 @@ pub class Builtins : TypeMethods {
                     for (k in c.attrs.keys()) {
                         names.add(k);
                     }
+                    this.addBuiltinMethodNames(edits: names, c);
                 }
             },
             VClass(c) => {
@@ -1335,6 +1386,7 @@ pub class Builtins : TypeMethods {
                     for (n in k.attrs.keys()) {
                         names.add(n);
                     }
+                    this.addBuiltinMethodNames(edits: names, k);
                 }
             },
             VModule(m) => {
@@ -1358,6 +1410,321 @@ pub class Builtins : TypeMethods {
             xs.push(Value.VStr(s_ = n));
         }
         return this.mkList(this.sortValues(xs, Value.VNone, false));
+    }
+
+    # ------------------------------------------------------------ sentinel
+
+    ## sentinel(name, /, *, repr=None): a unique object, whose __module__ is
+    ## the caller's module.
+    pub safe modifier func sentinelCtor(args: list[Value], kwargs: dict[string, Value]): Value {
+        if (args.len() != 1) {
+            return this.typeError(i"sentinel() takes exactly 1 positional argument ({$ args.len() $} given)");
+        }
+        var shown = Value.VNone;
+        for (k in kwargs.keys()) {
+            if (k != "repr") {
+                return this.typeError(i"sentinel() got an unexpected keyword argument '{$ k $}'");
+            }
+            shown = kwargs[k];
+        }
+        let name = match args[0] {
+            VStr(s) => s,
+            _ => { return this.typeError(i"sentinel() argument 1 must be str, not {$ this.typeName(args[0]) $}"); },
+        };
+        let text = match shown {
+            VNone => name,
+            VStr(s) => s,
+            _ => { return this.typeError(i"sentinel() argument 'repr' must be str or None, not {$ this.typeName(shown) $}"); },
+        };
+        let inst = PyInstance(this.newId(), this.types["sentinel"]);
+        inst.setAttr("__name__", Value.VStr(s_ = name));
+        inst.setAttr("__module__", this.sysGetFrameModuleName([]));
+        inst.setAttr("_sentinel_repr", Value.VStr(s_ = text));
+        return Value.VInst(o_ = inst);
+    }
+
+    pub safe modifier func sentinelMethod(name: string, sv: Value, args: list[Value]): Value {
+        let o = match sv {
+            VInst(x) => x,
+            _ => { return this.typeError(i"descriptor '{$ name $}' requires a 'sentinel' object"); },
+        };
+        if (o.cls.kind != BK_SENTINEL) {
+            return this.typeError(i"descriptor '{$ name $}' requires a 'sentinel' object but received a '{$ this.typeName(sv) $}'");
+        }
+        if (name == "__repr__") {
+            return vget(o.attrs, "_sentinel_repr") ?? Value.VStr(s_ = "sentinel");
+        }
+        if (name == "__reduce__") {
+            return vget(o.attrs, "__name__") ?? Value.VNone;
+        }
+        if (name == "__copy__" or name == "__deepcopy__") {
+            return sv;
+        }
+        if (name == "__or__" or name == "__ror__") {
+            if (args.len() != 1) {
+                return this.typeError(i"expected 1 argument, got {$ args.len() $}");
+            }
+            if (name == "__or__") {
+                return this.unionOr(sv, args[0]);
+            }
+            return this.unionOr(args[0], sv);
+        }
+        if (name == "__setattr__") {
+            if (args.len() != 2) {
+                return this.typeError(i"expected 2 arguments, got {$ args.len() $}");
+            }
+            let attr = this.strOf(args[0], "attribute name");
+            if (attr == "__module__") {
+                o.setAttr(attr, args[1]);
+                return Value.VNone;
+            }
+            return this.raiseErr("AttributeError", i"'sentinel' object has no attribute '{$ attr $}' and no __dict__ for setting new attributes");
+        }
+        return this.typeError(i"sentinel has no method {$ name $}");
+    }
+
+    # ---------------------------------------------------------- memoryview
+
+    ## A memoryview of src (bytes or a bytearray, or an instance of a
+    ## subclass of either) showing len bytes from start by step.
+    pub safe modifier func mkMemView(src: Value, start: int, n: int, step: int, readonly: bool): Value {
+        let inst = PyInstance(this.newId(), this.types["memoryview"]);
+        inst.setAttr("obj", src);
+        inst.setAttr("_mv_start", Value.VInt(i_ = start));
+        inst.setAttr("_mv_len", Value.VInt(i_ = n));
+        inst.setAttr("_mv_step", Value.VInt(i_ = step));
+        inst.setAttr("readonly", Value.VBool(b_ = readonly));
+        inst.setAttr("_mv_released", Value.VBool(b_ = false));
+        inst.setAttr("itemsize", Value.VInt(i_ = 1));
+        inst.setAttr("format", Value.VStr(s_ = "B"));
+        inst.setAttr("ndim", Value.VInt(i_ = 1));
+        inst.setAttr("nbytes", Value.VInt(i_ = n));
+        inst.setAttr("shape", this.mkTuple([Value.VInt(i_ = n)]));
+        inst.setAttr("strides", this.mkTuple([Value.VInt(i_ = step)]));
+        inst.setAttr("suboffsets", this.mkTuple([]));
+        inst.setAttr("c_contiguous", Value.VBool(b_ = step == 1 or n <= 1));
+        inst.setAttr("f_contiguous", Value.VBool(b_ = step == 1 or n <= 1));
+        inst.setAttr("contiguous", Value.VBool(b_ = step == 1 or n <= 1));
+        return Value.VInst(o_ = inst);
+    }
+
+    ## memoryview(obj).
+    pub safe modifier func memViewCtor(args: list[Value], kwargs: dict[string, Value]): Value {
+        let src = this.argOpt(args, kwargs, 0, "object") ?? Value.VNone;
+        if (args.len() + kwargs.len() != 1) {
+            return this.typeError(i"memoryview() takes exactly one argument ({$ args.len() + kwargs.len() $} given)");
+        }
+        match src {
+            VBytes(s) => { return this.mkMemView(src, 0, s.len(), 1, true); },
+            VByteArray(b) => { return this.mkMemView(src, 0, b.data.len(), 1, false); },
+            VInst(o) => {
+                if (o.cls.kind == BK_MEMVIEW) {
+                    this.memViewLive(o);
+                    return this.mkMemView(vget(o.attrs, "obj") ?? Value.VNone, this.memViewInt(o, "_mv_start"),
+                        this.memViewInt(o, "_mv_len"), this.memViewInt(o, "_mv_step"),
+                        this.truthy(vget(o.attrs, "readonly") ?? Value.VBool(b_ = true)));
+                }
+                match o.native {
+                    VBytes(s) => { return this.mkMemView(src, 0, s.len(), 1, true); },
+                    VByteArray(b) => { return this.mkMemView(src, 0, b.data.len(), 1, false); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return this.typeError(i"memoryview: a bytes-like object is required, not '{$ this.typeName(src) $}'");
+    }
+
+    ## The bytearray a writable memoryview writes to.
+    pub safe modifier func memViewTarget(o: PyInstance): PyByteArray {
+        match vget(o.attrs, "obj") ?? Value.VNone {
+            VByteArray(b) => { return b; },
+            VInst(so) => {
+                match so.native {
+                    VByteArray(b) => { return b; },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        this.typeError("cannot modify read-only memory");
+        return PyByteArray(0, []);
+    }
+
+    ## The position an integer index of a memoryview names.
+    pub safe modifier func memViewIndex(idx: Value, n: int): int {
+        match idx {
+            VInt(_) => {},
+            VBool(_) => {},
+            VBig(_) => {},
+            VInst(_) => {},
+            _ => {
+                this.typeError("memoryview: invalid slice key");
+                return 0;
+            },
+        }
+        var k = this.toIndex(idx);
+        if (k < 0) {
+            k += n;
+        }
+        if (k < 0 or k >= n) {
+            this.raiseErr("IndexError", "index out of bounds on dimension 1");
+        }
+        return k;
+    }
+
+    pub safe modifier func memViewMethod(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        let o = match sv {
+            VInst(x) => x,
+            _ => { return this.typeError("memoryview method on a non-memoryview"); },
+        };
+        let released = this.truthy(vget(o.attrs, "_mv_released") ?? Value.VBool(b_ = false));
+        if (name == "__repr__") {
+            if (released) {
+                return Value.VStr(s_ = i"<released memory at {$ this.addr(sv) $}>");
+            }
+            return Value.VStr(s_ = i"<memory at {$ this.addr(sv) $}>");
+        }
+        if (name == "release" or name == "__exit__") {
+            o.setAttr("_mv_released", Value.VBool(b_ = true));
+            return if (name == "__exit__") { Value.VBool(b_ = false) } else { Value.VNone };
+        }
+        this.memViewLive(o);
+        let start = this.memViewInt(o, "_mv_start");
+        let n = this.memViewInt(o, "_mv_len");
+        let step = this.memViewInt(o, "_mv_step");
+        let readonly = this.truthy(vget(o.attrs, "readonly") ?? Value.VBool(b_ = true));
+        if (name == "__enter__") {
+            return sv;
+        }
+        if (name == "__len__") {
+            return Value.VInt(i_ = n);
+        }
+        if (name == "tobytes" or name == "__bytes__") {
+            return Value.VBytes(b_ = this.memViewBytes(o));
+        }
+        if (name == "tolist" or name == "__iter__") {
+            let items = this.byteValues(this.memViewBytes(o));
+            if (name == "tolist") {
+                return this.mkList(items);
+            }
+            return this.seqIter(items, "memory_iterator");
+        }
+        if (name == "hex") {
+            return this.bytesMethod("hex", this.memViewBytes(o), false, Value.VBytes(b_ = this.memViewBytes(o)), args, kwargs);
+        }
+        if (name == "count" or name == "index") {
+            this.needArgs(name, args, 1, 1);
+            let items = this.byteValues(this.memViewBytes(o));
+            var count = 0;
+            var k = 0;
+            while (k < items.len()) {
+                if (this.pyEq(items[k], args[0])) {
+                    if (name == "index") {
+                        return Value.VInt(i_ = k);
+                    }
+                    count += 1;
+                }
+                k += 1;
+            }
+            if (name == "index") {
+                return this.raiseErr("ValueError", "memoryview.index(x): x not found");
+            }
+            return Value.VInt(i_ = count);
+        }
+        if (name == "toreadonly") {
+            return this.mkMemView(vget(o.attrs, "obj") ?? Value.VNone, start, n, step, true);
+        }
+        if (name == "cast") {
+            this.needArgs("cast", args, 1, 2);
+            let fmt = this.strOf(args[0], "memoryview: format argument");
+            if (fmt != "B" or args.len() > 1) {
+                return this.raiseErr("NotImplementedError", "loup-python's memoryview has only format 'B' and one dimension");
+            }
+            return this.mkMemView(vget(o.attrs, "obj") ?? Value.VNone, start, n, step, readonly);
+        }
+        if (name == "__getitem__") {
+            this.needArgs("__getitem__", args, 1, 1);
+            match args[0] {
+                VSlice(sl) => {
+                    let (a, b, c) = this.sliceIndices(sl, n);
+                    var count = 0;
+                    if (c > 0 and b > a) {
+                        count = (b - a + c - 1) / c;
+                    } else if (c < 0 and a > b) {
+                        count = (a - b - c - 1) / (0 - c);
+                    }
+                    return this.mkMemView(vget(o.attrs, "obj") ?? Value.VNone, start + a * step, count, step * c, readonly);
+                },
+                _ => {},
+            }
+            let k = this.memViewIndex(args[0], n);
+            let bs = this.memViewBytes(o);
+            return Value.VInt(i_ = codeOf(bs.slice(k, k + 1)));
+        }
+        if (name == "__setitem__") {
+            this.needArgs("__setitem__", args, 2, 2);
+            if (readonly) {
+                return this.typeError("cannot modify read-only memory");
+            }
+            let target = this.memViewTarget(o);
+            match args[0] {
+                VSlice(sl) => {
+                    let (a, b, c) = this.sliceIndices(sl, n);
+                    var count = 0;
+                    if (c > 0 and b > a) {
+                        count = (b - a + c - 1) / c;
+                    } else if (c < 0 and a > b) {
+                        count = (a - b - c - 1) / (0 - c);
+                    }
+                    let src = this.bytesLike(args[1]) ?? "";
+                    match this.bytesLike(args[1]) {
+                        Some(_) => {},
+                        None => { this.typeError(i"a bytes-like object is required, not '{$ this.typeName(args[1]) $}'"); },
+                    }
+                    if (src.len() != count) {
+                        return this.raiseErr("ValueError", "memoryview assignment: lvalue and rvalue have different structures");
+                    }
+                    let vals = intsFromLatin1(src);
+                    var k = 0;
+                    while (k < count) {
+                        target.setAt(start + (a + k * c) * step, vals[k]);
+                        k += 1;
+                    }
+                    return Value.VNone;
+                },
+                _ => {},
+            }
+            let k = this.memViewIndex(args[0], n);
+            match args[1] {
+                VInt(_) => {},
+                VBool(_) => {},
+                _ => { return this.typeError(i"memoryview: invalid type for format 'B'"); },
+            }
+            let bv = this.toIndex(args[1]);
+            if (bv < 0 or bv > 255) {
+                return this.raiseErr("ValueError", "memoryview: invalid value for format 'B'");
+            }
+            target.setAt(start + k * step, bv);
+            return Value.VNone;
+        }
+        if (name == "__eq__" or name == "__ne__") {
+            this.needArgs(name, args, 1, 1);
+            match this.bytesLike(args[0]) {
+                Some(other) => {
+                    let same = this.memViewBytes(o) == other;
+                    return Value.VBool(b_ = if (name == "__eq__") { same } else { !same });
+                },
+                None => { return Value.VNotImpl; },
+            }
+        }
+        if (name == "__hash__") {
+            if (!readonly) {
+                return this.raiseErr("ValueError", "cannot hash writable memoryview object");
+            }
+            return Value.VInt(i_ = this.hashInt(Value.VBytes(b_ = this.memViewBytes(o))));
+        }
+        return this.attrError(sv, name);
     }
 
     # ------------------------------------------------------ constructors
@@ -1449,6 +1816,22 @@ pub class Builtins : TypeMethods {
             this.dictUpdate(d, args, kwargs, "dict");
             return Value.VDict(o_ = d);
         }
+        if (k == BK_FROZENDICT) {
+            if (args.len() == 1 and kwargs.len() == 0) {
+                match args[0] {
+                    VDict(src) => {
+                        if (src.frozen) {
+                            return args[0];
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            var fd = this.newDict();
+            this.dictUpdate(fd, args, kwargs, "frozendict");
+            fd.markFrozen();
+            return Value.VDict(o_ = fd);
+        }
         if (k == BK_SET or k == BK_FROZENSET) {
             this.needArgs(c.name, args, 0, 1);
             if (args.len() == 0) {
@@ -1505,22 +1888,22 @@ pub class Builtins : TypeMethods {
         }
         if (k == BK_RANGE) {
             this.needArgs("range", args, 1, 3);
-            var start = 0;
-            var stop = 0;
-            var step = 1;
+            var start = Value.VInt(i_ = 0);
+            var stop = Value.VInt(i_ = 0);
+            var step = Value.VInt(i_ = 1);
             if (args.len() == 1) {
-                stop = this.toIndex(args[0]);
+                stop = this.intValueOf(args[0]);
             } else {
-                start = this.toIndex(args[0]);
-                stop = this.toIndex(args[1]);
+                start = this.intValueOf(args[0]);
+                stop = this.intValueOf(args[1]);
                 if (args.len() == 3) {
-                    step = this.toIndex(args[2]);
+                    step = this.intValueOf(args[2]);
                 }
             }
-            if (step == 0) {
+            if (this.pyEq(step, Value.VInt(i_ = 0))) {
                 return this.raiseErr("ValueError", "range() arg 3 must not be zero");
             }
-            return Value.VRange(o_ = PyRange(this.newId(), start, stop, step));
+            return this.mkRangeValue(start, stop, step);
         }
         if (k == BK_SLICE) {
             this.needArgs("slice", args, 1, 3);
@@ -1808,6 +2191,26 @@ pub class Builtins : TypeMethods {
         if (k == BK_BYTES or k == BK_BYTEARRAY) {
             return this.bytesCtor(k == BK_BYTEARRAY, args, kwargs);
         }
+        if (k == BK_MEMVIEW) {
+            return this.memViewCtor(args, kwargs);
+        }
+        if (k == BK_SENTINEL) {
+            return this.sentinelCtor(args, kwargs);
+        }
+        if (k == BK_METHOD) {
+            # types.MethodType(func, obj): func bound to obj.
+            if (args.len() != 2) {
+                return this.typeError(i"method expected 2 arguments, got {$ args.len() $}");
+            }
+            if (!this.isCallable(args[0])) {
+                return this.typeError("first argument must be callable");
+            }
+            match args[1] {
+                VNone => { return this.typeError("instance must not be None"); },
+                _ => {},
+            }
+            return Value.VMethod(o_ = PyMethod(this.newId(), args[1], args[0]));
+        }
         return this.typeError(i"cannot create '{$ c.name $}' instances");
     }
 
@@ -1847,6 +2250,9 @@ pub class Builtins : TypeMethods {
                 return this.seqIter(items, "list_reverseiterator");
             },
             VRange(r) => {
+                if (r.isLong) {
+                    return this.longRangeReversed(r);
+                }
                 let n = r.length();
                 var it = this.mkIter(IT_RANGE);
                 it.setRange(r.start + (n - 1) * r.step, r.start - r.step, 0 - r.step);
@@ -1897,7 +2303,11 @@ pub class Builtins : TypeMethods {
                 }
                 match x {
                     VStr(s) => { return this.parseIntStr(s, base); },
-                    _ => { return this.typeError("int() can't convert non-string with explicit base"); },
+                    _ => {},
+                }
+                match this.bytesLike(x) {
+                    Some(b) => { return this.parseIntShown(b, base, bytesRepr(b)); },
+                    None => { return this.typeError("int() can't convert non-string with explicit base"); },
                 }
             },
             None => {},
@@ -1908,7 +2318,16 @@ pub class Builtins : TypeMethods {
             VBool(b) => { return Value.VInt(i_ = if (b) { 1 } else { 0 }); },
             VFloat(f) => { return this.floatToIntValue(f, x); },
             VStr(s) => { return this.parseIntStr(s, 10); },
+            VBytes(b) => { return this.parseIntShown(b, 10, bytesRepr(b)); },
+            VByteArray(_) => {
+                let b = this.bytesLike(x) ?? "";
+                return this.parseIntShown(b, 10, bytesRepr(b));
+            },
             VInst(o) => {
+                if (o.cls.kind == BK_MEMVIEW) {
+                    let b = this.bytesLike(x) ?? "";
+                    return this.parseIntShown(b, 10, bytesRepr(b));
+                }
                 for (dn in ["__int__", "__index__", "__trunc__"]) {
                     match this.userMethod(o.cls, dn) {
                         Some(m) => { return this.intValueOf(this.callValueBound(m, x, [])); },
@@ -1926,7 +2345,13 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func parseIntStr(text: string, base: int): Value {
-        let errMsg = i"invalid literal for int() with base {$ base $}: {$ strRepr(text) $}";
+        return this.parseIntShown(text, base, strRepr(text));
+    }
+
+    ## int(text, base), where an error shows the argument as shown (the
+    ## repr of the str or bytes given).
+    pub safe modifier func parseIntShown(text: string, base: int, shown: string): Value {
+        let errMsg = i"invalid literal for int() with base {$ base $}: {$ shown $}";
         var s = stripChars(text, "", true, true, true);
         var neg = false;
         if (s.startsWith("+") or s.startsWith("-")) {
@@ -2013,7 +2438,16 @@ pub class Builtins : TypeMethods {
                 return Value.VFloat(f_ = f);
             },
             VStr(s) => { return Value.VFloat(f_ = this.parseFloatStr(s)); },
+            VBytes(b) => { return Value.VFloat(f_ = this.parseFloatShown(b, bytesRepr(b))); },
+            VByteArray(_) => {
+                let b = this.bytesLike(x) ?? "";
+                return Value.VFloat(f_ = this.parseFloatShown(b, bytesRepr(b)));
+            },
             VInst(o) => {
+                if (o.cls.kind == BK_MEMVIEW) {
+                    let b = this.bytesLike(x) ?? "";
+                    return Value.VFloat(f_ = this.parseFloatShown(b, bytesRepr(b)));
+                }
                 match this.userMethod(o.cls, "__float__") {
                     Some(m) => {
                         let r = this.callValueBound(m, x, []);
@@ -2206,7 +2640,12 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func parseFloatStr(text: string): float {
-        let errMsg = i"could not convert string to float: {$ strRepr(text) $}";
+        return this.parseFloatShown(text, strRepr(text));
+    }
+
+    ## float(text), where an error shows the argument as shown.
+    pub safe modifier func parseFloatShown(text: string, shown: string): float {
+        let errMsg = i"could not convert string to float: {$ shown $}";
         var s = stripChars(text, "", true, true, true);
         var neg = false;
         var body = s;
@@ -2341,6 +2780,15 @@ pub class Builtins : TypeMethods {
         }
         if (bases.len() == 0) {
             bases.push(this.types["object"]);
+        }
+        for (b in bases) {
+            let k = b.kind;
+            if (k == BK_BOOL or k == BK_NONE or k == BK_RANGE or k == BK_SLICE or k == BK_MEMVIEW
+                    or k == BK_FUNCTION or k == BK_BUILTIN or k == BK_METHOD or k == BK_GENERATOR
+                    or k == BK_COROUTINE or k == BK_ASYNC_GENERATOR or k == BK_NOTIMPL or k == BK_ELLIPSIS
+                    or k == BK_FRAME or k == BK_SENTINEL) {
+                return this.typeError(i"type '{$ b.name $}' is not an acceptable base type");
+            }
         }
         var isExc = false;
         for (b in bases) {
@@ -2677,17 +3125,12 @@ pub class Builtins : TypeMethods {
         return f;
     }
 
+    ## Raises cls(code, msg, path), as CPython's OSError(errno, strerror,
+    ## filename).
     pub safe modifier func osError(cls: string, code: int, msg: string, path: string): Value {
-        let e = this.makeExc(cls, i"[Errno {$ code $}] {$ msg $}: {$ strRepr(path) $}");
-        match e {
-            VInst(o) => {
-                o.setAttr("errno", Value.VInt(i_ = code));
-                o.setAttr("strerror", Value.VStr(s_ = msg));
-                o.setAttr("filename", Value.VStr(s_ = path));
-            },
-            _ => {},
-        }
-        return this.raiseValue(e);
+        let inst = PyInstance(this.newId(), this.types[cls]);
+        this.initExcArgs(inst, [Value.VInt(i_ = code), Value.VStr(s_ = msg), Value.VStr(s_ = path)]);
+        return this.raiseValue(Value.VInst(o_ = inst));
     }
 
     pub safe modifier func fileMethod(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
@@ -3144,7 +3587,24 @@ pub class Builtins : TypeMethods {
             m.scope.setVar("hexversion", Value.VInt(i_ = 0x030f02f0));
             m.scope.setVar("platform", Value.VStr(s_ = this.platformName));
             m.scope.setVar("byteorder", Value.VStr(s_ = "little"));
-            m.scope.setVar("executable", Value.VStr(s_ = "loup-python"));
+            # sys.executable is the program's absolute path, and the prefixes
+            # are the directory above the one holding it, as for CPython's
+            # <prefix>/bin/python3 (under `loup run`: "loup-python" and "").
+            let exe = if (this.pn.available()) { this.pn.executablePath() } else { "" };
+            m.scope.setVar("executable", Value.VStr(s_ = if (exe == "") { "loup-python" } else { exe }));
+            var prefix = "";
+            if (exe != "") {
+                let binDir = exe.slice(0, exe.lastIndexOf("/"));
+                prefix = binDir.slice(0, binDir.lastIndexOf("/"));
+                if (prefix == "") {
+                    prefix = "/";
+                }
+            }
+            for (key in ["prefix", "base_prefix", "exec_prefix", "base_exec_prefix"]) {
+                m.scope.setVar(key, Value.VStr(s_ = prefix));
+            }
+            m.scope.setVar("platlibdir", Value.VStr(s_ = "lib"));
+            m.scope.setVar("pycache_prefix", Value.VNone);
             m.scope.setVar("path", this.mkList([Value.VStr(s_ = this.scriptDir)]));
             m.scope.setVar("modules", Value.VDict(o_ = this.modulesDict()));
             m.scope.setVar("dont_write_bytecode", Value.VBool(b_ = true));
@@ -3160,7 +3620,33 @@ pub class Builtins : TypeMethods {
             m.scope.setVar("float_info", Value.VModule(o_ = fi));
             this.addFuncs(m, "sys", ["exit", "getrecursionlimit", "setrecursionlimit",
                 "getsizeof", "intern", "exc_info", "exception", "getdefaultencoding",
-                "get_int_max_str_digits", "set_int_max_str_digits", "_loup_frame_info"]);
+                "get_int_max_str_digits", "set_int_max_str_digits", "_loup_frame_info", "_getframe",
+                "_getframemodulename", "getfilesystemencoding", "getfilesystemencodeerrors", "audit",
+                "addaudithook"]);
+            # sys.flags: loup-python takes no command-line options, so these
+            # are CPython's defaults, except hash_randomization (its str
+            # hashes are not randomized).
+            var flagValues: list[Value] = [];
+            for (fv in [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) {
+                flagValues.push(Value.VInt(i_ = fv));
+            }
+            flagValues.push(Value.VBool(b_ = false));
+            flagValues.push(Value.VInt(i_ = 1));
+            flagValues.push(Value.VInt(i_ = 0));
+            flagValues.push(Value.VBool(b_ = false));
+            flagValues.push(Value.VInt(i_ = 4300));
+            m.scope.setVar("flags", this.structSeq("sys", "flags",
+                ["debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site", "no_site",
+                    "ignore_environment", "verbose", "bytes_warning", "quiet", "hash_randomization", "isolated",
+                    "dev_mode", "utf8_mode", "warn_default_encoding", "safe_path", "int_max_str_digits"],
+                flagValues));
+            # The modules compiled into loup-python: its Loup-native ones, and
+            # posix (lib/posix.py over _os), which CPython's os looks for here.
+            var builtinNames: list[Value] = [];
+            for (bn in ["_io", "_loup", "_os", "_random", "_regex", "builtins", "math", "posix", "sys", "time"]) {
+                builtinNames.push(Value.VStr(s_ = bn));
+            }
+            m.scope.setVar("builtin_module_names", this.mkTuple(builtinNames));
             return Some(Value.VModule(o_ = m));
         }
         if (name == "time") {
@@ -3177,7 +3663,16 @@ pub class Builtins : TypeMethods {
         if (name == "_os") {
             let m = this.mkModule("_os");
             this.addFuncs(m, "_os", ["getcwd", "getenv", "exists", "isfile", "isdir", "listdir",
-                "remove", "mkdir", "rmdir", "rename", "getsize", "system"]);
+                "remove", "mkdir", "rmdir", "rename", "getsize", "system", "stat", "scandir", "environ",
+                "ids", "run", "native", "strerror", "umask", "isatty", "uname", "cpu_count", "urandom",
+                "chdir", "access", "chmod", "readlink", "symlink", "link", "open", "read", "pread", "write", "pwrite",
+                "lseek", "fstat", "close", "closerange", "ftruncate", "truncate", "fsync", "fchmod", "dup", "pipe", "get_inheritable",
+                "set_inheritable", "get_blocking", "utime"]);
+            return Some(Value.VModule(o_ = m));
+        }
+        if (name == "_loup") {
+            let m = this.mkModule("_loup");
+            this.addFuncs(m, "_loup", ["builtin_function"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_regex") {
@@ -3196,6 +3691,20 @@ pub class Builtins : TypeMethods {
         return None;
     }
 
+    ## _loup.builtin_function(func, name): func as a built-in function
+    ## named name ("module.function"), which the library's stand-ins for
+    ## CPython's C modules use where a C function's behavior shows: it does
+    ## not bind as a method when stored on a class, and prints as
+    ## <built-in function function>.
+    pub safe modifier func builtinFunction(args: list[Value]): Value {
+        this.needArgs("builtin_function", args, 2, 2);
+        if (!this.isCallable(args[0])) {
+            return this.typeError("builtin_function() argument 1 must be callable");
+        }
+        let name = this.strOf(args[1], "builtin_function() argument 2");
+        return this.mkBuiltin(name, args[0], false, OK_PYWRAP);
+    }
+
     pub safe modifier func moduleFunc(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name.startsWith("math.")) {
             return this.mathFunc(name.slice(5), args, kwargs);
@@ -3211,6 +3720,9 @@ pub class Builtins : TypeMethods {
         }
         if (name.startsWith("_os.")) {
             return this.osFunc(name.slice(4), args);
+        }
+        if (name == "_loup.builtin_function") {
+            return this.builtinFunction(args);
         }
         if (name.startsWith("_regex.")) {
             return this.regexFunc(name.slice(7), args);
@@ -4100,19 +4612,25 @@ pub class Builtins : TypeMethods {
         if (fname == "getsizeof") {
             return Value.VInt(i_ = 64);
         }
+        if (fname == "_getframe") {
+            return this.sysGetFrame(args, None);
+        }
+        if (fname == "_getframemodulename") {
+            return this.sysGetFrameModuleName(args);
+        }
         if (fname == "_loup_frame_info") {
             # loup-python only, until frame objects exist (plan milestone 1):
             # (filename, line, function name) of the Python frame `depth`
             # levels below the caller's (0 is the caller), or None.
             this.needArgs("_loup_frame_info", args, 1, 1);
             let depth = this.toIndex(args[0]);
-            let top = this.frameNames.len() - 1;
+            let top = this.frameLines.len() - 1;
             let at = top - depth;
             if (depth < 0 or at < 0) {
                 return Value.VNone;
             }
             let line = if (at == top) { this.curLine } else { this.frameLines[at] };
-            return this.mkTuple([Value.VStr(s_ = this.frameFiles[at]), Value.VInt(i_ = line), Value.VStr(s_ = this.frameNames[at])]);
+            return this.mkTuple([Value.VStr(s_ = this.frameFileAt(at)), Value.VInt(i_ = line), Value.VStr(s_ = this.frameNameAt(at))]);
         }
         if (fname == "get_int_max_str_digits") {
             return Value.VInt(i_ = this.intMaxStrDigits);
@@ -4126,11 +4644,33 @@ pub class Builtins : TypeMethods {
             this.intMaxStrDigits = n;
             return Value.VNone;
         }
+        if (fname == "audit") {
+            # sys.audit(event, *args): each hook gets (event, args).
+            if (args.len() == 0) {
+                return this.typeError("audit() missing 1 required positional argument: 'event'");
+            }
+            let event = this.strOf(args[0], "expected str for argument 'event'");
+            if (this.auditHooks.len() > 0) {
+                let rest = this.mkTuple(args.slice(1));
+                for (h in this.auditHooks) {
+                    let r = this.callValue(h, [Value.VStr(s_ = event), rest], {});
+                }
+            }
+            return Value.VNone;
+        }
+        if (fname == "addaudithook") {
+            this.needArgs("addaudithook", args, 1, 1);
+            this.auditHooks.push(args[0]);
+            return Value.VNone;
+        }
         if (fname == "intern") {
             return args[0];
         }
-        if (fname == "getdefaultencoding") {
+        if (fname == "getdefaultencoding" or fname == "getfilesystemencoding") {
             return Value.VStr(s_ = "utf-8");
+        }
+        if (fname == "getfilesystemencodeerrors") {
+            return Value.VStr(s_ = "surrogateescape");
         }
         if (fname == "exc_info" or fname == "exception") {
             if (this.handling.len() == 0) {
@@ -4308,74 +4848,508 @@ pub class Builtins : TypeMethods {
         }
     }
 
-    pub safe modifier func osFunc(fname: string, args: list[Value]): Value {
+    ## The environment as a list of (name, value) bytes pairs: from the C
+    ## library natively; under `loup run`, from env(1), as Loup's system.env
+    ## reads one variable at a time and cannot list them.
+    pub safe modifier func osEnviron(): Value {
+        var out: list[Value] = [];
+        var entries: list[string] = [];
+        if (this.pn.available()) {
+            for (b in this.pn.environ()) {
+                entries.push(latin1FromInts(intsOfBytes(b)));
+            }
+        } else {
+            try {
+                let r = exec(["/usr/bin/env", "-0"]);
+                if (r.exit_code == 0) {
+                    entries = latin1FromInts(intsOfBytes(r.stdout)).split("\u{0}");
+                }
+            } catch (IoError as e) {}
+        }
+        for (entry in entries) {
+            let eq = entry.index_of("=");
+            if (eq > 0) {
+                out.push(this.mkTuple([Value.VBytes(b_ = entry.slice(0, eq)), Value.VBytes(b_ = entry.slice(eq + 1))]));
+            }
+        }
+        return this.mkList(out);
+    }
+
+    ## os.stat(path) as a tuple of ints: st_mode, st_ino, st_dev, st_nlink,
+    ## st_uid, st_gid, st_size, the access, modification, change and birth
+    ## times as (seconds, nanoseconds) pairs, st_blksize, st_blocks, st_rdev,
+    ## st_flags and st_gen. Under `loup run` only the file's type and size
+    ## are known (io.fs), and the rest are 0.
+    pub safe modifier func osStat(path: string, follow: bool): Value {
+        if (path == "") {
+            return this.osError("FileNotFoundError", 2, "No such file or directory", path);
+        }
+        var fields: list[int] = [];
+        if (this.pn.available()) {
+            let st = this.pn.stat(path, follow);
+            if (st[0] != 0) {
+                return this.osErrno(st[0], path);
+            }
+            # st_mode .. st_size, then the times, then the rest.
+            fields = [st[1], st[2], st[3], st[4], st[5], st[6], st[7], st[8], st[9], st[10], st[11], st[12], st[13],
+                st[19], st[20], st[14], st[15], st[16], st[17], st[18]];
+        } else {
+            if (!exists(path)) {
+                return this.osError("FileNotFoundError", 2, "No such file or directory", path);
+            }
+            let dir = isDir(path);
+            let mode = if (dir) { 16877 } else { 33188 };
+            let size = if (dir) { 64 } else { readBytes(path).len() };
+            fields = [mode, 0, 0, 1, 0, 0, size, 0, 0, 0, 0, 0, 0, 0, 0, 4096, (size + 511) / 512, 0, 0, 0];
+        }
+        var out: list[Value] = [];
+        for (f in fields) {
+            out.push(Value.VInt(i_ = f));
+        }
+        return this.mkTuple(out);
+    }
+
+    ## The OSError subclass CPython uses for an errno value (Objects/
+    ## exceptions.c's errnomap), with Darwin's or Linux's numbers.
+    pub safe modifier override func errnoSubclass(code: int): string {
+        let darwin = this.platformName == "darwin";
+        if (code == 1 or code == 13) { return "PermissionError"; }
+        if (code == 2) { return "FileNotFoundError"; }
+        if (code == 3) { return "ProcessLookupError"; }
+        if (code == 4) { return "InterruptedError"; }
+        if (code == 10) { return "ChildProcessError"; }
+        if (code == 17) { return "FileExistsError"; }
+        if (code == 20) { return "NotADirectoryError"; }
+        if (code == 21) { return "IsADirectoryError"; }
+        if (code == 32) { return "BrokenPipeError"; }
+        if (darwin) {
+            if (code == 35 or code == 36 or code == 37) { return "BlockingIOError"; }
+            if (code == 58) { return "BrokenPipeError"; }
+            if (code == 53) { return "ConnectionAbortedError"; }
+            if (code == 54) { return "ConnectionResetError"; }
+            if (code == 61) { return "ConnectionRefusedError"; }
+            if (code == 60) { return "TimeoutError"; }
+            return "OSError";
+        }
+        if (code == 11 or code == 114 or code == 115) { return "BlockingIOError"; }
+        if (code == 108) { return "BrokenPipeError"; }
+        if (code == 103) { return "ConnectionAbortedError"; }
+        if (code == 104) { return "ConnectionResetError"; }
+        if (code == 111) { return "ConnectionRefusedError"; }
+        if (code == 110) { return "TimeoutError"; }
+        return "OSError";
+    }
+
+    pub safe modifier func errnoClass(code: int): string {
+        return this.errnoSubclass(code);
+    }
+
+    ## Raises the OSError for errno code about path, with the C library's
+    ## message.
+    pub safe modifier func osErrno(code: int, path: string): Value {
+        return this.osError(this.errnoClass(code), code, this.pn.errorText(code), path);
+    }
+
+    ## Raises the OSError for errno code about src and dst (rename, link).
+    pub safe modifier func osErrno2(code: int, src: string, dst: string): Value {
+        let inst = PyInstance(this.newId(), this.types[this.errnoClass(code)]);
+        this.initExcArgs(inst, [Value.VInt(i_ = code), Value.VStr(s_ = this.pn.errorText(code)), Value.VStr(s_ = src),
+            Value.VNone, Value.VStr(s_ = dst)]);
+        return this.raiseValue(Value.VInst(o_ = inst));
+    }
+
+    ## An OSError for a failed io.proc call, with the errno and reason the
+    ## IoError carries ("... failed on 'x': reason (os error N)").
+    pub safe modifier func osErrorFromIo(e: IoError, path: string): Value {
+        let code = e.code;
+        var why = e.message;
+        let at = why.index_of("': ");
+        if (at >= 0) {
+            why = why.slice(at + 3);
+        }
+        let tail = why.lastIndexOf(" (os error ");
+        if (tail >= 0) {
+            why = why.slice(0, tail);
+        }
+        if (code <= 0) {
+            return this.raiseErr("OSError", e.message);
+        }
+        return this.osError(this.errnoClass(code), code, why, path);
+    }
+
+    ## The _os functions that need no path argument.
+    pub safe modifier func osProcessFunc(fname: string, args: list[Value]): Option[Value] {
         if (fname == "getcwd") {
+            if (this.pn.available()) {
+                match this.pn.cwd() {
+                    Some(d) => { return Some(Value.VStr(s_ = d)); },
+                    None => {
+                        let code = this.pn.errno();
+                        let inst = PyInstance(this.newId(), this.types[this.errnoClass(code)]);
+                        this.initExcArgs(inst, [Value.VInt(i_ = code), Value.VStr(s_ = this.pn.errorText(code))]);
+                        return Some(this.raiseValue(Value.VInst(o_ = inst)));
+                    },
+                }
+            }
             let pwd = env("PWD") ?? "";
-            return Value.VStr(s_ = if (pwd == "") { "." } else { pwd });
+            return Some(Value.VStr(s_ = if (pwd == "") { "." } else { pwd }));
         }
         if (fname == "getenv") {
             match env(this.strOf(args[0], "key")) {
-                Some(v) => { return Value.VStr(s_ = v); },
-                None => { return if (args.len() > 1) { args[1] } else { Value.VNone }; },
+                Some(v) => { return Some(Value.VStr(s_ = v)); },
+                None => { return Some(if (args.len() > 1) { args[1] } else { Value.VNone }); },
             }
         }
         if (fname == "system") {
             let code = execShell(this.strOf(args[0], "command"));
-            return Value.VInt(i_ = code);
+            return Some(Value.VInt(i_ = code));
         }
-        let path = this.strOf(args[0], "path");
+        if (fname == "ids") {
+            # (pid, ppid, uid, euid, gid, egid); zeros under `loup run`.
+            var xs: list[Value] = [];
+            let ids = if (this.pn.available()) { this.pn.ids() } else { [0, 0, 0, 0, 0, 0] };
+            for (n in ids) {
+                xs.push(Value.VInt(i_ = n));
+            }
+            return Some(this.mkTuple(xs));
+        }
+        if (fname == "environ") {
+            return Some(this.osEnviron());
+        }
+        if (fname == "native") {
+            # Whether the C library calls are available (not under `loup run`).
+            return Some(Value.VBool(b_ = this.pn.available()));
+        }
+        if (fname == "strerror") {
+            let code = this.toIndex(args[0]);
+            return Some(if (this.pn.available()) { Value.VStr(s_ = this.pn.errorText(code)) } else { Value.VNone });
+        }
+        if (fname == "umask") {
+            return Some(Value.VInt(i_ = if (this.pn.available()) { this.pn.setUmask(this.toIndex(args[0])) } else { 18 }));
+        }
+        if (fname == "isatty") {
+            return Some(Value.VBool(b_ = this.pn.available() and this.pn.isTerminal(this.toIndex(args[0]))));
+        }
+        if (fname == "uname") {
+            var xs: list[Value] = [];
+            if (this.pn.available()) {
+                for (f in this.pn.unameFields()) {
+                    xs.push(Value.VStr(s_ = f));
+                }
+            }
+            return Some(this.mkTuple(xs));
+        }
+        if (fname == "cpu_count") {
+            return Some(Value.VInt(i_ = if (this.pn.available()) { this.pn.cpuCount() } else { 0 }));
+        }
+        if (fname == "urandom") {
+            if (this.pn.available()) {
+                match this.pn.entropy(this.toIndex(args[0])) {
+                    Some(b) => { return Some(Value.VBytes(b_ = latin1FromInts(intsOfBytes(b)))); },
+                    None => {},
+                }
+            }
+            return Some(Value.VNone);
+        }
+        if (fname == "run") {
+            # run(argv): (exit code, stdout bytes, stderr bytes).
+            var argv: list[string] = [];
+            for (a in this.toList(args[0])) {
+                argv.push(this.strOf(a, "argument"));
+            }
+            try {
+                let r = exec(argv);
+                return Some(this.mkTuple([Value.VInt(i_ = r.exit_code), Value.VBytes(b_ = latin1FromInts(intsOfBytes(r.stdout))),
+                    Value.VBytes(b_ = latin1FromInts(intsOfBytes(r.stderr)))]));
+            } catch (IoError as e) {
+                return Some(this.osErrorFromIo(e, if (argv.len() > 0) { argv[0] } else { "" }));
+            }
+        }
+        return None;
+    }
+
+    ## _os functions on paths that the C library does natively (with
+    ## CPython's errno), each with an io.fs fallback for `loup run`.
+    pub safe modifier func osPathFunc(fname: string, path: string, args: list[Value]): Option[Value] {
+        let native = this.pn.available();
+        if (fname == "stat") {
+            return Some(this.osStat(path, args.len() < 2 or this.truthy(args[1])));
+        }
+        if (fname == "chdir") {
+            if (!native) {
+                return Some(this.raiseErr("OSError", "os.chdir needs the native build (not loup run)"));
+            }
+            let code = this.pn.changeDir(path);
+            return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+        }
+        if (fname == "access") {
+            if (!native) {
+                return Some(Value.VBool(b_ = exists(path)));
+            }
+            return Some(Value.VBool(b_ = this.pn.accessPath(path, this.toIndex(args[1])) == 0));
+        }
+        if (fname == "chmod") {
+            if (!native) {
+                return Some(Value.VNone);
+            }
+            let code = this.pn.chmodPath(path, this.toIndex(args[1]));
+            return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+        }
+        if (fname == "truncate") {
+            let code = this.pn.truncatePath(path, this.toIndex(args[1]));
+            return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+        }
+        if (fname == "utime") {
+            # utime(path, times, follow): times is None (now) or (access s,
+            # ns, modification s, ns). Under `loup run` it does nothing.
+            if (!native) {
+                return Some(Value.VNone);
+            }
+            var times: Option[list[int]] = None;
+            match args[1] {
+                VNone => {},
+                _ => {
+                    var t: list[int] = [];
+                    for (v in this.toList(args[1])) {
+                        t.push(this.toIndex(v));
+                    }
+                    times = Some(t);
+                },
+            }
+            let code = this.pn.setTimes(path, times, this.truthy(args[2]));
+            return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+        }
+        if (fname == "readlink") {
+            if (!native) {
+                return Some(this.osError("OSError", 22, "Invalid argument", path));
+            }
+            let (target, code) = this.pn.readLink(path);
+            match target {
+                Some(t) => { return Some(Value.VStr(s_ = t)); },
+                None => { return Some(this.osErrno(code, path)); },
+            }
+        }
+        if (fname == "symlink" or fname == "link") {
+            let dst = this.strOf(args[1], "dst");
+            if (!native) {
+                return Some(this.raiseErr("OSError", i"os.{$ fname $} needs the native build (not loup run)"));
+            }
+            let code = if (fname == "symlink") { this.pn.symlinkPath(path, dst) } else { this.pn.linkPath(path, dst) };
+            return Some(if (code != 0) { this.osErrno2(code, path, dst) } else { Value.VNone });
+        }
+        if (fname == "scandir") {
+            # scandir(path): (name, kind) pairs: 0 a file, 1 a directory, 2 a
+            # symbolic link, 3 anything else.
+            let dir = if (path == "") { "." } else { path };
+            if (native) {
+                let st = this.pn.stat(dir, true);
+                if (st[0] != 0) {
+                    return Some(this.osErrno(st[0], path));
+                }
+                if ((st[1] & 61440) != 16384) {
+                    return Some(this.osErrno(20, path));
+                }
+            } else if (!exists(dir)) {
+                return Some(this.osError("FileNotFoundError", 2, "No such file or directory", path));
+            }
+            var out: list[Value] = [];
+            for (n in listDir(dir)) {
+                let full = if (dir.endsWith("/")) { dir + n } else { dir + "/" + n };
+                var kind = 3;
+                if (native) {
+                    let st = this.pn.stat(full, false);
+                    let t = if (st[0] == 0) { st[1] & 61440 } else { 0 };
+                    kind = if (t == 32768) { 0 } else if (t == 16384) { 1 } else if (t == 40960) { 2 } else { 3 };
+                } else {
+                    kind = if (isDir(full)) { 1 } else if (isFile(full)) { 0 } else { 3 };
+                }
+                out.push(this.mkTuple([Value.VStr(s_ = n), Value.VInt(i_ = kind)]));
+            }
+            return Some(this.mkList(out));
+        }
         if (fname == "exists") {
-            return Value.VBool(b_ = exists(path));
+            return Some(Value.VBool(b_ = exists(path)));
         }
         if (fname == "isfile") {
-            return Value.VBool(b_ = exists(path) and isFile(path));
+            return Some(Value.VBool(b_ = exists(path) and isFile(path)));
         }
         if (fname == "isdir") {
-            return Value.VBool(b_ = exists(path) and isDir(path));
+            return Some(Value.VBool(b_ = exists(path) and isDir(path)));
         }
         if (fname == "listdir") {
             if (!exists(path)) {
-                return this.osError("FileNotFoundError", 2, "No such file or directory", path);
+                return Some(this.osError("FileNotFoundError", 2, "No such file or directory", path));
             }
             var xs: list[Value] = [];
             for (n in listDir(path)) {
                 xs.push(Value.VStr(s_ = n));
             }
-            return this.mkList(xs);
+            return Some(this.mkList(xs));
         }
         if (fname == "remove") {
+            if (native) {
+                let code = this.pn.unlinkPath(path);
+                return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+            }
             if (!exists(path)) {
-                return this.osError("FileNotFoundError", 2, "No such file or directory", path);
+                return Some(this.osError("FileNotFoundError", 2, "No such file or directory", path));
             }
             remove(path);
-            return Value.VNone;
+            return Some(Value.VNone);
         }
         if (fname == "mkdir") {
+            if (native) {
+                let mode = if (args.len() > 1) { this.toIndex(args[1]) } else { 511 };
+                let code = this.pn.makeDir(path, mode);
+                return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+            }
             if (exists(path)) {
-                return this.osError("FileExistsError", 17, "File exists", path);
+                return Some(this.osError("FileExistsError", 17, "File exists", path));
             }
             createDir(path);
-            return Value.VNone;
+            return Some(Value.VNone);
         }
         if (fname == "rmdir") {
+            if (native) {
+                let code = this.pn.removeDir(path);
+                return Some(if (code != 0) { this.osErrno(code, path) } else { Value.VNone });
+            }
             if (!exists(path)) {
-                return this.osError("FileNotFoundError", 2, "No such file or directory", path);
+                return Some(this.osError("FileNotFoundError", 2, "No such file or directory", path));
             }
             if (!isDir(path)) {
-                return this.osError("NotADirectoryError", 20, "Not a directory", path);
+                return Some(this.osError("NotADirectoryError", 20, "Not a directory", path));
             }
             if (listDir(path).len() > 0) {
-                return this.osError("OSError", 66, "Directory not empty", path);
+                return Some(this.osError("OSError", 66, "Directory not empty", path));
             }
             removeDir(path);
-            return Value.VNone;
+            return Some(Value.VNone);
         }
         if (fname == "rename") {
-            if (!exists(path)) {
-                return this.osError("FileNotFoundError", 2, "No such file or directory", path);
+            let dst = this.strOf(args[1], "dst");
+            if (native) {
+                let code = this.pn.renamePath(path, dst);
+                return Some(if (code != 0) { this.osErrno2(code, path, dst) } else { Value.VNone });
             }
-            rename(path, this.strOf(args[1], "dst"));
-            return Value.VNone;
+            if (!exists(path)) {
+                return Some(this.osError("FileNotFoundError", 2, "No such file or directory", path));
+            }
+            rename(path, dst);
+            return Some(Value.VNone);
+        }
+        return None;
+    }
+
+    ## Raises the OSError for errno code, with no file name (as CPython's
+    ## descriptor calls do).
+    pub safe modifier func osErrnoBare(code: int): Value {
+        let inst = PyInstance(this.newId(), this.types[this.errnoClass(code)]);
+        this.initExcArgs(inst, [Value.VInt(i_ = code), Value.VStr(s_ = this.pn.errorText(code))]);
+        return this.raiseValue(Value.VInst(o_ = inst));
+    }
+
+    ## None, or the OSError for a call that returned errno code.
+    pub safe modifier func osNoneOr(code: int): Value {
+        return if (code != 0) { this.osErrnoBare(code) } else { Value.VNone };
+    }
+
+    ## An int result, or the OSError for -errno.
+    pub safe modifier func osIntOr(r: int): Value {
+        return if (r < 0) { this.osErrnoBare(-r) } else { Value.VInt(i_ = r) };
+    }
+
+    ## The _os calls on file descriptors, natively only: lib/posix.py
+    ## emulates descriptors over io.fs under `loup run`. The arguments are
+    ## checked there.
+    pub safe modifier func osFdFunc(fname: string, args: list[Value]): Option[Value] {
+        if (fname == "open") {
+            let path = this.strOf(args[0], "path");
+            let fd = this.pn.openFile(path, this.toIndex(args[1]), this.toIndex(args[2]));
+            return Some(if (fd < 0) { this.osErrno(-fd, path) } else { Value.VInt(i_ = fd) });
+        }
+        if (fname == "read" or fname == "pread") {
+            let at = if (fname == "pread") { this.toIndex(args[2]) } else { -1 };
+            let (data, code) = this.pn.readFd(this.toIndex(args[0]), this.toIndex(args[1]), at);
+            match data {
+                Some(b) => { return Some(Value.VBytes(b_ = latin1FromInts(intsOfBytes(b)))); },
+                None => { return Some(this.osErrnoBare(code)); },
+            }
+        }
+        if (fname == "write" or fname == "pwrite") {
+            let at = if (fname == "pwrite") { this.toIndex(args[2]) } else { -1 };
+            let data = bytesFromInts(intsFromLatin1(this.bytesLike(args[1]) ?? ""));
+            return Some(this.osIntOr(this.pn.writeFd(this.toIndex(args[0]), data, at)));
+        }
+        if (fname == "lseek") {
+            let (pos, code) = this.pn.seekFd(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]));
+            return Some(if (pos < 0) { this.osErrnoBare(code) } else { Value.VInt(i_ = pos) });
+        }
+        if (fname == "fstat") {
+            let st = this.pn.fstat(this.toIndex(args[0]));
+            if (st[0] != 0) {
+                return Some(this.osErrnoBare(st[0]));
+            }
+            var out: list[Value] = [];
+            for (k in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 19, 20, 14, 15, 16, 17, 18]) {
+                out.push(Value.VInt(i_ = st[k]));
+            }
+            return Some(this.mkTuple(out));
+        }
+        if (fname == "close") {
+            return Some(this.osNoneOr(this.pn.closeFd(this.toIndex(args[0]))));
+        }
+        if (fname == "closerange") {
+            this.pn.closeRange(this.toIndex(args[0]), this.toIndex(args[1]));
+            return Some(Value.VNone);
+        }
+        if (fname == "ftruncate") {
+            return Some(this.osNoneOr(this.pn.truncateFd(this.toIndex(args[0]), this.toIndex(args[1]))));
+        }
+        if (fname == "fsync") {
+            return Some(this.osNoneOr(this.pn.syncFd(this.toIndex(args[0]))));
+        }
+        if (fname == "fchmod") {
+            return Some(this.osNoneOr(this.pn.chmodFd(this.toIndex(args[0]), this.toIndex(args[1]))));
+        }
+        if (fname == "dup") {
+            # dup(fd, fd2, inheritable): fd2 -1 for dup(), else dup2().
+            return Some(this.osIntOr(this.pn.dupFd(this.toIndex(args[0]), this.toIndex(args[1]), this.truthy(args[2]))));
+        }
+        if (fname == "pipe") {
+            let p = this.pn.pipeFds();
+            if (p[0] != 0) {
+                return Some(this.osErrnoBare(p[0]));
+            }
+            return Some(this.mkTuple([Value.VInt(i_ = p[1]), Value.VInt(i_ = p[2])]));
+        }
+        if (fname == "get_inheritable") {
+            let r = this.pn.inheritable(this.toIndex(args[0]));
+            return Some(if (r < 0) { this.osErrnoBare(-r) } else { Value.VBool(b_ = r == 1) });
+        }
+        if (fname == "set_inheritable") {
+            return Some(this.osNoneOr(this.pn.setInheritable(this.toIndex(args[0]), this.truthy(args[1]))));
+        }
+        if (fname == "get_blocking") {
+            let r = this.pn.blocking(this.toIndex(args[0]));
+            return Some(if (r < 0) { this.osErrnoBare(-r) } else { Value.VBool(b_ = r == 1) });
+        }
+        return None;
+    }
+
+    pub safe modifier func osFunc(fname: string, args: list[Value]): Value {
+        match this.osProcessFunc(fname, args) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        match this.osFdFunc(fname, args) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        let path = this.strOf(args[0], "path");
+        match this.osPathFunc(fname, path, args) {
+            Some(v) => { return v; },
+            None => {},
         }
         if (fname == "getsize") {
             if (!exists(path)) {

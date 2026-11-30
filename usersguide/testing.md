@@ -74,6 +74,8 @@ extension.
 | `classes` | Inheritance, MRO, `super`, properties, descriptors, slots, dunders |
 | `closures_scope` | Closures, `global`/`nonlocal`, LEGB |
 | `code_objects` | Functions' `__code__` (scope analysis for `co_cellvars`/`co_freevars`, flags, `replace`, assignment), positional-only binding and its errors, `__defaults__`/`__kwdefaults__`, the `types`/`_types` types and `MappingProxyType`, the `builtins` module, class `__qualname__`, PEP 758 |
+| `new_builtins` | Python 3.15's `frozendict`, `memoryview`, ranges past 64 bits, `sys._getframe` and frame objects, `types.MethodType`, `dir()` of builtin types, in-place operators of builtin subclasses, `__hash__` results |
+| `weak_references` | `weakref` over `_weakref` (references, proxies, `WeakMethod`, the weak containers, `finalize`), `_thread`'s single-thread locks, and `atexit` (its output comes last) |
 | `bytes_ops` | bytes and bytearray: literals, operators, every method, constructors, the codecs and their errors, `int.to_bytes`/`from_bytes`, `%`-formatting, binary files, `io.BytesIO`, `json.loads` of bytes, and 3.15's unhashable-key messages |
 | `complex_numbers` | The complex type: literals, signed-zero reprs, mixed-mode arithmetic, division, powers and their overflow, hashes, the constructor's string syntax, `format()`, errors |
 | `collections_ops` | `list`, `tuple`, `dict`, `set` operations and errors |

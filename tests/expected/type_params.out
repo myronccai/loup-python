@@ -1,0 +1,50 @@
+3 first first The first item.
+(T,) {'items': list[T], 'return': T}
+TypeVar typing typing T True
+None () typing.NoDefault False
+['TypeVar', 'TypeVar', 'TypeVarTuple', 'ParamSpec', 'TypeVar']
+<class 'int'> (<class 'str'>, <class 'bytes'>) <class 'float'> True Ts P P.args P.kwargs
+True True True
+(T,)
+lazy bound -> NameError name 'Undefined' is not defined
+bound read late 2
+decorating defaults (T,)
+(1, 2, 3) (2,) {'c': 3}
+default sees T -> None
+[0, 1, 2] (T,)
+A box. (T,) (T,) (<class 'typing.Generic'>,) (typing.Generic[T],)
+(<class '__main__.Box'>, <class 'typing.Generic'>, <class 'object'>)
+__main__.Box[int] 5 T True
+(<class '__main__.Box'>, <class 'typing.Generic'>) (__main__.Box[K], typing.Generic[K, V]) (K, V)
+plain generic twice -> NameError name 'Generic' is not defined
+make.<locals>.Local True
+Outer.Inner Outer.method 7 Outer.Alias
+() () ()
+Number TypeAliasType Number __main__ int | float ()
+__main__.Number | None
+not generic -> TypeError Only generic type aliases are subscriptable
+dict[K, V] (K, V) (K, V) __main__.Mapping[str]
+<class 'int'>
+lazy value -> NameError name 'NotYetDefined' is not defined
+<class 'bytes'>
+(typing.Unpack[Ts],) tuple[int, *tuple[str, ...]]
+*tuple[int, str]
+Manual <class 'int'> __main__ ()
+type_params not a tuple -> TypeError type_params must be a tuple
+__main__ ~V +Co -Contra
+single constraint -> TypeError A single constraint is not allowed
+bound and constraints -> TypeError Constraints cannot be combined with bound=...
+bivariant -> ValueError Bivariant types are not supported.
+subclass TypeVar -> TypeError type 'typing.TypeVar' is not an acceptable base type
+TypeVar base -> TypeError Cannot subclass an instance of TypeVar
+typing.NoDefault V ~V | int
+type still a name 3
+<class 'int'>
+def f[T, T](): pass -> SyntaxError duplicate type parameter 'T' 1
+def f[*Ts: int](): pass -> SyntaxError cannot use bound with TypeVarTuple 1
+def f[**P: int](): pass -> SyntaxError cannot use bound with ParamSpec 1
+def f[T = int, U](): pass -> SyntaxError non-default type parameter 'U' follows default type parameter 1
+def f[](): pass -> SyntaxError Type parameter list cannot be empty 1
+class C[]: pass -> SyntaxError Type parameter list cannot be empty 1
+type X[] = int -> SyntaxError Type parameter list cannot be empty 1
+--- exit 0

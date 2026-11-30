@@ -13,11 +13,11 @@ from values import (Value, vget, reversedValues, PyList, PyTuple, PyDict, PySet,
     BK_GENERATOR, BK_SLICE, BK_EXCEPTION, IT_SEQ, IT_RANGE, WR_PROPERTY,
     BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP,
     GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_COMPLEX,
-    BK_BYTES, BK_BYTEARRAY, PyByteArray);
+    BK_BYTES, BK_BYTEARRAY, PyByteArray, BK_FROZENDICT);
 from bytesutil import (latin1FromInts, intsFromLatin1, bytesHex, bytesFromHex, bytesCase, bytesIsTitle,
     bytesSplitWhitespace, bytesRsplitWhitespace, bytesSplitLines, isAsciiSpace, isAsciiDigit,
     isAsciiAlpha, isAsciiLower, isAsciiUpper, codecName, knownErrorHandler, encodeText, decodeBytes,
-    decodeErrorCodec, utf8SigBody);
+    decodeErrorCodec, utf8SigBody, cpythonFastCodec);
 from complexmath import (cAbs);
 from runtime import (PyRuntime, PyExc);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
@@ -113,6 +113,9 @@ pub class TypeMethods : PyRuntime {
         this.methodNames["list"] = namesToSet([common, container, ["append", "extend",
             "insert", "remove", "pop", "clear", "index", "count", "sort", "reverse", "copy"]]);
         this.methodNames["tuple"] = namesToSet([common, container, ["count", "index"]]);
+        this.methodNames["frozendict"] = namesToSet([common, ["__len__", "__getitem__", "__contains__",
+            "__iter__", "__reversed__", "__class_getitem__", "__or__", "__ror__", "copy", "fromkeys", "get",
+            "items", "keys", "values"]]);
         this.methodNames["dict"] = namesToSet([common, container, ["__or__", "__ror__",
             "__ior__", "get", "keys", "values", "items", "pop", "popitem", "setdefault",
             "update", "clear", "copy", "fromkeys"]]);
@@ -355,6 +358,51 @@ pub class TypeMethods : PyRuntime {
                 },
                 _ => {},
             }
+        } else if (ownerKind == BK_FROZENDICT) {
+            var recv = sv;
+            match sv {
+                VInst(o) => {
+                    match o.native {
+                        VDict(_) => { recv = o.native; },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+            match recv {
+                VDict(d) => {
+                    if (name == "copy") {
+                        match sv {
+                            VDict(_) => { return sv; },
+                            _ => {},
+                        }
+                        var c = this.newDict();
+                        for (slot in d.liveSlots()) {
+                            this.dictSet(edits: c, d.keys[slot], d.vals[slot]);
+                        }
+                        c.markFrozen();
+                        return Value.VDict(o_ = c);
+                    }
+                    return this.dictMethod(name, d, recv, args, kwargs);
+                },
+                VClass(c) => {
+                    if (name == "fromkeys") {
+                        let made = this.dictFromKeys(args);
+                        match made {
+                            VDict(fd) => {
+                                let fm = fd;
+                                fm.markFrozen();
+                            },
+                            _ => {},
+                        }
+                        if (c.id == this.types["frozendict"].id) {
+                            return made;
+                        }
+                        return this.callValue(sv, [made], {});
+                    }
+                },
+                _ => {},
+            }
         } else if (ownerKind == BK_SET or ownerKind == BK_FROZENSET) {
             match sv {
                 VSet(s) => { return this.setMethod(name, s, sv, args, kwargs); },
@@ -388,6 +436,18 @@ pub class TypeMethods : PyRuntime {
         } else if (ownerKind == BK_RANGE) {
             match sv {
                 VRange(r) => {
+                    if (r.isLong and (name == "count" or name == "index")) {
+                        this.needArgs(name, args, 1, 1);
+                        let found = this.longRangeContains(r, args[0]);
+                        if (name == "count") {
+                            return Value.VInt(i_ = if (found) { 1 } else { 0 });
+                        }
+                        if (!found) {
+                            return this.raiseErr("ValueError", "range.index(x): x not in range");
+                        }
+                        let (a, _b, c) = this.rangeBounds(r);
+                        return this.binop(OP_FLOORDIV, this.binop(OP_SUB, args[0], a), c);
+                    }
                     if (name == "count" or name == "index") {
                         return this.seqMethod(name, this.toList(sv), sv, args, kwargs);
                     }
@@ -1269,12 +1329,17 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func decodeWith(s: string, enc: string, errors: string, obj: Value): string {
         let codec = codecName(enc);
         if (codec == "") {
-            this.raiseErr("LookupError", i"unknown encoding: {$ enc $}");
+            return this.decodeThroughRegistry(s, enc, errors, obj);
         }
         let r = decodeBytes(s, codec, errors);
         if (r.errStart >= 0) {
             if (!knownErrorHandler(errors, false)) {
-                this.raiseErr("LookupError", i"unknown error handler name '{$ errors $}'");
+                let data = match this.bytesLike(obj) {
+                    Some(_) => obj,
+                    None => Value.VBytes(b_ = s),
+                };
+                let text = this.codecFallback("_decode_builtin", [data, Value.VStr(s_ = codec), Value.VStr(s_ = errors)]);
+                return this.strOf(text, "_decode_builtin() result");
             }
             var shown = match obj {
                 VBytes(_) => obj,
@@ -1283,7 +1348,7 @@ pub class TypeMethods : PyRuntime {
             if (codec == "utf-8-sig") {
                 shown = Value.VBytes(b_ = utf8SigBody(s));
             }
-            this.raiseCodecError(true, decodeErrorCodec(s, codec), shown, r.errStart, r.errEnd, r.reason);
+            this.raiseCodecErrorFor(enc, true, decodeErrorCodec(s, codec), shown, r.errStart, r.errEnd, r.reason);
         }
         return r.text;
     }
@@ -1292,16 +1357,62 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func encodeWith(s: string, enc: string, errors: string): string {
         let codec = codecName(enc);
         if (codec == "") {
-            this.raiseErr("LookupError", i"unknown encoding: {$ enc $}");
+            return this.encodeThroughRegistry(s, enc, errors);
         }
         let r = encodeText(s, codec, errors);
         if (r.errStart >= 0) {
             if (!knownErrorHandler(errors, true)) {
-                this.raiseErr("LookupError", i"unknown error handler name '{$ errors $}'");
+                let data = this.codecFallback("_encode_builtin", [Value.VStr(s_ = s), Value.VStr(s_ = codec), Value.VStr(s_ = errors)]);
+                match this.bytesLike(data) {
+                    Some(b) => { return b; },
+                    None => {},
+                }
+                this.typeError("_encode_builtin() result must be bytes");
             }
-            this.raiseCodecError(false, codec, Value.VStr(s_ = s), r.errStart, r.errEnd, r.reason);
+            this.raiseCodecErrorFor(enc, false, codec, Value.VStr(s_ = s), r.errStart, r.errEnd, r.reason);
         }
         return r.text;
+    }
+
+    ## A codec error of str.encode or bytes.decode. CPython converts only
+    ## UTF-8, UTF-16, UTF-32, ASCII and Latin-1 under their main names
+    ## itself; under other names (u8, utf-16-le, 646) it goes through the
+    ## codec registry, which adds a note to the error.
+    pub safe modifier func raiseCodecErrorFor(enc: string, decoding: bool, codec: string, obj: Value, start: int, end: int, reason: string): Value {
+        let clsName = if (decoding) { "UnicodeDecodeError" } else { "UnicodeEncodeError" };
+        let inst = PyInstance(this.newId(), this.types[clsName]);
+        this.initExcArgs(inst, [Value.VStr(s_ = codec), obj, Value.VInt(i_ = start), Value.VInt(i_ = end), Value.VStr(s_ = reason)]);
+        if (!cpythonFastCodec(enc)) {
+            let operation = if (decoding) { "decoding" } else { "encoding" };
+            inst.setAttr("__notes__", this.mkList([Value.VStr(s_ = i"{$ operation $} with '{$ enc $}' codec failed")]));
+        }
+        return this.raiseValue(Value.VInst(o_ = inst));
+    }
+
+    ## bytes.decode for an encoding or error handler the native decoders
+    ## do not know: the codec registry's (_codecs._decode_text), given the
+    ## errors argument only when it is not strict.
+    pub safe modifier func decodeThroughRegistry(s: string, enc: string, errors: string, obj: Value): string {
+        let data = match this.bytesLike(obj) {
+            Some(_) => obj,
+            None => Value.VBytes(b_ = s),
+        };
+        let errorsArg = if (errors == "strict") { Value.VNone } else { Value.VStr(s_ = errors) };
+        let text = this.codecFallback("_decode_text", [data, Value.VStr(s_ = enc), errorsArg]);
+        return this.strOf(text, "_decode_text() result");
+    }
+
+    ## str.encode for an encoding or error handler the native encoders do
+    ## not know: the codec registry's (_codecs._encode_text).
+    pub safe modifier func encodeThroughRegistry(s: string, enc: string, errors: string): string {
+        let errorsArg = if (errors == "strict") { Value.VNone } else { Value.VStr(s_ = errors) };
+        let data = this.codecFallback("_encode_text", [Value.VStr(s_ = s), Value.VStr(s_ = enc), errorsArg]);
+        match this.bytesLike(data) {
+            Some(b) => { return b; },
+            None => {},
+        }
+        this.typeError("_encode_text() result must be bytes");
+        return "";
     }
 
     ## int.to_bytes(length=1, byteorder='big', *, signed=False).
@@ -2308,7 +2419,14 @@ pub class TypeMethods : PyRuntime {
             }
             match sv {
                 VList(_) => { return this.raiseErr("ValueError", "list.index(x): x not in list"); },
-                VRange(_) => { return this.raiseErr("ValueError", i"{$ this.pyRepr(args[0]) $} is not in range"); },
+                VRange(_) => {
+                    match args[0] {
+                        VInt(_) => { return this.raiseErr("ValueError", "range.index(x): x not in range"); },
+                        VBool(_) => { return this.raiseErr("ValueError", "range.index(x): x not in range"); },
+                        VBig(_) => { return this.raiseErr("ValueError", "range.index(x): x not in range"); },
+                        _ => { return this.raiseErr("ValueError", "sequence.index(x): x not in sequence"); },
+                    }
+                },
                 _ => { return this.raiseErr("ValueError", "tuple.index(x): x not in tuple"); },
             }
         }

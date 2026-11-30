@@ -1,0 +1,69 @@
+<class 'typing.Union'> True int | str (<class 'int'>, <class 'str'>)
+True Union () (<class 'int'>, <class 'str'>)
+<class 'int'> int | None None | int None | int int | str | float
+True True 1
+True False True
+True False
+int | str <class 'int'> <class 'int'> <class 'NoneType'>
+(<class 'int'>, ForwardRef('Later')) int | str | None
+list[int] | None int | list[int] True
+~T | int int | ~T (~T, ~S)
+list[int] | dict[str, int] <class 'str'> dict[str, int]
+int | 3 -> TypeError: unsupported operand type(s) for |: 'type' and 'int'
+Union() -> TypeError: cannot create 'typing.Union' instances
+Union[()] -> TypeError: Cannot take a Union of no types.
+subscript -> TypeError: int | str is not a generic class
+too many -> TypeError: Too many arguments for ~T | int; actual 2, expected 1
+too few -> TypeError: Too few arguments for ~T | ~S; actual 1, expected at least 2
+setattr -> AttributeError: 'typing.Union' object has no attribute 'x' and no __dict__ for setting new attributes
+generic -> TypeError: isinstance() argument 2 cannot be a parameterized generic
+issubclass generic -> TypeError: issubclass() argument 2 cannot be a parameterized generic
+list[int][str] -> TypeError: list[int] is not a generic class
+class X(int | str) -> TypeError: Cannot subclass int | str
+class X(UnionType) -> TypeError: type 'typing.Union' is not an acceptable base type
+True True
+MISSING MISSING <class 'sentinel'> MISSING __main__ True
+<shown> True False 1
+True True MISSING
+MISSING | int int | MISSING (MISSING, <class 'NoneType'>)
+sentinel() -> TypeError: sentinel() takes exactly 1 positional argument (0 given)
+sentinel(3) -> TypeError: sentinel() argument 1 must be str, not int
+repr=3 -> TypeError: sentinel() argument 'repr' must be str or None, not int
+keyword -> TypeError: sentinel() got an unexpected keyword argument 'other'
+set attribute -> AttributeError: 'sentinel' object has no attribute 'x' and no __dict__ for setting new attributes
+order -> TypeError: '<' not supported between instances of 'sentinel' and 'sentinel'
+sentinel | 3 -> TypeError: unsupported operand type(s) for |: 'sentinel' and 'int'
+elsewhere
+__main__
+subclass bool -> TypeError: type 'bool' is not an acceptable base type
+subclass NoneType -> TypeError: type 'NoneType' is not an acceptable base type
+subclass range -> TypeError: type 'range' is not an acceptable base type
+subclass slice -> TypeError: type 'slice' is not an acceptable base type
+subclass memoryview -> TypeError: type 'memoryview' is not an acceptable base type
+subclass sentinel -> TypeError: type 'sentinel' is not an acceptable base type
+subclass builtin_function_or_method -> TypeError: type 'builtin_function_or_method' is not an acceptable base type
+subclass function -> TypeError: type 'function' is not an acceptable base type
+'\nSummary.\n\n  Indented more.\n' 'Tabbed first line.\nSecond line.' 'padded  '
+None 'Support module with a docstring.\n\nIndented second paragraph.\n'
+re.compile(b'[\\x80-\\xff]') 0 <re.Match object; span=(2, 3), match=b'\xe9'> [b'\xe9', b'\xff'] 32
+[(b'a', b'1'), (b'bb', b'22')]
+b'<a><b>' (b'AXA', 2)
+[b'a', b'b', b'c'] {'x': b'a'}
+<re.Match object; span=(0, 3), match=b'aaa'> b'a\\.b'
+(b'a', None) b'[a]' (1, 2) b'xa'
+None <re.Match object; span=(0, 1), match='É'> None
+None <re.Match object; span=(0, 2), match='aA'> None
+<re.Match object; span=(1, 2), match='a'> None <re.Match object; span=(0, 1), match='a'> None
+bytes pattern on str -> TypeError: cannot use a bytes pattern on a string-like object
+str pattern on bytes -> TypeError: cannot use a string pattern on a bytes-like object
+UNICODE flag -> ValueError: cannot use UNICODE flag with a bytes pattern
+str template -> TypeError: sequence item 0: expected a bytes-like object, str found
+str from function -> TypeError: sequence item 0: expected a bytes-like object, str found
+bad pattern -> PatternError: missing ), unterminated subpattern at position 2 (line 2, column 1)
+True PatternError
+5 12 7 1.5 2.0
+int(b'1x', 2) -> ValueError: invalid literal for int() with base 2: b'1x'
+float(b'x') -> ValueError: could not convert string to float: b'x'
+20 30 [1, 4]
+ListLike [1, [2]]
+--- exit 0

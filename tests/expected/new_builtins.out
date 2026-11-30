@@ -1,0 +1,50 @@
+<class 'frozendict'> (<class 'frozendict'>, <class 'object'>) ['copy', 'fromkeys', 'get', 'items', 'keys', 'values']
+frozendict({'a': 1, 'b': 2, 'c': 3}) 3 1 0 ['a', 'b', 'c'] [('a', 1), ('b', 2), ('c', 3)] True True frozendict() False
+True key frozendict({'a': 1, 'b': 2, 'c': 3, 'd': 4}) frozendict {'x': 0, 'a': 1, 'b': 2, 'c': 3} dict
+False frozendict({'a': None, 'b': None}) True True frozendict({'k': 'v'}) {'a': 1, 'b': 2, 'c': 3} {'a': 1, 'b': 2, 'c': 3} ['a', 'b', 'c'] dict_values([1, 2, 3])
+frozendict({'a': 1, 'b': 2, 'c': 3, 'e': 5}) frozendict({'a': 1, 'b': 2, 'c': 3}) False
+set item -> TypeError: 'frozendict' object does not support item assignment
+del item -> TypeError: 'frozendict' object does not support item deletion
+update -> AttributeError: 'frozendict' object has no attribute 'update'
+pop -> AttributeError: 'frozendict' object has no attribute 'pop'
+unhashable value -> TypeError: unhashable type: 'list'
+not iterable -> TypeError: 'int' object is not iterable
+FD({'a': 1}) FD({'b': 2}) frozendict FD({'x': None}) FD True frozendict({'k': [1]})
+memoryview 5 104 111 b'el' b'hello' [104, 101, 108, 108, 111] [104, 101, 108, 108, 111] True 5 B 1 1 (5,) (1,) b'hello' True
+True True True b'xhello' b'hlo' b'olleh' 68656c6c6f 65:6c:6c True <memory at ADDR> True
+bytearray(b'AXYdef') False b'AXYdef' b'def' b'AYe' 1 2 True b'AXYdef'
+b'ctx'
+<released memory at ADDR> b'a-b' bytearray(b'zz') 256 b'q'
+memoryview of str -> TypeError: memoryview: a bytes-like object is required, not 'str'
+write read-only -> TypeError: cannot modify read-only memory
+hash writable -> ValueError: cannot hash writable memoryview object
+size mismatch -> ValueError: memoryview assignment: lvalue and rvalue have different structures
+byte range -> ValueError: memoryview: invalid value for format 'B'
+released -> ValueError: operation forbidden on released memoryview object
+index range -> IndexError: index out of bounds on dimension 1
+key type -> TypeError: memoryview: invalid slice key
+range(1180591620717411303424, 1180591620717411303434, 3) 4 [1180591620717411303424, 1180591620717411303427, 1180591620717411303430, 1180591620717411303433] 1180591620717411303424 1180591620717411303433 range(1180591620717411303427, 1180591620717411303433, 3) True False False 1180591620717411303424 1180591620717411303434 3 True False
+[1180591620717411303433, 1180591620717411303430, 1180591620717411303427, 1180591620717411303424] 2 1 True True range(-1180591620717411303424, 0, 1180591620717411303424) range(1180591620717411303424, -1180591620717411303424, -1180591620717411303424)
+[1180591620717411303424, 1180591620717411303425] 3541774862152233910275 [2, 3, 4]
+len past maxsize -> OverflowError: Python int too large to convert to C ssize_t
+long index range -> IndexError: range object index out of range
+long index missing -> ValueError: range.index(x): x not in range
+index missing -> ValueError: range.index(x): x not in range
+index of str -> ValueError: sequence.index(x): x not in sequence
+zero step -> ValueError: range() arg 3 must not be zero
+float bound -> TypeError: 'float' object cannot be interpreted as an integer
+('frame', True, [('first', 1), ('second', 2), ('third', 3)], 'inner', 'outer', '__main__', '<module>')
+<module> None True __main__ True
+('calls_caller_name', '__main__')
+too deep -> ValueError: call stack is not deep enough
+FrameType() -> TypeError: cannot create 'frame' instances
+(5, 'gen_frame')
+['chain', 'via', '<module>']
+hello from Greeter True hello from Greeter
+method of None -> TypeError: instance must not be None
+method of non-callable -> TypeError: first argument must be callable
+method arity -> TypeError: method expected 2 arguments, got 1
+True True True True
+[1, 2, 1, 2] True Stack {'a': 1, 'b': 2} True Tags({2}) True
+[4611686018427387904, -2, -9223372036854775808, 8, 7]
+--- exit 0

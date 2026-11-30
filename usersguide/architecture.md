@@ -18,7 +18,9 @@ guide explains how the pieces fit and how to extend them.
 ## From command line to output
 
 1. `src/main.loup` reads the script and makes its directory absolute (this
-   becomes `sys.path[0]`). It then creates an `Interp` and calls `runMain`.
+   becomes `sys.path[0]`), against the current directory from the C
+   library (`$PWD` under `loup run`). It then creates an `Interp` and calls
+   `runMain`.
 2. `parseProgram` (`src/parser.loup`) calls `tokenize` (`src/lexer.loup`),
    then parses the tokens with recursive descent into the AST types of
    `src/ast.loup`. These are `Expr`, `Stmt`, `Pattern` and friends, all Loup
@@ -37,8 +39,8 @@ guide explains how the pieces fit and how to extend them.
 | File | Lines | Contents |
 |---|---|---|
 | `main.loup` | 50 | Command-line entry point |
-| `lexer.loup` | 480 | Tokens, INDENT/DEDENT, string literal decoding |
-| `parser.loup` | 2,090 | Parser and scope analysis |
+| `lexer.loup` | 710 | Tokens, INDENT/DEDENT, string literal decoding, the f-string and t-string body scanner |
+| `parser.loup` | 3,620 | Parser and scope analysis, and the PEP 695 and t-string rewrites |
 | `ast.loup` | 220 | AST enums and constants (`OP_*`, `CMP_*`, …) |
 | `compiler.loup` | 1,430 | Bytecode compiler: opcodes, `compileFunction`, `compileModule`, `compileGenFunction`, `compileGenExp` |
 | `values.loup` | 800 | `Value`, the object classes (`PyList`, `PyDict`, `PyClass`, `PyInstance`, `PyGen`, …) and `CodeObj` |
@@ -53,6 +55,7 @@ guide explains how the pieces fit and how to extend them.
 | `strutil.loup` | 910 | `repr` of strings, format specs, float formatting, Unicode tables |
 | `regex.loup` | 1,690 | The regular expression engine behind `re` |
 | `mtrand.loup` | 120 | Mersenne Twister for `random` |
+| `posixnative.loup` | 660 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, ...), and the scratch-file reads and writes of the memory they use (loup-notes.md #26). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
 | `pylib.loup` | generated | The sources of `lib/`, embedded by `tools/embed_pylib.py` |
 
 ## Values
@@ -68,11 +71,32 @@ guide explains how the pieces fit and how to extend them.
   in Python.
 - Large integers are `VBig(BigInt)`. Results that fit in 64 bits are
   normalized back to `VInt`.
+- A `frozendict` is a `VDict` whose `PyDict.frozen` is set: its type is
+  `frozendict`, item assignment and deletion refuse it, and it hashes as
+  the set of its items. `range` keeps its bounds as Python ints
+  (`PyRange.isLong`) when one is past 64 bits. A `memoryview` is a
+  `PyInstance` of the `memoryview` class whose attributes hold the source,
+  start, length and step; `bytesLike` reads through it.
 - `bytes` values are `VBytes(string)`, held inline: each character of the
   string is one byte (U+0000 to U+00FF), so slicing, searching and most
   methods reuse the str code (`TypeMethods.bytesViaStr` converts the
   arguments and results). A `bytearray` is `VByteArray(PyByteArray)`, a
-  list of ints. `bytesutil.loup` holds bytes repr, hex and the codecs.
+  list of ints. `bytesutil.loup` holds bytes repr, hex and the native
+  codecs. For an encoding or error handler those do not know,
+  `TypeMethods.decodeWith` and `encodeWith` call `lib/_codecs.py`
+  (`codecFallback`): `_decode_text`/`_encode_text` go through the codec
+  registry, `_decode_builtin`/`_encode_builtin` apply a registered error
+  handler to a native codec. `_codecs`' own functions are wrapped by
+  `_loup.builtin_function` (a `PyBuiltin` of kind `OK_PYWRAP` holding the
+  Python function), so they do not bind as methods when `encodings` stores
+  them on its codec classes.
+- A union (`int | str`, `typing.Union[...]`) is an instance of the Python
+  class `Union` in `lib/_types.py`: `PyRuntime.binop` hands `|` of two
+  classes (or a class and None) to `_types._union_of`, other operands
+  define `__or__` and `__ror__`, and `isinstance`/`issubclass` read a
+  union's `__args__` (`unionArgs`). A `sentinel` is a `PyInstance` of the
+  builtin `sentinel` class (`BK_SENTINEL`), whose methods are
+  `sentinelMethod`.
 - Complex numbers are `VComplex(re, im)`, held inline. Their arithmetic is
   `PyRuntime.complexBinop` (CPython 3.14's mixed-mode rules), over the ports
   of CPython's division, powers, repr and hash in `complexmath.loup`.
@@ -225,9 +249,14 @@ then go through it.
 - `break`, `continue` and `return` are not exceptions: `execStmt` returns a
   `Flow` value (`Normal`, `Brk`, `Cont`, `Ret(v)`) that each enclosing
   construct inspects.
-- Tracebacks come from a frame stack (`frameNames`, `frameFiles`,
-  `frameLines`) plus `curLine`, the innermost line. `pushFrame` saves
-  `curLine` into the top entry and `popFrame` restores it.
+- Tracebacks come from a frame stack: `frameFns` (what runs in each frame:
+  the function, generator or module, from which `frameNameAt` and
+  `frameFileAt` take the name and file) and `frameLines`, plus `curLine`,
+  the innermost line. `pushFrame` saves `curLine` into the top entry and
+  `popFrame` restores it. `sys._getframe()` builds frame objects from the
+  same stack (`Interp.frameObject`). A function that calls `_getframe` is
+  not compiled, so the innermost frame's `f_locals` can come from its
+  scope.
 
 ## The bytecode VM
 
@@ -384,8 +413,10 @@ parsed.
    Loup extension module listed in `src/ext/extensions.txt` (see "Loup
    extension modules" below), then `builtins` (the builtins namespace,
    which `getAttrOpt` and `setAttr` keep in step with `builtinsDict`),
-   `math`, `sys`, `time`, and the private helpers `_random`, `_os`, `_io`
-   and `_regex`;
+   `math`, `sys`, `time`, and the private helpers `_random`, `_os`, `_io`,
+   `_regex` and `_loup` (`sys.builtin_module_names` also names `posix`,
+   which is `lib/posix.py` over `_os`, because CPython's `os` looks for it
+   there);
 2. `<script dir>/name.py` or `<script dir>/name/__init__.py`;
 3. the **embedded library**: `libSource(name)` from `src/pylib.loup`, which
    holds the text of `lib/name.py` or `lib/name/__init__.py`. Its
@@ -413,6 +444,33 @@ name that was read. A function local holding a placeholder stays
 unresolved, as in CPython. `PyRuntime.lazyModules` plays the part of
 `sys.lazy_modules`: a missing package attribute that names a pending
 `lazy import a.b` loads `a.b`.
+
+**Syntax the parser rewrites.** Some newer syntax is turned into ordinary
+code at parse time, calling hooks in library modules through names that
+start with `.`. No Python code can spell such a name, so user code cannot
+shadow it. A global lookup that misses them all (`lookupGlobal`, the VM's
+`LOAD_GLOBAL`) ends in `Interp.intrinsicGlobal`, which resolves `.typing`
+to `_typing` and `.templatelib` to `_templatelib`:
+- **Type parameters (PEP 695).** `def f[T](...)`, `class C[T]` and
+  `type X[T] = v` become an immediately called lambda, the annotation scope
+  `<generic parameters of f>` (`FuncDef.annScope`: `qualPrefix` skips it,
+  so names keep CPython's qualified names). The lambda makes each parameter
+  with `.typing._make_type_param` (bounds, constraints and defaults as
+  lambdas, evaluated on first use), then makes the function from an
+  `Expr.Lambda` holding the real `FuncDef`, which binds no name, or the
+  class with `Generic[T]` appended to its bases. A generic def's defaults
+  are evaluated outside the scope and passed in as `.default0`, ...; a
+  generic class's statement binds its name with `global` or `nonlocal`
+  from inside the scope, where CPython binds it. `type X = v` becomes
+  `.typing._make_alias("X", qualname, params, lambda: v)`.
+- **Template strings (PEP 750).** `t"..."` becomes
+  `.templatelib._make(strings, values, expressions, conversions, specs)`;
+  `parseFStringText` gives each field's source text.
+
+The lexer scans f-string and t-string bodies with `stringBodyEnd` and
+`fieldEnd` (lexer.loup), which descend into replacement fields, so a field
+can hold strings that reuse the outer quote (PEP 701). `parseFString`'s
+`scanFieldExpr` skips nested strings with the same scanner.
 
 Library modules are Python, so most of the standard library can be ported
 from CPython almost as is. Write the speed-critical cores natively instead,

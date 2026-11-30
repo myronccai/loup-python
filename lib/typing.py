@@ -1,5 +1,5 @@
 """
-    Runtime support for type hints, following CPython 3.12's typing module.
+    Runtime support for type hints, following CPython 3.15's typing module.
 
     Type checking is not performed; the objects here exist so annotated code
     runs and so introspection (get_origin, get_args, reprs) behaves like
@@ -9,6 +9,18 @@
 import collections
 import collections.abc
 from types import GenericAlias as _BuiltinGenericAlias
+from _types import Union
+from _typing import (
+    _idfunc,
+    TypeVar,
+    ParamSpec,
+    TypeVarTuple,
+    ParamSpecArgs,
+    ParamSpecKwargs,
+    TypeAliasType,
+    Generic,
+    NoDefault,
+)
 
 TYPE_CHECKING = False
 
@@ -36,7 +48,8 @@ def _type_repr(obj: object) -> str:
             return result
         result = f"{module}.{obj.__qualname__}"
         return result
-    result = repr(obj)
+    import _types
+    result = _types._qualified_repr(obj=obj)
     return result
 
 
@@ -158,9 +171,16 @@ class _GenericAlias(_Final):
         if isinstance(origin, _SpecialForm):
             err_msg = f"Cannot subclass {self!r}"
             raise TypeError(err_msg)
-        if origin is Generic or origin is Protocol:
-            for base in bases:
-                if base is not self and isinstance(base, type) and issubclass(base, Generic):
+        if origin is Generic:
+            # As CPython: Generic[...] adds no base when Protocol or another
+            # generic alias follows it.
+            if Protocol in bases:
+                return ()
+            i = 0
+            while i < len(bases) and bases[i] is not self:
+                i += 1
+            for base in bases[i + 1:]:
+                if isinstance(base, _GenericAlias) and base is not self:
                     return ()
         result = (origin,)
         return result
@@ -267,51 +287,6 @@ def _any_getitem(self: _SpecialForm, parameters: object) -> None:
     raise TypeError(err_msg)
 
 
-def _flatten_union(parameters: tuple) -> list:
-    """
-        Flattens nested unions and removes duplicates, keeping order.
-    """
-    flat = []
-    for p in parameters:
-        if p is None:
-            p = type(None)
-        if isinstance(p, _GenericAlias) and p.__origin__ is Union:
-            for inner in p.__args__:
-                flat.append(inner)
-        else:
-            flat.append(p)
-    unique = []
-    for p in flat:
-        if p not in unique:
-            unique.append(p)
-    return unique
-
-
-def _union_repr(alias: _GenericAlias) -> str:
-    """
-        A union's repr. Since Python 3.14 typing.Union and the X | Y type
-        are one type, and both print as "X | Y", with None for NoneType.
-    """
-    parts = []
-    for a in alias.__args__:
-        if a is type(None):
-            parts.append("None")
-        else:
-            parts.append(_type_repr(obj=a))
-    text = " | ".join(parts)
-    return text
-
-
-def _union_getitem(self: _SpecialForm, parameters: object) -> object:
-    if parameters == ():
-        raise TypeError("Cannot take a Union of no types.")
-    params = _flatten_union(parameters=_as_tuple(params=parameters))
-    if len(params) == 1:
-        return params[0]
-    result = _GenericAlias(origin=self, args=tuple(params), special_repr=_union_repr)
-    return result
-
-
 def _optional_getitem(self: _SpecialForm, parameters: object) -> object:
     result = Union[parameters, None]
     return result
@@ -346,6 +321,16 @@ class _AnnotatedAlias(_GenericAlias):
         super().__init__(origin=origin, args=(origin,), special_repr=_annotated_repr)
         self.__metadata__ = metadata
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _AnnotatedAlias):
+            return NotImplemented
+        result = self.__origin__ == other.__origin__ and self.__metadata__ == other.__metadata__
+        return result
+
+    def __hash__(self) -> int:
+        result = hash((self.__origin__, self.__metadata__))
+        return result
+
 
 def _annotated_getitem(self: _SpecialForm, parameters: object) -> object:
     if not isinstance(parameters, tuple) or len(parameters) < 2:
@@ -371,38 +356,57 @@ Required = _SpecialForm(name="Required", getitem=_single_getitem)
 NotRequired = _SpecialForm(name="NotRequired", getitem=_single_getitem)
 TypeGuard = _SpecialForm(name="TypeGuard", getitem=_single_getitem)
 Unpack = _SpecialForm(name="Unpack", getitem=_single_getitem)
-Union = _SpecialForm(name="Union", getitem=_union_getitem)
 Optional = _SpecialForm(name="Optional", getitem=_optional_getitem)
 Literal = _SpecialForm(name="Literal", getitem=_literal_getitem)
 Annotated = _SpecialForm(name="Annotated", getitem=_annotated_getitem)
 Concatenate = _SpecialForm(name="Concatenate", getitem=_generic_form_getitem)
 
 
-class TypeVar(_Final):
+class ForwardRef(_Final):
     """
-        Type variable.
+        A type named by a string, to be evaluated later (CPython's
+        annotationlib.ForwardRef, which typing re-exports).
     """
 
-    def __init__(self, name: str, *constraints: object, bound: object = None,
-                 covariant: bool = False, contravariant: bool = False, infer_variance: bool = False):
-        self.__name__ = name
-        self.__constraints__ = constraints
-        self.__bound__ = bound
-        self.__covariant__ = covariant
-        self.__contravariant__ = contravariant
-        self.__infer_variance__ = infer_variance
+    def __init__(self, arg: str, *, module: object = None, owner: object = None,
+                 is_argument: bool = True, is_class: bool = False):
+        if not isinstance(arg, str):
+            err_msg = f"Forward reference must be a string -- got {arg!r}"
+            raise TypeError(err_msg)
+        self.__forward_arg__ = arg
+        self.__forward_module__ = module
+        self.__forward_is_argument__ = is_argument
+        self.__forward_is_class__ = is_class
+        self.__owner__ = owner
 
-    def __repr__(self) -> str:
-        if self.__infer_variance__:
-            prefix = ""
-        elif self.__covariant__:
-            prefix = "+"
-        elif self.__contravariant__:
-            prefix = "-"
-        else:
-            prefix = "~"
-        text = prefix + self.__name__
-        return text
+    def evaluate(self, *, globals: object = None, locals: object = None, type_params: object = None,
+                 owner: object = None, format: object = None) -> object:
+        """
+            Evaluates the reference.
+
+            :param globals: The namespace to evaluate in (default: the module's).
+            :param locals: Extra names.
+
+            :returns: The value the string names.
+        """
+        if globals is None and self.__forward_module__ is not None:
+            import sys
+            module = sys.modules.get(self.__forward_module__)
+            globals = getattr(module, "__dict__", None)
+        if globals is None:
+            globals = {}
+        result = eval(self.__forward_arg__, globals, locals)
+        return result
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ForwardRef):
+            return NotImplemented
+        result = self.__forward_arg__ == other.__forward_arg__ and self.__forward_module__ == other.__forward_module__
+        return result
+
+    def __hash__(self) -> int:
+        result = hash((self.__forward_arg__, self.__forward_module__))
+        return result
 
     def __or__(self, other: object) -> object:
         result = Union[self, other]
@@ -412,100 +416,181 @@ class TypeVar(_Final):
         result = Union[other, self]
         return result
 
-
-class ParamSpecArgs(_Final):
-    def __init__(self, origin: object):
-        self.__origin__ = origin
-
     def __repr__(self) -> str:
-        text = f"{self.__origin__.__name__}.args"
+        extra = "" if self.__forward_module__ is None else f", module={self.__forward_module__!r}"
+        text = f"ForwardRef({self.__forward_arg__!r}{extra})"
         return text
 
 
-class ParamSpecKwargs(_Final):
-    def __init__(self, origin: object):
-        self.__origin__ = origin
-
-    def __repr__(self) -> str:
-        text = f"{self.__origin__.__name__}.kwargs"
-        return text
+ForwardRef.__module__ = "annotationlib"
 
 
-class ParamSpec(_Final):
-    """
-        Parameter specification variable.
-    """
-
-    def __init__(self, name: str, *, bound: object = None, covariant: bool = False,
-                 contravariant: bool = False):
-        self.__name__ = name
-        self.__bound__ = bound
-        self.__covariant__ = covariant
-        self.__contravariant__ = contravariant
-
-    @property
-    def args(self) -> ParamSpecArgs:
-        result = ParamSpecArgs(origin=self)
-        return result
-
-    @property
-    def kwargs(self) -> ParamSpecKwargs:
-        result = ParamSpecKwargs(origin=self)
-        return result
-
-    def __repr__(self) -> str:
-        text = "~" + self.__name__
-        return text
-
-
-class TypeVarTuple(_Final):
-    """
-        Variadic type variable.
-    """
-
-    def __init__(self, name: str):
-        self.__name__ = name
-
-    def __repr__(self) -> str:
-        return self.__name__
-
-    def __iter__(self):
-        yield Unpack[self]
-
-
-AnyStr = TypeVar("AnyStr", str)
+AnyStr = TypeVar("AnyStr", bytes, str)
 Text = str
 
 
-class Generic:
-    """
-        Base class for generic classes: class Box(Generic[T]).
-    """
+# Generic is _typing's (as in CPython); its class hooks call these.
 
-    __slots__ = ()
-    _is_protocol = False
+def _generic_class_getitem(cls: type, params: object) -> _GenericAlias:
+    """
+        cls[params] for a generic class, and Generic[...] or Protocol[...]
+        itself, whose parameters must be distinct type variables.
 
-    @classmethod
-    def __class_getitem__(cls, params: object) -> _GenericAlias:
-        params = _as_tuple(params=params)
-        if cls is Generic or cls is Protocol:
-            for p in params:
-                if not isinstance(p, (TypeVar, ParamSpec, TypeVarTuple)):
-                    err_msg = f"Parameters to {cls.__name__}[...] must all be type variables or parameter specification variables."
-                    raise TypeError(err_msg)
-        result = _GenericAlias(origin=cls, args=params)
+        :param cls: The class.
+        :param params: The subscript.
+
+        :returns: The alias.
+        :raises: TypeError
+    """
+    params = _as_tuple(params=params)
+    if cls is Generic or cls is Protocol:
+        if len(params) == 0:
+            err_msg = f"Parameter list to {cls.__qualname__}[...] cannot be empty"
+            raise TypeError(err_msg)
+        for p in params:
+            if not isinstance(p, (TypeVar, ParamSpec, TypeVarTuple)) and not _is_unpacked_typevartuple(p):
+                err_msg = f"Parameters to {cls.__name__}[...] must all be type variables or parameter specification variables."
+                raise TypeError(err_msg)
+        if len(set(params)) != len(params):
+            err_msg = f"Parameters to {cls.__name__}[...] must all be unique"
+            raise TypeError(err_msg)
+    else:
+        for param in getattr(cls, "__parameters__", ()):
+            prepare = getattr(param, "__typing_prepare_subst__", None)
+            if prepare is not None:
+                params = prepare(cls, params)
+    result = _GenericAlias(origin=cls, args=params)
+    return result
+
+
+def _is_unpacked_typevartuple(x: object) -> bool:
+    """
+        Whether x is *Ts (Unpack[Ts]) for a TypeVarTuple Ts.
+
+        :param x: The object.
+
+        :returns: Whether it is.
+    """
+    if not isinstance(x, _GenericAlias) or x.__origin__ is not Unpack:
+        return False
+    result = len(x.__args__) == 1 and isinstance(x.__args__[0], TypeVarTuple)
+    return result
+
+
+def _generic_init_subclass(cls: type, *args: object, **kwargs: object) -> None:
+    """
+        Generic.__init_subclass__: sets the class's __parameters__ from the
+        type variables of its generic bases (those of Generic[...] when it
+        has one).
+
+        :param cls: The new class.
+
+        :raises: TypeError
+    """
+    super(Generic, cls).__init_subclass__(*args, **kwargs)
+    orig_bases = cls.__dict__.get("__orig_bases__")
+    if orig_bases is None:
+        error = Generic in cls.__bases__ and cls.__name__ != "Protocol"
+    else:
+        error = Generic in orig_bases
+    if error:
+        raise TypeError("Cannot inherit from plain Generic")
+    params = []
+    gvars = None
+    for base in orig_bases or ():
+        if not isinstance(base, _GenericAlias):
+            continue
+        if base.__origin__ is Generic or base.__origin__ is Protocol:
+            if gvars is not None:
+                raise TypeError("Cannot inherit from Generic[...] multiple times.")
+            gvars = base.__parameters__
+        for a in base.__parameters__:
+            if a not in params:
+                params.append(a)
+    if gvars is not None:
+        missing = [p for p in params if p not in gvars]
+        if len(missing) > 0:
+            s_vars = ", ".join(str(t) for t in missing)
+            s_args = ", ".join(str(g) for g in gvars)
+            err_msg = f"Some type variables ({s_vars}) are not listed in Generic[{s_args}]"
+            raise TypeError(err_msg)
+        params = list(gvars)
+    type.__setattr__(cls, "__parameters__", tuple(params))
+    return
+
+
+def _typevar_subst(self: TypeVar, arg: object) -> object:
+    """
+        TypeVar.__typing_subst__: what the type variable becomes.
+
+        :param self: The type variable.
+        :param arg: The argument.
+
+        :returns: arg.
+    """
+    return arg
+
+
+def _paramspec_subst(self: ParamSpec, arg: object) -> object:
+    """
+        ParamSpec.__typing_subst__: a list of types becomes a tuple.
+
+        :param self: The parameter specification.
+        :param arg: The argument.
+
+        :returns: The value.
+    """
+    if isinstance(arg, list):
+        result = tuple(arg)
         return result
+    return arg
 
-    def __init_subclass__(cls, *args: object, **kwargs: object) -> None:
-        super().__init_subclass__(*args, **kwargs)
-        params = []
-        for base in cls.__dict__.get("__orig_bases__", ()):
-            if isinstance(base, _GenericAlias):
-                for a in base.__args__:
-                    if isinstance(a, (TypeVar, ParamSpec)) and a not in params:
-                        params.append(a)
-        type.__setattr__(cls, "__parameters__", tuple(params))
-        return
+
+def _paramspec_prepare_subst(self: ParamSpec, alias: object, args: tuple) -> tuple:
+    """
+        ParamSpec.__typing_prepare_subst__: fills in the default, and takes
+        Z[int, str] as Z[[int, str]] when the alias has only this parameter.
+
+        :param self: The parameter specification.
+        :param alias: The alias being subscripted.
+        :param args: The arguments.
+
+        :returns: The arguments to use.
+        :raises: TypeError
+    """
+    params = alias.__parameters__
+    i = params.index(self)
+    if i == len(args) and self.has_default():
+        args = (*args, self.__default__)
+    if i >= len(args):
+        err_msg = f"Too few arguments for {alias}"
+        raise TypeError(err_msg)
+    if len(params) == 1 and not isinstance(args[0], (tuple, list, ParamSpec)) and args[0] is not Ellipsis:
+        args = (args,)
+    return args
+
+
+def _typevartuple_prepare_subst(self: TypeVarTuple, alias: object, args: tuple) -> tuple:
+    """
+        TypeVarTuple.__typing_prepare_subst__: the arguments that the
+        TypeVarTuple takes are gathered into one tuple.
+
+        :param self: The type variable tuple.
+        :param alias: The alias being subscripted.
+        :param args: The arguments.
+
+        :returns: The arguments to use.
+        :raises: TypeError
+    """
+    params = alias.__parameters__
+    index = params.index(self)
+    left = index
+    right = len(params) - index - 1
+    if left + right > len(args):
+        err_msg = f"Too few arguments for {alias}; actual {len(args)}, expected at least {len(params) - 1}"
+        raise TypeError(err_msg)
+    result = (*args[:left], tuple(args[left:len(args) - right]), *args[len(args) - right:])
+    return result
 
 
 class Protocol(Generic):
@@ -614,15 +699,15 @@ class SupportsComplex(Protocol):
     pass
 
 
-class IO(Generic):
+class IO(Generic[AnyStr]):
     pass
 
 
-class TextIO(IO):
+class TextIO(IO[str]):
     pass
 
 
-class BinaryIO(IO):
+class BinaryIO(IO[bytes]):
     pass
 
 
@@ -744,6 +829,10 @@ class NewType:
         result = Union[self, other]
         return result
 
+    def __ror__(self, other: object) -> object:
+        result = Union[other, self]
+        return result
+
     def __mro_entries__(self, bases: tuple) -> tuple:
         err_msg = f"Cannot subclass an instance of NewType. Perhaps you were looking for: `{self.__name__} = NewType({self.__name__!r}, {self.__name__})`"
         raise TypeError(err_msg)
@@ -759,7 +848,7 @@ def get_origin(tp: object) -> object:
     """
     if isinstance(tp, _AnnotatedAlias):
         return Annotated
-    if isinstance(tp, (_GenericAlias, _BuiltinGenericAlias)):
+    if isinstance(tp, (_GenericAlias, _BuiltinGenericAlias, Union)):
         result = tp.__origin__
         return result
     if tp is Generic:
@@ -777,6 +866,9 @@ def get_args(tp: object) -> tuple:
     """
     if isinstance(tp, _AnnotatedAlias):
         result = (tp.__origin__,) + tp.__metadata__
+        return result
+    if isinstance(tp, Union):
+        result = tp.__args__
         return result
     if isinstance(tp, (_GenericAlias, _BuiltinGenericAlias)):
         args = tp.__args__

@@ -1,13 +1,13 @@
 """
-    Regular expressions, following CPython 3.12's re module. Matching is done
+    Regular expressions, following CPython 3.15's re module. Matching is done
     by loup-python's own engine (src/regex.loup) through the native _regex
-    module; patterns are str only (no bytes).
+    module (see _sre for bytes patterns).
 """
 
 import sys
 
-__all__ = ["match", "fullmatch", "search", "sub", "subn", "split", "findall",
-           "finditer", "compile", "purge", "escape", "error", "Pattern", "Match",
+__all__ = ["prefixmatch", "match", "fullmatch", "search", "sub", "subn", "split", "findall",
+           "finditer", "compile", "purge", "escape", "error", "PatternError", "Pattern", "Match",
            "A", "I", "L", "M", "S", "X", "U", "ASCII", "IGNORECASE", "LOCALE",
            "MULTILINE", "DOTALL", "VERBOSE", "UNICODE", "NOFLAG", "RegexFlag"]
 
@@ -121,6 +121,11 @@ def search(pattern: object, string: str, flags: int = 0) -> object:
     return result
 
 
+def prefixmatch(pattern: object, string: str, flags: int = 0) -> object:
+    result = compile(pattern, flags).prefixmatch(string)
+    return result
+
+
 def match(pattern: object, string: str, flags: int = 0) -> object:
     result = compile(pattern, flags).match(string)
     return result
@@ -163,8 +168,13 @@ def escape(pattern: str) -> str:
     """
         Escapes the characters that are special in patterns.
     """
-    out = ["\\" + ch if ch in _SPECIAL else ch for ch in pattern]
-    result = "".join(out)
+    if isinstance(pattern, str):
+        out = ["\\" + ch if ch in _SPECIAL else ch for ch in pattern]
+        result = "".join(out)
+        return result
+    text = str(pattern, "latin-1")
+    out = ["\\" + ch if ch in _SPECIAL else ch for ch in text]
+    result = "".join(out).encode("latin-1")
     return result
 
 

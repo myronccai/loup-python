@@ -4,8 +4,8 @@
 ## grammar for the supported subset, and runs a scope-analysis pass over every
 ## function body so the runtime knows which names are local.
 
-from lexer import (Token, SyntaxErr, tokenize, decodeEscapes, hexValue,
-    TK_NAME, TK_INT, TK_FLOAT, TK_IMAG, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES,
+from lexer import (Token, SyntaxErr, tokenize, decodeEscapes, hexValue, skipStringLiteral, stringPrefixAt, specEnd,
+    TK_NAME, TK_INT, TK_FLOAT, TK_IMAG, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES, TK_TSTRING, TK_RTSTRING,
     TK_OP, TK_NEWLINE, TK_INDENT, TK_DEDENT, TK_EOF);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
@@ -15,6 +15,7 @@ from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, P
     CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
     COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN,
     PARAM_NORMAL, PARAM_STAR, PARAM_KWONLY, PARAM_DSTAR);
+from strutil import (cleanDoc);
 
 const MAX_INT: int = 9223372036854775807;
 
@@ -532,6 +533,117 @@ pub func makeFuncDef(name: string, params: list[Param], rawBody: list[Stmt], isL
     return fd;
 }
 
+## The kinds of PEP 695 type parameter (lib/_typing.py's _make_type_param
+## takes the same numbers): `T`, `*Ts` and `**P`.
+const TP_VAR: int = 0;
+const TP_TUPLE: int = 1;
+const TP_SPEC: int = 2;
+
+## One parameter of a PEP 695 type parameter list (`[T: int, *Ts, **P = X]`).
+class TypeParamItem {
+    pub let name: string;
+    ## TP_VAR, TP_TUPLE or TP_SPEC.
+    pub let kind: int;
+    ## A TypeVar's bound, or its constraints when constraints is set (the
+    ## bound is a parenthesized tuple).
+    pub let bound: Option[Expr];
+    pub let constraints: bool;
+    pub let dflt: Option[Expr];
+    pub let line: int;
+}
+
+## `.typing.name`: a function of lib/_typing.py, reached through a name no
+## Python code can spell (Interp.intrinsicGlobal).
+func typingHook(name: string, ln: int): Expr {
+    return Expr.Attribute(obj_ = Expr.Name(id_ = ".typing", line_ = ln), name_ = name, line_ = ln);
+}
+
+## A call of `.typing.name` with positional arguments.
+func typingCall(name: string, args: list[Expr], ln: int): Expr {
+    var xs: list[Arg] = [];
+    for (a in args) {
+        xs.push(Arg.Pos(e_ = a));
+    }
+    return Expr.Call(callee_ = typingHook(name, ln), args_ = xs, line_ = ln);
+}
+
+## None, or a function named name that evaluates e: a part of a type
+## parameter or alias that is evaluated on first use.
+func lazyPart(name: string, e: Option[Expr], ln: int): Expr {
+    match e {
+        Some(x) => {
+            let fd = makeFuncDef(name, [], [Stmt.Return(value_ = Some(x), line_ = ln)], true, ln);
+            return Expr.Lambda(fd_ = fd);
+        },
+        None => { return Expr.NoneLit; },
+    }
+}
+
+## The statements of an annotation scope that make its type parameters:
+## `T = .typing._make_type_param("T", kind, bound, constraints, default)`.
+func typeParamStmts(tps: list[TypeParamItem]): list[Stmt] {
+    var out: list[Stmt] = [];
+    for (tp in tps) {
+        var bound: Option[Expr] = None;
+        var constraints: Option[Expr] = None;
+        if (tp.constraints) {
+            constraints = tp.bound;
+        } else {
+            bound = tp.bound;
+        }
+        var dflt = tp.dflt;
+        match tp.dflt {
+            Some(d) => {
+                match d {
+                    # `*Ts = *tuple[int]`: the default is the unpacked value.
+                    Expr.Starred(v) => { dflt = Some(typingCall("_unpack", [v], tp.line)); },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        let made = typingCall("_make_type_param", [Expr.StrLit(s_ = tp.name), Expr.IntLit(v_ = tp.kind),
+            lazyPart(tp.name, bound, tp.line), lazyPart(tp.name, constraints, tp.line), lazyPart(tp.name, dflt, tp.line)],
+            tp.line);
+        out.push(Stmt.Assign(targets_ = [Expr.Name(id_ = tp.name, line_ = tp.line)], value_ = made, line_ = tp.line));
+    }
+    return out;
+}
+
+## The tuple of the type parameters' names, (T, Ts, P).
+func typeParamTuple(tps: list[TypeParamItem], ln: int): Expr {
+    var elts: list[Expr] = [];
+    for (tp in tps) {
+        elts.push(Expr.Name(id_ = tp.name, line_ = ln));
+    }
+    return Expr.TupleLit(elts_ = elts);
+}
+
+## A PEP 695 annotation scope: the implicit function, named
+## `<generic parameters of name>`, that holds the type parameters, called
+## at once with args (the defaults of a generic def, which CPython
+## evaluates outside the scope).
+func annotationScope(name: string, params: list[Param], body: list[Stmt], args: list[Expr], ln: int): Expr {
+    var fd = makeFuncDef(i"<generic parameters of {$ name $}>", params, body, true, ln);
+    safe { fd.setAnnScope(true); }
+    var xs: list[Arg] = [];
+    for (a in args) {
+        xs.push(Arg.Pos(e_ = a));
+    }
+    return Expr.Call(callee_ = Expr.Lambda(fd_ = fd), args_ = xs, line_ = ln);
+}
+
+## value with the decorators applied, the last one first.
+func decorate(decorators: list[Expr], value: Expr, ln: int): Expr {
+    var out = value;
+    var i = decorators.len() - 1;
+    while (i >= 0) {
+        out = Expr.Call(callee_ = decorators[i], args_ = [Arg.Pos(e_ = out)], line_ = ln);
+        i -= 1;
+    }
+    return out;
+}
+
 pub class Parser {
     let toks: list[Token];
     var annNames: list[string] = [];
@@ -545,6 +657,9 @@ pub class Parser {
     var funcDepth: int = 0;
     var classDepth: int = 0;
     var tryDepth: int = 0;
+    ## The qualified name of the scope being parsed, one part per enclosing
+    ## def ("f.<locals>") and class ("C"), for `type` statements.
+    var quals: list[string] = [];
 
     new(toks: list[Token]) {
         this.toks = toks;
@@ -753,6 +868,20 @@ pub class Parser {
         return parts.join(".");
     }
 
+    ## `type` is a soft keyword (PEP 695): a statement starting with it is a
+    ## type alias when a name follows, then `=` or `[`.
+    func isTypeStatement(): bool {
+        if (this.p + 2 >= this.toks.len()) {
+            return false;
+        }
+        let nxt = this.toks[this.p + 1];
+        let after = this.toks[this.p + 2];
+        if (nxt.kind != TK_NAME or this.keywords.contains(nxt.text)) {
+            return false;
+        }
+        return after.kind == TK_OP and (after.text == "=" or after.text == "[");
+    }
+
     ## The token after the current one is the keyword kw.
     func nextIsKw(kw: string): bool {
         if (this.p + 1 >= this.toks.len()) {
@@ -764,6 +893,9 @@ pub class Parser {
 
     modifier func parseSmall(): Stmt {
         let ln = this.line();
+        if (this.atKw("type") and this.isTypeStatement()) {
+            return this.parseTypeAlias(ln);
+        }
         if (this.atKw("lazy") and (this.nextIsKw("import") or this.nextIsKw("from"))) {
             # PEP 810: `lazy` is a soft keyword only before import/from.
             this.advance();
@@ -1385,6 +1517,7 @@ pub class Parser {
     modifier func parseFuncDef(decorators: list[Expr], ln: int, isAsync: bool): Stmt {
         this.advance();
         let name = this.expectName();
+        let tps = this.parseTypeParams();
         this.expect("(");
         this.annNames = [];
         this.annExprs = [];
@@ -1400,9 +1533,34 @@ pub class Parser {
         let annExprs = this.annExprs;
         this.expect(":");
         this.funcDepth += 1;
-        let body = this.parseSuite();
+        this.quals.push(name + ".<locals>");
+        let body = withCleanDoc(this.parseSuite());
+        let popped = this.quals.pop();
         this.funcDepth -= 1;
-        var fd = makeFuncDef(name, params, body, false, ln);
+        # A generic def's defaults are evaluated outside its annotation scope
+        # and passed in as `.defaultN`.
+        var inner: list[Param] = params;
+        var scopeParams: list[Param] = [];
+        var defaults: list[Expr] = [];
+        if (tps.len() > 0) {
+            inner = [];
+            for (p in params) {
+                match p {
+                    Param.P(pn, dflt, pk) => {
+                        match dflt {
+                            Some(d) => {
+                                let hidden = ".default" + defaults.len().to_string();
+                                defaults.push(d);
+                                scopeParams.push(Param.P(name_ = hidden, dflt_ = None, kind_ = PARAM_NORMAL));
+                                inner.push(Param.P(name_ = pn, dflt_ = Some(Expr.Name(id_ = hidden, line_ = ln)), kind_ = pk));
+                            },
+                            None => { inner.push(p); },
+                        }
+                    },
+                }
+            }
+        }
+        var fd = makeFuncDef(name, inner, body, false, ln);
         if (annNames.len() > 0) {
             safe { fd.setAnnotations(annNames, annExprs); }
         }
@@ -1412,7 +1570,105 @@ pub class Parser {
         if (posOnly > 0) {
             safe { fd.setPosOnly(posOnly); }
         }
-        return Stmt.FuncDefS(fd_ = fd, decorators_ = decorators, line_ = ln);
+        if (tps.len() == 0) {
+            return Stmt.FuncDefS(fd_ = fd, decorators_ = decorators, line_ = ln);
+        }
+        # def f[T](...): the annotation scope makes T, then the function
+        # (without binding it), and gives it __type_params__.
+        var sbody = typeParamStmts(tps);
+        let made = typingCall("_set_type_params", [Expr.Lambda(fd_ = fd), typeParamTuple(tps, ln)], ln);
+        sbody.push(Stmt.Return(value_ = Some(made), line_ = ln));
+        let value = decorate(decorators, annotationScope(name, scopeParams, sbody, defaults, ln), ln);
+        return Stmt.Assign(targets_ = [Expr.Name(id_ = name, line_ = ln)], value_ = value, line_ = ln);
+    }
+
+    ## The PEP 695 type parameter list after a def, class or type name
+    ## (`[T: int, *Ts, **P = X]`), or [] when there is none.
+    modifier func parseTypeParams(): list[TypeParamItem] {
+        var out: list[TypeParamItem] = [];
+        if (!this.at("[")) {
+            return out;
+        }
+        let ln = this.line();
+        this.advance();
+        if (this.at("]")) {
+            throw SyntaxErr("Type parameter list cannot be empty", ln);
+        }
+        var seen: set[string] = {};
+        var sawDefault = false;
+        while (!this.at("]")) {
+            let pl = this.line();
+            var kind = TP_VAR;
+            if (this.accept("**")) {
+                kind = TP_SPEC;
+            } else if (this.accept("*")) {
+                kind = TP_TUPLE;
+            }
+            let name = this.expectName();
+            if (seen.contains(name)) {
+                throw SyntaxErr(i"duplicate type parameter '{$ name $}'", pl);
+            }
+            seen.add(name);
+            var bound: Option[Expr] = None;
+            var constraints = false;
+            if (this.accept(":")) {
+                if (kind == TP_TUPLE) {
+                    throw SyntaxErr("cannot use bound with TypeVarTuple", pl);
+                }
+                if (kind == TP_SPEC) {
+                    throw SyntaxErr("cannot use bound with ParamSpec", pl);
+                }
+                let b = this.parseTest();
+                match b {
+                    Expr.TupleLit(_) => { constraints = true; },
+                    _ => {},
+                }
+                bound = Some(b);
+            }
+            var dflt: Option[Expr] = None;
+            if (this.accept("=")) {
+                if (kind == TP_TUPLE and this.accept("*")) {
+                    dflt = Some(Expr.Starred(value_ = this.parseTest()));
+                } else {
+                    dflt = Some(this.parseTest());
+                }
+                sawDefault = true;
+            } else if (sawDefault) {
+                throw SyntaxErr(i"non-default type parameter '{$ name $}' follows default type parameter", pl);
+            }
+            out.push(TypeParamItem(name = name, kind = kind, bound = bound, constraints = constraints, dflt = dflt,
+                line = pl));
+            if (!this.accept(",")) {
+                break;
+            }
+        }
+        this.expect("]");
+        return out;
+    }
+
+    ## `type X[T] = value` (PEP 695): X becomes a TypeAliasType whose value
+    ## is evaluated on first use.
+    modifier func parseTypeAlias(ln: int): Stmt {
+        this.advance();
+        let name = this.expectName();
+        let tps = this.parseTypeParams();
+        this.expect("=");
+        let value = this.parseTest();
+        var parts = this.quals;
+        parts.push(name);
+        let qualname = parts.join(".");
+        let valueFn = lazyPart(name, Some(value), ln);
+        if (tps.len() == 0) {
+            let made = typingCall("_make_alias", [Expr.StrLit(s_ = name), Expr.StrLit(s_ = qualname),
+                Expr.TupleLit(elts_ = []), valueFn], ln);
+            return Stmt.Assign(targets_ = [Expr.Name(id_ = name, line_ = ln)], value_ = made, line_ = ln);
+        }
+        var sbody = typeParamStmts(tps);
+        let made = typingCall("_make_alias", [Expr.StrLit(s_ = name), Expr.StrLit(s_ = qualname),
+            typeParamTuple(tps, ln), valueFn], ln);
+        sbody.push(Stmt.Return(value_ = Some(made), line_ = ln));
+        let scope = annotationScope(name, [], sbody, [], ln);
+        return Stmt.Assign(targets_ = [Expr.Name(id_ = name, line_ = ln)], value_ = scope, line_ = ln);
     }
 
     modifier func parseParams(closer: string, annotations: bool): list[Param] {
@@ -1448,7 +1704,13 @@ pub class Parser {
                 }
                 let name = this.expectName();
                 if (annotations and this.accept(":")) {
-                    let annx = this.parseTest();
+                    # PEP 646: `*args: *Ts` is annotated with Ts unpacked.
+                    let starred = this.at("*");
+                    if (starred) {
+                        this.advance();
+                    }
+                    let base = this.parseTest();
+                    let annx = if (starred) { typingCall("_unpack", [base], this.line()) } else { base };
                     this.annNames.push(name);
                     this.annExprs.push(annx);
                 }
@@ -1488,6 +1750,7 @@ pub class Parser {
     modifier func parseClassDef(decorators: list[Expr], ln: int): Stmt {
         this.advance();
         let name = this.expectName();
+        let tps = this.parseTypeParams();
         var bases: list[Expr] = [];
         var keywords: list[Arg] = [];
         if (this.accept("(")) {
@@ -1502,10 +1765,64 @@ pub class Parser {
         }
         this.expect(":");
         this.classDepth += 1;
-        let body = this.parseSuite();
+        this.quals.push(name);
+        let body = withCleanDoc(this.parseSuite());
+        let popped = this.quals.pop();
         this.classDepth -= 1;
-        let cd = ClassDef(name = name, bases = bases, keywords = keywords, body = body, line = ln);
-        return Stmt.ClassDefS(cd_ = cd, decorators_ = decorators, line_ = ln);
+        if (tps.len() == 0) {
+            let cd = ClassDef(name = name, bases = bases, keywords = keywords, body = body, line = ln);
+            return Stmt.ClassDefS(cd_ = cd, decorators_ = decorators, line_ = ln);
+        }
+        # class C[T](...): the annotation scope makes T, then the class, with
+        # Generic[T] after its bases and __type_params__ in its namespace.
+        let tpName = Expr.Name(id_ = ".type_params", line_ = ln);
+        var cbody: list[Stmt] = [];
+        var k = 0;
+        var placed = false;
+        for (st in body) {
+            var isDoc = false;
+            if (k == 0) {
+                match st {
+                    Stmt.ExprS(e, _) => {
+                        match e {
+                            Expr.StrLit(_) => { isDoc = true; },
+                            _ => {},
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            if (!placed and !isDoc) {
+                cbody.push(Stmt.Assign(targets_ = [Expr.Name(id_ = "__type_params__", line_ = ln)], value_ = tpName,
+                    line_ = ln));
+                placed = true;
+            }
+            cbody.push(st);
+            k += 1;
+        }
+        if (!placed) {
+            cbody.push(Stmt.Assign(targets_ = [Expr.Name(id_ = "__type_params__", line_ = ln)], value_ = tpName,
+                line_ = ln));
+        }
+        var cbases = bases;
+        cbases.push(typingCall("_generic_base", [tpName], ln));
+        let cd = ClassDef(name = name, bases = cbases, keywords = keywords, body = cbody, line = ln);
+        var sbody: list[Stmt] = [];
+        # The class statement binds the name where CPython's does (the
+        # module, or the enclosing function), not in the annotation scope.
+        if (this.funcDepth == 0 and this.classDepth == 0) {
+            sbody.push(Stmt.Global(names_ = [name], line_ = ln));
+        } else if (this.classDepth == 0 or this.quals.len() > 0 and this.quals[this.quals.len() - 1].endsWith(".<locals>")) {
+            sbody.push(Stmt.Nonlocal(names_ = [name], line_ = ln));
+        }
+        for (st in typeParamStmts(tps)) {
+            sbody.push(st);
+        }
+        sbody.push(Stmt.Assign(targets_ = [tpName], value_ = typeParamTuple(tps, ln), line_ = ln));
+        sbody.push(Stmt.ClassDefS(cd_ = cd, decorators_ = [], line_ = ln));
+        sbody.push(Stmt.Return(value_ = Some(Expr.Name(id_ = name, line_ = ln)), line_ = ln));
+        let value = decorate(decorators, annotationScope(name, [], sbody, [], ln), ln);
+        return Stmt.Assign(targets_ = [Expr.Name(id_ = name, line_ = ln)], value_ = value, line_ = ln);
     }
 
     # ----------------------------------------------------------- expressions
@@ -1982,7 +2299,8 @@ pub class Parser {
             this.advance();
             return Expr.ImagLit(f_ = t.text.to_float());
         }
-        if (t.kind == TK_STRING or t.kind == TK_FSTRING or t.kind == TK_RFSTRING or t.kind == TK_BYTES) {
+        if (t.kind == TK_STRING or t.kind == TK_FSTRING or t.kind == TK_RFSTRING or t.kind == TK_BYTES
+            or t.kind == TK_TSTRING or t.kind == TK_RTSTRING) {
             return this.parseStrings();
         }
         if (this.accept("...")) {
@@ -2109,9 +2427,21 @@ pub class Parser {
         var hasF = false;
         var hasBytes = false;
         var hasStr = false;
+        var hasT = false;
+        var tparts: list[Expr] = [];
+        var texts: list[string] = [];
         while (true) {
             let t = this.tok();
-            if (t.kind == TK_STRING) {
+            if (t.kind == TK_TSTRING or t.kind == TK_RTSTRING) {
+                hasT = true;
+                let (tp, tt) = parseFStringText(t.text, t.kind == TK_RTSTRING, t.line);
+                for (part in tp) {
+                    tparts.push(part);
+                }
+                for (x in tt) {
+                    texts.push(x);
+                }
+            } else if (t.kind == TK_STRING) {
                 hasStr = true;
                 plain.push(t.text);
                 parts.push(Expr.StrLit(s_ = t.text));
@@ -2128,6 +2458,12 @@ pub class Parser {
                 break;
             }
             this.advance();
+        }
+        if (hasT and (hasStr or hasBytes)) {
+            throw SyntaxErr("cannot mix t-string literals with string or bytes literals", ln);
+        }
+        if (hasT) {
+            return templateCall(tparts, texts, ln);
         }
         if (hasBytes and hasStr) {
             throw SyntaxErr("cannot mix bytes and nonbytes literals", ln);
@@ -2171,23 +2507,25 @@ pub func parseIntLiteral(text: string): Expr {
 func scanFieldExpr(cs: list[string], start: int): int {
     var i = start;
     var depth = 0;
-    var quote = "";
     while (i < cs.len()) {
         let c = cs[i];
-        if (quote != "") {
-            if (c == "\\") {
-                i += 2;
-                continue;
+        if (c == "'" or c == "\"") {
+            # A string in the expression, which may be an f-string reusing
+            # the outer quote (PEP 701).
+            let e = skipStringLiteral(cs, i, stringPrefixAt(cs, i));
+            if (e < 0) {
+                return cs.len();
             }
-            if (c == quote) {
-                quote = "";
-            }
-            i += 1;
+            i = e;
             continue;
         }
-        if (c == "'" or c == "\"") {
-            quote = c;
-        } else if (c == "(" or c == "[" or c == "{") {
+        if (c == "#") {
+            while (i < cs.len() and cs[i] != "\n") {
+                i += 1;
+            }
+            continue;
+        }
+        if (c == "(" or c == "[" or c == "{") {
             depth += 1;
         } else if (c == ")" or c == "]") {
             depth -= 1;
@@ -2226,7 +2564,54 @@ pub func parseFieldExpression(src: string, line: int): Expr {
 
 ## Splits an f-string body into literal and Formatted parts.
 pub func parseFString(body: string, raw: bool, line: int): list[Expr] {
+    let (parts, _) = parseFStringText(body, raw, line);
+    return parts;
+}
+
+## A template string (PEP 750) from its parsed parts:
+## `.templatelib._make(strings, values, expressions, conversions, specs)`,
+## with a string before, between and after the interpolations. texts holds
+## each interpolation's source text.
+func templateCall(parts: list[Expr], texts: list[string], ln: int): Expr {
+    var strings: list[Expr] = [];
+    var values: list[Expr] = [];
+    var exprs: list[Expr] = [];
+    var convs: list[Expr] = [];
+    var specs: list[Expr] = [];
+    var cur: list[string] = [];
+    var k = 0;
+    for (p in parts) {
+        match p {
+            Expr.StrLit(s) => { cur.push(s); },
+            Expr.Formatted(v, conv, spec) => {
+                strings.push(Expr.StrLit(s_ = cur.join("")));
+                cur = [];
+                values.push(v);
+                exprs.push(Expr.StrLit(s_ = if (k < texts.len()) { texts[k] } else { "" }));
+                k += 1;
+                convs.push(if (conv == "") { Expr.NoneLit } else { Expr.StrLit(s_ = conv) });
+                match spec {
+                    Some(e) => { specs.push(e); },
+                    None => { specs.push(Expr.StrLit(s_ = "")); },
+                }
+            },
+            _ => {},
+        }
+    }
+    strings.push(Expr.StrLit(s_ = cur.join("")));
+    var args: list[Arg] = [];
+    for (group in [strings, values, exprs, convs, specs]) {
+        args.push(Arg.Pos(e_ = Expr.TupleLit(elts_ = group)));
+    }
+    let hook = Expr.Attribute(obj_ = Expr.Name(id_ = ".templatelib", line_ = ln), name_ = "_make", line_ = ln);
+    return Expr.Call(callee_ = hook, args_ = args, line_ = ln);
+}
+
+## parseFString, with the source text of each replacement field's
+## expression (the text before a self-documenting `=`), for t-strings.
+pub func parseFStringText(body: string, raw: bool, line: int): (list[Expr], list[string]) {
     let cs = body.chars();
+    var texts: list[string] = [];
     var parts: list[Expr] = [];
     var lit: list[string] = [];
     var i = 0;
@@ -2288,18 +2673,9 @@ pub func parseFString(body: string, raw: bool, line: int): list[Expr] {
         var spec: Option[Expr] = None;
         if (j < cs.len() and cs[j] == ":") {
             # The format spec runs to the matching '}', and may hold nested fields.
-            var k = j + 1;
-            var depth = 0;
-            while (k < cs.len()) {
-                if (cs[k] == "{") {
-                    depth += 1;
-                } else if (cs[k] == "}") {
-                    if (depth == 0) {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                k += 1;
+            var k = specEnd(cs, j + 1);
+            if (k < 0) {
+                k = cs.len();
             }
             let specBody = cs.slice(j + 1, k).join("");
             spec = Some(Expr.FString(parts_ = parseFString(specBody, raw, line)));
@@ -2312,12 +2688,13 @@ pub func parseFString(body: string, raw: bool, line: int): list[Expr] {
             throw SyntaxErr("f-string: expecting '}'", line);
         }
         parts.push(Expr.Formatted(value_ = value, conv_ = conv, spec_ = spec));
+        texts.push(exprText);
         i = j + 1;
     }
     if (lit.len() > 0) {
         parts.push(literalPart(lit, raw, line));
     }
-    return parts;
+    return (parts, texts);
 }
 
 ## The names a function body uses, for CPython's co_cellvars and
@@ -3112,8 +3489,11 @@ pub class AsyncChecker {
                 this.optExpr(value, ictx, !isGenExp);
             },
             Expr.Lambda(fd) => {
+                # A lambda, or a def the PEP 695 code makes in an annotation
+                # scope (an async one among them).
                 this.params(fd.params, ctx);
-                this.stmts(fd.body, AC_FUNC, false);
+                let inner = if (fd.isAsync) { AC_ASYNC } else { AC_FUNC };
+                this.stmts(fd.body, inner, fd.isAsync and fd.isGen);
             },
             Expr.BinOp(_, l, r, _) => {
                 this.expr(l, ctx, comp);
@@ -3177,12 +3557,59 @@ pub class AsyncChecker {
     }
 }
 
+## body, with its docstring (a first statement that is a string literal)
+## cleaned as CPython 3.13+ stores docstrings.
+pub func withCleanDoc(body: list[Stmt]): list[Stmt] {
+    if (body.len() == 0) {
+        return body;
+    }
+    match body[0] {
+        Stmt.ExprS(e, line) => {
+            match e {
+                Expr.StrLit(doc) => {
+                    let clean = cleanDoc(doc);
+                    if (clean == doc) {
+                        return body;
+                    }
+                    var out: list[Stmt] = [Stmt.ExprS(e_ = Expr.StrLit(s_ = clean), line_ = line)];
+                    var i = 1;
+                    while (i < body.len()) {
+                        out.push(body[i]);
+                        i += 1;
+                    }
+                    return out;
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return body;
+}
+
+## The docstring of a body, if it has one.
+pub func docOf(body: list[Stmt]): Option[string] {
+    if (body.len() == 0) {
+        return None;
+    }
+    match body[0] {
+        Stmt.ExprS(e, _) => {
+            match e {
+                Expr.StrLit(doc) => { return Some(doc); },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return None;
+}
+
 pub func parseProgram(text: string, filename: string): Module {
     let toks = tokenize(text);
     let ps = Parser(toks);
     var body: list[Stmt] = [];
     safe {
-        body = ps.parseModule();
+        body = withCleanDoc(ps.parseModule());
         AsyncChecker().stmts(body, AC_MODULE, false);
     }
     return Module(body = body, filename = filename);

@@ -1,0 +1,125 @@
+CodecInfo utf-8 iso8859-1 utf-16-le cp1252
+<built-in function utf_8_encode> builtin_function_or_method _codecs
+lookup normalizes -> LookupError: unknown encoding: Hello World 
+['hello-world'] Hello_World_x.y
+lookup(3) -> TypeError: lookup() argument must be str, not int 
+lookup() -> TypeError: _codecs.lookup() takes exactly one argument (0 given) 
+embedded null -> ValueError: embedded null character 
+register(3) -> TypeError: argument must be callable 
+b'ABC' abc/memoryview xy/memoryview q/bytes
+b'X' b'ABC' b'HI'
+4-tuples -> TypeError: codec search functions must return 4-tuples 
+not text -> LookupError: 'nontext' is not a text encoding; use codecs.encode() to handle arbitrary codecs 
+not text decode -> LookupError: 'nontext' is not a text encoding; use codecs.decode() to handle arbitrary codecs 
+b'X'
+encoder result -> TypeError: 'badresult' encoder returned 'str' instead of 'bytes'; use codecs.encode() to encode to arbitrary types 
+decoder result -> TypeError: 'badresult' decoder returned 'bytes' instead of 'str'; use codecs.decode() to decode to arbitrary types 
+raises -> ZeroDivisionError: division by zero ["encoding with 'raises' codec failed"]
+unknown -> LookupError: unknown encoding: no-such-codec 
+unregistered -> LookupError: unknown encoding: mine 
+Uryyb Hello
+rot13 str.encode -> LookupError: 'rot13' is not a text encoding; use codecs.encode() to handle arbitrary codecs 
+utf-8 partial -> ('a', 1)
+utf-8 final -> UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 1-2: unexpected end of data 
+utf-8 surrogate -> ('a', 1)
+utf-8 invalid -> UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe2 in position 1: invalid continuation byte 
+utf-8 keyword -> TypeError: _codecs.utf_8_decode() takes no keyword arguments 
+utf-8 no args -> TypeError: utf_8_decode expected at least 1 argument, got 0 
+utf-8 bytes -> TypeError: utf_8_encode() argument 1 must be str, not bytes 
+utf-8 errors -> TypeError: utf_8_decode() argument 2 must be str or None, not int 
+utf-16 -> UnicodeDecodeError: 'utf-16-le' codec can't decode byte 0x62 in position 4: truncated data 
+utf-16 partial -> ('a', 4)
+utf-16 ex -> ('a', 4, 1)
+utf-16 surrogate -> ('', 0)
+utf-16 be -> (b'\x00a\x00b', 2)
+utf-16 byteorder -> TypeError: 'str' object cannot be interpreted as an integer 
+utf-32 ex -> ('a', 8, 1)
+utf-32 range -> UnicodeDecodeError: 'utf-32-le' codec can't decode bytes in position 0-3: code point not in range(0x110000) 
+utf-7 encode -> (b'a+-b+IKw--c+AH4AXA\n !+2D3eAA-', 12)
+utf-7 decode -> UnicodeDecodeError: 'utf7' codec can't decode bytes in position 10-15: partial character in shift sequence 
+utf-7 partial -> ('', 0)
+utf-7 round trip -> ('x😀y€', 15)
+ascii replace -> ('a�b', 3)
+latin-1 xml -> (b'a&#8364;b', 3)
+readbuffer -> (b'ab', 2)
+charmap table -> ('a�', 2)
+charmap dict -> UnicodeDecodeError: 'charmap' codec can't decode byte 0x01 in position 1: character maps to <undefined> 
+charmap range -> TypeError: character mapping must be in range(0x110000) 
+charmap encode -> (b'\x01\x02\x02', 3)
+charmap unmapped ? -> UnicodeEncodeError: 'charmap' codec can't encode character '\x62' in position 1: character maps to <undefined> 
+charmap value -> TypeError: character mapping must return integer, bytes or None, not str 
+EncodingMap 335 {97: 0, 98: 1, 99: 2}
+escape encode -> (b'a\\\'b"c\\\\\\t\\n\\r\\x00\\x7f\\x80\\xff ~', 15)
+escape decode -> (b'a\nAAz', 14)
+escape bad -> (b'?', 3)
+escape strict -> ValueError: invalid \x escape at position 2 
+escape trailing -> ValueError: Trailing \ in string 
+unicode_escape encode -> (b'a\'"\\\\\\t\\xe9\\u20ac\\U0001f600', 8)
+unicode_escape decode -> ('a€😀é\né', 24)
+unicode_escape short -> UnicodeDecodeError: 'unicodeescape' codec can't decode bytes in position 0-3: truncated \uXXXX escape 
+unicode_escape partial -> ('', 0)
+unicode_escape replace -> ('\\x5c\\x78\\x34g', 4)
+raw decode -> ('a€\\n\\\\u20ac', 16)
+raw encode -> (b'a\\\xe9\\u20ac\\U0001f600', 5)
+b'\\u20ac' € b'+IKw-'
+b'x\x80' €Ÿ b'\x80'
+cp1252 decode -> UnicodeDecodeError: 'charmap' codec can't decode byte 0x81 in position 1: character maps to <undefined> ["decoding with 'cp1252' codec failed"]
+cp1252 encode -> UnicodeEncodeError: 'charmap' codec can't encode character '\u0100' in position 1: character maps to <undefined> ["encoding with 'cp1252' codec failed"]
+b'&#256;x' b'\\u0100'
+alias note -> UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte ["decoding with 'u8' codec failed"]
+main name -> UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte 
+a<1:2>b<3:4> b'a<1:2>b' a<1:2>
+<2:4> b'\xe9'
+unknown handler -> LookupError: unknown error handler name 'bogus' 
+ok
+bad result -> TypeError: decoding error handler must return (str, int) tuple 
+out of bounds -> IndexError: position 99 from error handler out of bounds 
+?b
+unencodable replacement -> UnicodeEncodeError: 'ascii' codec can't encode character '\u20ac' in position 0: ordinal not in range(128) 
+register_error(3) -> TypeError: register_error() argument 1 must be str, not int 
+handler not callable -> TypeError: handler must be callable 
+True False
+unregister builtin -> ValueError: cannot un-register built-in error handler 'strict' 
+lookup_error -> LookupError: unknown error handler name 'nope' 
+strict strict_errors builtin_function_or_method True
+ encode -> UnicodeEncodeError: 'ascii' codec can't encode characters in position 1-2: bad 
+ decode -> UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 1-2: bad 
+ translate -> UnicodeTranslateError: can't translate characters in position 1-2: bad 
+ str -> TypeError: codec must pass exception instance 
+ignore ignore_errors builtin_function_or_method True
+ encode -> ('', 3)
+ decode -> ('', 3)
+ translate -> ('', 3)
+ str -> TypeError: don't know how to handle str in error callback 
+replace replace_errors builtin_function_or_method True
+ encode -> ('??', 3)
+ decode -> ('�', 3)
+ translate -> ('��', 3)
+ str -> TypeError: don't know how to handle str in error callback 
+xmlcharrefreplace xmlcharrefreplace_errors builtin_function_or_method True
+ encode -> ('&#233;&#8364;', 3)
+ decode -> TypeError: don't know how to handle UnicodeDecodeError in error callback 
+ translate -> TypeError: don't know how to handle UnicodeTranslateError in error callback 
+ str -> TypeError: don't know how to handle str in error callback 
+backslashreplace backslashreplace_errors builtin_function_or_method True
+ encode -> ('\\xe9\\u20ac', 3)
+ decode -> ('\\xff\\xfe', 3)
+ translate -> ('\\xe9\\u20ac', 3)
+ str -> TypeError: don't know how to handle str in error callback 
+'utf-8' codec can't decode byte 0xff in position 1: r bytes bytearray(b'a\xffb')
+'utf-8' codec can't decode bytes in position 0-2: changed
+can't translate character '\xe9' in position 1: r None aé True
+'x' codec can't encode characters in position 0--1: r 'x' codec can't decode bytes in position 5-8: r
+five arguments -> TypeError: function takes exactly 5 arguments (1 given) 
+object type -> TypeError: argument 2 must be str, not int 
+bytes object -> TypeError: a bytes-like object is required, not 'str' 
+encoding None -> TypeError: argument 1 must be str, not None 
+['a', '', '€!'] ''
+['', '', 'ab']
+b'\xff\xfea\x00' b'b\x00'
+['€'] [b'\xef\xbb\xbfa', b'\xe2\x82\xac']
+'héllo\n' 'w€rld\n'
+b'\xef\xbb\xbf' b'\xff\xfe' hi
+UnboundLocalError
+encodings.utf_8 encodings encodings.ascii
+--- exit 0

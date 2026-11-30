@@ -203,6 +203,11 @@ pub class FuncDef {
     pub var isAsync: bool = false;
     ## How many leading parameters are positional-only (before `/`).
     pub var posOnly: int = 0;
+    ## A PEP 695 annotation scope (the implicit function the parser makes
+    ## for `def f[T]`, `class C[T]` and `type X = ...`): the functions and
+    ## classes defined in it take their qualified name from the scope that
+    ## holds it, as if it were not there.
+    pub var annScope: bool = false;
     ## 0 = no code object made yet, k > 0 = Interp.funcCodes[k - 1].
     pub var codeIdx: int = 0;
 
@@ -225,6 +230,10 @@ pub class FuncDef {
 
     pub modifier func setPosOnly(n: int): void {
         this.posOnly = n;
+    }
+
+    pub modifier func setAnnScope(b: bool): void {
+        this.annScope = b;
     }
 
     pub modifier func setCodeIdx(k: int): void {

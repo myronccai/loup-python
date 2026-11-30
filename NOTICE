@@ -59,7 +59,39 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
      same names and type names);
    - abc's ABCMeta, ported from CPython's pure-Python _py_abc;
    - _sre, written in Python after the API of CPython's C module of that
-     name, over loup-python's own regular-expression engine.
+     name, over loup-python's own regular-expression engine;
+   - _weakref and _thread, written in Python after the APIs of CPython's C
+     modules of those names;
+   - weakref's WeakMethod, KeyedRef, WeakValueDictionary,
+     WeakKeyDictionary, WeakSet and finalize follow Lib/weakref.py and
+     Lib/_weakrefset.py, and atexit follows the API of Modules/atexitmodule.c;
+   - posix, errno and _collections, written in Python after the APIs of
+     CPython's C modules of those names (errno's Darwin values are those
+     CPython 3.15 reports on macOS; posix's stat_result and structures
+     follow Modules/posixmodule.c); union types (types.UnionType) and
+     sentinel follow Objects/unionobject.c and Python 3.15's sentinel
+     builtin; docstrings are cleaned as Python/compile.c's
+     _PyCompile_CleanDoc does;
+   - _codecs, written in Python after Modules/_codecsmodule.c and the
+     codec and error-handler registries of Python/codecs.c, with its UTF-7,
+     charmap and escape codecs following Objects/unicodeobject.c and
+     Objects/bytesobject.c;
+   - _typing, written in Python after Modules/_typingmodule.c and
+     Objects/typevarobject.c (TypeVar, ParamSpec, TypeVarTuple,
+     TypeAliasType, NoDefault and Generic, with their docstrings and
+     messages), and typing's _generic_class_getitem,
+     _generic_init_subclass and substitution hooks, adapted from
+     Lib/typing.py; the PEP 695 annotation scopes follow
+     Python/codegen.c;
+   - posix's file descriptor calls follow Modules/posixmodule.c, and
+     their emulation under `loup run` (_emulatedfds) is new code;
+   - _templatelib, written in Python after Objects/templateobject.c and
+     Objects/interpolationobject.c (Template and Interpolation, with their
+     messages);
+   - _ast, whose node table (class names, fields, attributes, field types
+     and docstrings) tools/gen_ast.py takes from CPython 3.15's _ast
+     (Parser/Python.asdl), with the node behavior of Python/Python-ast.c
+     written in Python.
 
    They were rewritten or adapted to the parts of the language and runtime
    loup-python supports:
@@ -73,6 +105,13 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
 3. The test expectations (tests/expected/) are the output of CPython 3.15
    running the test scripts in tests/cases/.
 
-The standard-library plan (specs/stdlib-plan.md) will add Python 3.15's
-Lib/ sources unmodified. They will keep their own notices, and this summary
-will be updated when they are added.
+The standard-library plan (specs/stdlib-plan.md) adds Python 3.15's Lib/
+sources unmodified. They keep their own notices. Those added so far:
+   - Lib/stat.py (lib/stat.py);
+   - Lib/string/templatelib.py (lib/string/templatelib.py);
+   - Lib/codecs.py (lib/codecs.py);
+   - Lib/encodings/: __init__.py, aliases.py, ascii.py, charmap.py,
+     cp1252.py, latin_1.py, punycode.py, raw_unicode_escape.py, rot_13.py,
+     undefined.py, unicode_escape.py, utf_7.py, utf_8.py, utf_8_sig.py,
+     utf_16.py, utf_16_be.py, utf_16_le.py, utf_32.py, utf_32_be.py and
+     utf_32_le.py (lib/encodings/).

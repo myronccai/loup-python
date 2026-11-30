@@ -8,7 +8,7 @@
 ## (calling Python functions, builtin dispatch, generators) are stubs here and
 ## are overridden there.
 
-from values import (Value, vget, OK_SCOPED, ExtObject, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
+from values import (Value, vget, OK_PYWRAP, OK_SCOPED, ExtObject, PyList, PyTuple, PyDict, PySet, Scope, PyFunction,
     PyBuiltin, PyClass, PyInstance, PyMethod, PyModule, PyRange, PyIter, PySlice,
     PyWrapper, PySuper, PyGen, BigInt,
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
@@ -17,9 +17,9 @@ from values import (Value, vget, OK_SCOPED, ExtObject, PyList, PyTuple, PyDict, 
     BK_STATICMETHOD, BK_CLASSMETHOD, BK_SUPER, BK_GENERATOR, BK_EXCEPTION,
     BK_NOTIMPL, BK_ELLIPSIS, BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED,
     IT_LIST, IT_SEQ, IT_RANGE, IT_ENUM, IT_ZIP, IT_MAP, IT_FILTER, IT_CALLABLE,
-    IT_COUNT, IT_DONE, IT_SENTINEL, WR_STATIC, WR_CLASS, WR_PROPERTY,
+    IT_COUNT, IT_DONE, IT_SENTINEL, IT_LONGRANGE, WR_STATIC, WR_CLASS, WR_PROPERTY,
     BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP, GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, BK_COMPLEX,
-    BK_BYTES, BK_BYTEARRAY, PyByteArray);
+    BK_BYTES, BK_BYTEARRAY, PyByteArray, BK_FROZENDICT, BK_MEMVIEW);
 from bytesutil import (bytesRepr, latin1FromInts, intsFromLatin1, byteHex, escapeCodePoint);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
@@ -162,8 +162,10 @@ pub class PyRuntime {
     ## sys.modules: the registry of loaded modules, shared with Python code.
     pub var sysModules: Option[PyDict] = None;
     pub var methodNames: dict[string, set[string]] = {};
-    pub var frameNames: list[string] = [];
-    pub var frameFiles: list[string] = [];
+    ## What runs in each Python frame: the function (VFunc), the generator
+    ## (VGen) or the module (VModule). Tracebacks take each frame's name and
+    ## file from it, and sys._getframe() builds frame objects from it.
+    pub var frameFns: list[Value] = [];
     pub var frameLines: list[int] = [];
     ## Line of the innermost frame; frameLines holds each outer frame's line
     ## as saved when it made its call.
@@ -298,6 +300,16 @@ pub class PyRuntime {
         return Value.VNone;
     }
 
+    ## sys._getframe(depth) and sys._getframemodulename(depth); `scope` is
+    ## the caller's scope when the call knows it (Interp overrides these).
+    pub safe modifier func sysGetFrame(args: list[Value], scope: Option[Scope]): Value {
+        return this.raiseErr("ValueError", "call stack is not deep enough");
+    }
+
+    pub safe modifier func sysGetFrameModuleName(args: list[Value]): Value {
+        return Value.VNone;
+    }
+
     ## func.__code__ = v (Interp overrides it).
     pub safe modifier func setFuncCode(f: PyFunction, v: Value): void {
         this.typeError("__code__ must be set to a code object");
@@ -405,25 +417,58 @@ pub class PyRuntime {
 
     # ------------------------------------------------------------- frames
 
-    pub safe modifier func pushFrame(name: string, file: string, line: int): void {
-        if (this.frameNames.len() >= this.recursionLimit) {
+    pub safe modifier func pushFrame(runs: Value, line: int): void {
+        if (this.frameLines.len() >= this.recursionLimit) {
             this.raiseErr("RecursionError", "maximum recursion depth exceeded");
         }
         let n = this.frameLines.len();
         if (n > 0) {
             this.frameLines[n - 1] = this.curLine;
         }
-        this.frameNames.push(name);
-        this.frameFiles.push(file);
         this.frameLines.push(line);
+        this.frameFns.push(runs);
         this.curLine = line;
     }
 
+    ## The name frame i shows in a traceback.
+    pub safe modifier func frameNameAt(i: int): string {
+        match this.frameFns[i] {
+            VFunc(f) => { return f.name; },
+            VGen(g) => { return g.name; },
+            _ => { return "<module>"; },
+        }
+    }
+
+    ## The file of frame i.
+    pub safe modifier func frameFileAt(i: int): string {
+        match this.frameFns[i] {
+            VFunc(f) => { return f.filename; },
+            VGen(g) => {
+                match g.code {
+                    Some(c) => { return c.filename; },
+                    None => { return this.mainFile; },
+                }
+            },
+            VModule(m) => {
+                match vget(m.scope.vars, "__file__") {
+                    Some(fv) => {
+                        match fv {
+                            VStr(s) => { return s; },
+                            _ => {},
+                        }
+                    },
+                    None => {},
+                }
+                return "<string>";
+            },
+            _ => { return this.mainFile; },
+        }
+    }
+
     pub safe modifier func popFrame(): void {
-        if (this.frameNames.len() > 0) {
-            this.frameNames.pop();
-            this.frameFiles.pop();
+        if (this.frameLines.len() > 0) {
             this.frameLines.pop();
+            this.frameFns.pop();
         }
         let n = this.frameLines.len();
         if (n > 0) {
@@ -438,9 +483,9 @@ pub class PyRuntime {
     pub safe modifier func traceback(): list[string] {
         var lines: list[string] = [];
         var i = 0;
-        while (i < this.frameNames.len()) {
-            let ln = if (i == this.frameNames.len() - 1) { this.curLine } else { this.frameLines[i] };
-            lines.push(i"  File \"{$ this.frameFiles[i] $}\", line {$ ln $}, in {$ this.frameNames[i] $}");
+        while (i < this.frameLines.len()) {
+            let ln = if (i == this.frameLines.len() - 1) { this.curLine } else { this.frameLines[i] };
+            lines.push(i"  File \"{$ this.frameFileAt(i) $}\", line {$ ln $}, in {$ this.frameNameAt(i) $}");
             i += 1;
         }
         return lines;
@@ -494,6 +539,7 @@ pub class PyRuntime {
         this.mkClass("list", BK_LIST, o);
         this.mkClass("tuple", BK_TUPLE, o);
         this.mkClass("dict", BK_DICT, o);
+        this.mkClass("frozendict", BK_FROZENDICT, o);
         this.mkClass("set", BK_SET, o);
         this.mkClass("frozenset", BK_FROZENSET, o);
         this.mkClass("type", BK_TYPE, o);
@@ -522,7 +568,7 @@ pub class PyRuntime {
         this.mkClass("map", BK_MAP, o);
         this.mkClass("filter", BK_FILTER, o);
         this.mkClass("reversed", BK_REVERSED, o);
-        for (name in ["object", "int", "bool", "float", "complex", "str", "bytes", "bytearray", "list", "tuple", "dict", "set",
+        for (name in ["object", "int", "bool", "float", "complex", "str", "bytes", "bytearray", "list", "tuple", "dict", "frozendict", "set",
             "frozenset", "type", "range", "property", "staticmethod", "classmethod", "super",
             "enumerate", "zip", "map", "filter", "reversed", "slice"]) {
             this.builtinsDict[name] = Value.VClass(o_ = this.types[name]);
@@ -576,6 +622,7 @@ pub class PyRuntime {
         this.excClass("UnicodeError", "ValueError");
         this.excClass("UnicodeDecodeError", "UnicodeError");
         this.excClass("UnicodeEncodeError", "UnicodeError");
+        this.excClass("UnicodeTranslateError", "UnicodeError");
         this.excClass("Warning", "Exception");
         this.excClass("UserWarning", "Warning");
         this.excClass("DeprecationWarning", "Warning");
@@ -658,7 +705,7 @@ pub class PyRuntime {
             VByteArray(_) => "bytearray",
             VList(_) => "list",
             VTuple(_) => "tuple",
-            VDict(_) => "dict",
+            VDict(d) => if (d.frozen) { "frozendict" } else { "dict" },
             VSet(s) => if (s.frozen) { "frozenset" } else { "set" },
             VFunc(_) => "function",
             VBuiltin(_) => "builtin_function_or_method",
@@ -742,6 +789,10 @@ pub class PyRuntime {
                     },
                     None => {},
                 }
+                if (this.isGenericAliasValue(spec)) {
+                    this.typeError("isinstance() argument 2 cannot be a parameterized generic");
+                    return false;
+                }
                 this.typeError("isinstance() arg 2 must be a type, a tuple of types, or a union");
                 return false;
             },
@@ -755,37 +806,77 @@ pub class PyRuntime {
         }
     }
 
-    ## A class, or a typing alias that `|` combines into a union.
-    pub safe modifier func isTypeLike(v: Value): bool {
+    ## A class or None: what `|` on two such operands makes a union of
+    ## (other operands, such as unions and aliases, define __or__ and
+    ## __ror__ themselves).
+    pub safe modifier func isUnionOperand(v: Value): bool {
         match v {
             VClass(_) => { return true; },
-            VInst(o) => {
-                return o.cls.module == "typing" and (o.cls.name == "_GenericAlias" or o.cls.name == "_SpecialForm"
-                    or o.cls.name == "TypeVar" or o.cls.name == "ForwardRef");
-            },
+            VNone => { return true; },
             _ => { return false; },
         }
     }
 
-    ## typing.Union[a, b], through the typing module (Interp overrides it).
+    ## a | b of classes or None: a typing.Union, built by _types (Interp
+    ## overrides it).
     pub safe modifier func unionOf(a: Value, b: Value): Value {
         return this.typeError("unsupported operand type(s) for |");
     }
 
-    ## The members of a union (typing.Union[...] or X | Y), else None.
+    ## a | b as a union when both can be members, else NotImplemented
+    ## (_types._union_or; Interp overrides it).
+    pub safe modifier func unionOr(a: Value, b: Value): Value {
+        return Value.VNotImpl;
+    }
+
+    ## An attribute of a Python function made into a built-in function
+    ## (OK_PYWRAP), whose name is "module.function" or, for one with no
+    ## module (the codec error handlers), "function": CPython's attributes
+    ## of a C function, with the docstring of the Python one.
+    pub safe modifier func wrappedBuiltinAttr(b: PyBuiltin, name: string): Option[Value] {
+        let parts = b.name.split(".");
+        var moduleName = "";
+        if (parts.len() > 1) {
+            moduleName = parts.slice(0, parts.len() - 1).join(".");
+        }
+        if (name == "__qualname__") {
+            return Some(Value.VStr(s_ = parts[parts.len() - 1]));
+        }
+        if (name == "__module__") {
+            if (moduleName == "") {
+                return Some(Value.VNone);
+            }
+            return Some(Value.VStr(s_ = moduleName));
+        }
+        if (name == "__self__") {
+            if (moduleName == "") {
+                return Some(Value.VNone);
+            }
+            return this.loadedModule(moduleName);
+        }
+        if (name == "__doc__") {
+            return this.getAttrOpt(b.selfv, "__doc__");
+        }
+        if (name == "__text_signature__") {
+            return Some(Value.VNone);
+        }
+        return None;
+    }
+
+    ## Calls a function of _codecs, which str.encode and bytes.decode use
+    ## for encodings and error handlers they do not know (Interp overrides
+    ## it).
+    pub safe modifier func codecFallback(fname: string, args: list[Value]): Value {
+        return this.raiseErr("LookupError", "no codec registry");
+    }
+
+    ## The members of a union (X | Y, or typing.Union[X, Y]), else None.
     pub safe modifier func unionArgs(spec: Value): Option[list[Value]] {
         match spec {
             VInst(o) => {
-                if (o.cls.module == "typing" and o.cls.name == "_GenericAlias") {
-                    match this.getAttrOpt(spec, "__origin__") {
-                        Some(origin) => {
-                            if (this.pyRepr(origin) == "typing.Union") {
-                                match this.getAttrOpt(spec, "__args__") {
-                                    Some(args) => { return Some(this.toList(args)); },
-                                    None => {},
-                                }
-                            }
-                        },
+                if (o.cls.name == "Union" and o.cls.module == "typing") {
+                    match this.getAttrOpt(spec, "__args__") {
+                        Some(args) => { return Some(this.toList(args)); },
                         None => {},
                     }
                 }
@@ -793,6 +884,15 @@ pub class PyRuntime {
             _ => {},
         }
         return None;
+    }
+
+    ## Whether spec is a subscripted builtin class such as list[int], which
+    ## isinstance and issubclass reject.
+    pub safe modifier func isGenericAliasValue(spec: Value): bool {
+        match spec {
+            VInst(o) => { return o.cls.name == "GenericAlias" and o.cls.module == "types"; },
+            _ => { return false; },
+        }
     }
 
     pub safe modifier func isSubclassSpec(a: Value, spec: Value): bool {
@@ -825,6 +925,21 @@ pub class PyRuntime {
                 return false;
             },
             _ => {
+                match this.unionArgs(spec) {
+                    Some(members) => {
+                        for (x in members) {
+                            if (this.isSubclassSpec(a, x)) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    },
+                    None => {},
+                }
+                if (this.isGenericAliasValue(spec)) {
+                    this.typeError("issubclass() argument 2 cannot be a parameterized generic");
+                    return false;
+                }
                 this.typeError("issubclass() arg 2 must be a class, a tuple of classes, or a union");
                 return false;
             },
@@ -837,7 +952,7 @@ pub class PyRuntime {
         for (k in c.mro) {
             if (k.kind == BK_DICT or k.kind == BK_LIST or k.kind == BK_SET or k.kind == BK_STR
                 or k.kind == BK_INT or k.kind == BK_FLOAT or k.kind == BK_TUPLE or k.kind == BK_BYTES
-                or k.kind == BK_BYTEARRAY) {
+                or k.kind == BK_BYTEARRAY or k.kind == BK_FROZENDICT) {
                 return k.kind;
             }
         }
@@ -956,7 +1071,7 @@ pub class PyRuntime {
                 return this.callValue(w.fnv, [inst], {});
             },
             VBuiltin(b) => {
-                if (!b.bound and b.ownerKind != 0 and b.ownerKind != OK_SCOPED) {
+                if (!b.bound and b.ownerKind != 0 and b.ownerKind != OK_SCOPED and b.ownerKind != OK_PYWRAP) {
                     return this.mkBuiltin(b.name, inst, true, b.ownerKind);
                 }
                 return attr;
@@ -1048,9 +1163,18 @@ pub class PyRuntime {
                 this.typeError("unhashable type: 'list'");
                 return "";
             },
-            VDict(_) => {
-                this.typeError("unhashable type: 'dict'");
-                return "";
+            VDict(d) => {
+                if (!d.frozen) {
+                    this.typeError("unhashable type: 'dict'");
+                    return "";
+                }
+                # A frozendict hashes as the set of its items.
+                var items: list[string] = [];
+                for (slot in d.liveSlots()) {
+                    items.push(this.hashKey(this.mkTuple([d.keys[slot], d.vals[slot]])));
+                }
+                items.sort(func(a: string, b: string): int { return a.compareTo(b); });
+                return "F" + str(items.len()) + "(" + items.join("") + ")";
             },
             VInst(o) => {
                 match this.userMethod(o.cls, "__hash__") {
@@ -1085,7 +1209,8 @@ pub class PyRuntime {
                     VNone => {},
                     _ => {
                         let nk = this.nativeBaseKind(o.cls);
-                        if (nk != BK_INT and nk != BK_STR and nk != BK_FLOAT and nk != BK_TUPLE and nk != BK_BYTES) {
+                        if (nk != BK_INT and nk != BK_STR and nk != BK_FLOAT and nk != BK_TUPLE and nk != BK_BYTES
+                                and nk != BK_FROZENDICT) {
                             this.typeError(i"unhashable type: '{$ o.cls.name $}'");
                         }
                         return this.hashKey(o.native);
@@ -1179,7 +1304,9 @@ pub class PyRuntime {
                             _ => {},
                         }
                         match this.callValueBound(h, v, []) {
-                            VInt(n) => { return pyHashInt(n); },
+                            # A result that fits is the hash as it is (-1
+                            # is reserved); a bigger one is hashed as an int.
+                            VInt(n) => { return if (n == -1) { -2 } else { n }; },
                             VBool(b) => { return if (b) { 1 } else { 0 }; },
                             VBig(b) => { return pyHashBig(b); },
                             _ => {
@@ -2059,6 +2186,9 @@ pub class PyRuntime {
                             for (slot in y.liveSlots()) {
                                 this.dictSet(edits: d, y.keys[slot], y.vals[slot]);
                             }
+                            if (x.frozen) {
+                                d.markFrozen();
+                            }
                             return Value.VDict(o_ = d);
                         }
                     },
@@ -2195,9 +2325,9 @@ pub class PyRuntime {
         if (changed) {
             return this.binop(op, na, nb);
         }
-        if (op == OP_BITOR and (this.isTypeLike(a) or this.isTypeLike(b))
-                and (this.isTypeLike(a) or this.isNoneValue(a)) and (this.isTypeLike(b) or this.isNoneValue(b))) {
-            # PEP 604: X | Y of types is typing.Union[X, Y] (one type since 3.14).
+        if (op == OP_BITOR and this.isUnionOperand(a) and this.isUnionOperand(b)
+                and !(this.isNoneValue(a) and this.isNoneValue(b))) {
+            # PEP 604: X | Y of classes is a typing.Union (one type since 3.14).
             return this.unionOf(a, b);
         }
         let ta = this.typeName(a);
@@ -2295,7 +2425,7 @@ pub class PyRuntime {
                 }
             },
             VDict(dd) => {
-                if (op == OP_BITOR) {
+                if (op == OP_BITOR and !dd.frozen) {
                     var d = dd;
                     match b {
                         VDict(other) => {
@@ -2308,7 +2438,7 @@ pub class PyRuntime {
                     }
                 }
             },
-            VInst(_) => {
+            VInst(o) => {
                 match this.instUserMethod(a, "__i" + opDunder(op) + "__") {
                     Some(m) => {
                         let r = this.callValueBound(m, a, [b]);
@@ -2318,6 +2448,22 @@ pub class PyRuntime {
                         }
                     },
                     None => {},
+                }
+                # A subclass of a mutable builtin (class Bag(list)) changes
+                # its own value in place and stays the same object.
+                var inPlace = false;
+                match o.native {
+                    VList(_) => { inPlace = op == OP_ADD or op == OP_MUL; },
+                    VByteArray(_) => { inPlace = op == OP_ADD or op == OP_MUL; },
+                    VDict(nd) => { inPlace = op == OP_BITOR and !nd.frozen; },
+                    VSet(st) => {
+                        inPlace = !st.frozen and (op == OP_BITOR or op == OP_BITAND or op == OP_BITXOR or op == OP_SUB);
+                    },
+                    _ => {},
+                }
+                if (inPlace) {
+                    this.inplaceOpSlow(op, o.native, this.nativeOf(b));
+                    return a;
                 }
             },
             _ => {},
@@ -2414,7 +2560,12 @@ pub class PyRuntime {
             VTuple(t) => { return t.items.len() > 0; },
             VDict(d) => { return d.size > 0; },
             VSet(s) => { return s.d.size > 0; },
-            VRange(r) => { return r.length() > 0; },
+            VRange(r) => {
+                if (r.isLong) {
+                    return !this.pyEq(this.rangeLenValue(r), Value.VInt(i_ = 0));
+                }
+                return r.length() > 0;
+            },
             VBig(b) => { return b.sign != 0; },
             VInst(o) => {
                 match this.userMethod(o.cls, "__bool__") {
@@ -2606,6 +2757,9 @@ pub class PyRuntime {
             VRange(x) => {
                 match b {
                     VRange(y) => {
+                        if (x.isLong or y.isLong) {
+                            return this.longRangeEq(x, y);
+                        }
                         let lx = x.length();
                         if (lx != y.length()) { return false; }
                         if (lx == 0) { return true; }
@@ -3020,6 +3174,12 @@ pub class PyRuntime {
                 } finally {
                     this.reprActive.remove(d.id);
                 }
+                if (d.frozen) {
+                    if (parts.len() == 0) {
+                        return "frozendict()";
+                    }
+                    return "frozendict({" + parts.join(", ") + "})";
+                }
                 return "{" + parts.join(", ") + "}";
             },
             VSet(s) => {
@@ -3039,6 +3199,13 @@ pub class PyRuntime {
                 return "{" + parts.join(", ") + "}";
             },
             VRange(r) => {
+                if (r.isLong) {
+                    let (a, b, c) = this.rangeBounds(r);
+                    if (this.pyEq(c, Value.VInt(i_ = 1))) {
+                        return "range(" + this.pyRepr(a) + ", " + this.pyRepr(b) + ")";
+                    }
+                    return "range(" + this.pyRepr(a) + ", " + this.pyRepr(b) + ", " + this.pyRepr(c) + ")";
+                }
                 if (r.step == 1) {
                     return i"range({$ r.start $}, {$ r.stop $})";
                 }
@@ -3089,6 +3256,23 @@ pub class PyRuntime {
                     VByteArray(b) => {
                         # bytearray's repr names the subclass: BA(b'...').
                         return o.cls.name + "(" + bytesRepr(latin1FromInts(b.data)) + ")";
+                    },
+                    VDict(fd) => {
+                        if (fd.frozen) {
+                            # So does frozendict's: FD({'a': 1}).
+                            let inner = this.pyRepr(o.native);
+                            return o.cls.name + inner.slice(10);
+                        }
+                        return this.pyRepr(o.native);
+                    },
+                    VSet(st) => {
+                        # And set's and frozenset's: Tags({2}), Tags().
+                        let inner = this.pyRepr(o.native);
+                        let skip = if (st.frozen) { 9 } else { 3 };
+                        if (inner.startsWith("{")) {
+                            return o.cls.name + "(" + inner + ")";
+                        }
+                        return o.cls.name + inner.slice(skip);
                     },
                     _ => { return this.pyRepr(o.native); },
                 }
@@ -3161,16 +3345,92 @@ pub class PyRuntime {
     ## Sets an exception's args, and for UnicodeDecodeError and
     ## UnicodeEncodeError (encoding, object, start, end, reason) the
     ## attributes of the same names.
+    ## The class OSError(errno, strerror, ...) makes: the subclass CPython
+    ## picks for the errno (FileNotFoundError for ENOENT, ...) when c is
+    ## OSError itself, else c.
+    pub safe modifier func osErrorClassFor(c: PyClass, args: list[Value]): PyClass {
+        if (!c.isExc or args.len() < 2 or args.len() > 5 or c.id != this.types["OSError"].id) {
+            return c;
+        }
+        match args[0] {
+            VInt(code) => {
+                let sub = this.errnoSubclass(code);
+                if (sub != "OSError") {
+                    return this.types[sub];
+                }
+            },
+            _ => {},
+        }
+        return c;
+    }
+
+    ## The OSError subclass CPython uses for an errno value, or "OSError"
+    ## (Builtins overrides it with the platform's errno values).
+    pub safe modifier func errnoSubclass(code: int): string {
+        return "OSError";
+    }
+
     pub safe modifier func initExcArgs(o: PyInstance, args: list[Value]): void {
         o.setAttr("args", this.mkTuple(args));
-        if (args.len() == 5 and (this.isSubclass(o.cls, this.types["UnicodeDecodeError"])
-                or this.isSubclass(o.cls, this.types["UnicodeEncodeError"]))) {
-            o.setAttr("encoding", args[0]);
-            o.setAttr("object", args[1]);
-            o.setAttr("start", args[2]);
-            o.setAttr("end", args[3]);
-            o.setAttr("reason", args[4]);
+        if (args.len() >= 2 and args.len() <= 5 and this.isSubclass(o.cls, this.types["OSError"])) {
+            # OSError(errno, strerror[, filename[, winerror[, filename2]]]):
+            # when a filename is given, args keeps the first two, as in
+            # CPython.
+            o.setAttr("errno", args[0]);
+            o.setAttr("strerror", args[1]);
+            o.setAttr("filename", if (args.len() >= 3) { args[2] } else { Value.VNone });
+            o.setAttr("filename2", if (args.len() == 5) { args[4] } else { Value.VNone });
+            if (args.len() > 2 and !this.isNoneValue(args[2])) {
+                o.setAttr("args", this.mkTuple([args[0], args[1]]));
+            }
+            return;
         }
+        let decoding = this.isSubclass(o.cls, this.types["UnicodeDecodeError"]);
+        let translating = this.isSubclass(o.cls, this.types["UnicodeTranslateError"]);
+        if (decoding or translating or this.isSubclass(o.cls, this.types["UnicodeEncodeError"])) {
+            this.initUnicodeError(o, args, decoding, translating);
+        }
+    }
+
+    ## Raises CPython's TypeError when an argument is not a str.
+    pub safe modifier func requireStr(v: Value, what: string): void {
+        if (!this.isInstanceOf(v, this.types["str"])) {
+            let shown = if (this.isNoneValue(v)) { "None" } else { this.typeName(v) };
+            this.typeError(i"{$ what $} must be str, not {$ shown $}");
+        }
+    }
+
+    ## UnicodeEncodeError(encoding, object, start, end, reason),
+    ## UnicodeDecodeError (the same, object bytes-like) and
+    ## UnicodeTranslateError(object, start, end, reason): the attributes
+    ## of those names, checked as CPython checks them (encoding is None
+    ## for UnicodeTranslateError).
+    pub safe modifier func initUnicodeError(o: PyInstance, args: list[Value], decoding: bool, translating: bool): void {
+        let want = if (translating) { 4 } else { 5 };
+        if (args.len() != want) {
+            this.typeError(i"function takes exactly {$ want $} arguments ({$ args.len() $} given)");
+        }
+        let first = if (translating) { 0 } else { 1 };
+        if (!translating) {
+            this.requireStr(args[0], "argument 1");
+        }
+        var obj = args[first];
+        if (decoding) {
+            match this.bytesLike(obj) {
+                Some(b) => { obj = Value.VBytes(b_ = b); },
+                None => { this.typeError(i"a bytes-like object is required, not '{$ this.typeName(obj) $}'"); },
+            }
+        } else {
+            this.requireStr(obj, i"argument {$ first + 1 $}");
+        }
+        let start = this.toIndex(args[first + 1]);
+        let end = this.toIndex(args[first + 2]);
+        this.requireStr(args[first + 3], i"argument {$ first + 4 $}");
+        o.setAttr("encoding", if (translating) { Value.VNone } else { args[0] });
+        o.setAttr("object", obj);
+        o.setAttr("start", Value.VInt(i_ = start));
+        o.setAttr("end", Value.VInt(i_ = end));
+        o.setAttr("reason", args[first + 3]);
     }
 
     ## A codec error raised by str.encode or bytes.decode.
@@ -3181,22 +3441,25 @@ pub class PyRuntime {
         return this.raiseValue(Value.VInst(o_ = inst));
     }
 
-    ## str() of a UnicodeDecodeError or UnicodeEncodeError made with its
-    ## five arguments, as CPython words it.
-    pub safe modifier func codecErrorStr(v: Value, args: list[Value]): Option[string] {
-        if (args.len() != 5) {
-            return None;
-        }
+    ## str() of a UnicodeEncodeError, UnicodeDecodeError or
+    ## UnicodeTranslateError, from its attributes as CPython words it (None
+    ## when it has no object, as when __init__ was not run).
+    pub safe modifier func codecErrorStr(v: Value): Option[string] {
         let decoding = this.excIs(v, "UnicodeDecodeError");
-        if (!decoding and !this.excIs(v, "UnicodeEncodeError")) {
+        let translating = this.excIs(v, "UnicodeTranslateError");
+        if (!decoding and !translating and !this.excIs(v, "UnicodeEncodeError")) {
             return None;
         }
-        let codec = this.pyStr(args[0]);
-        let reason = this.pyStr(args[4]);
-        let start = this.toIndex(args[2]);
-        let end = this.toIndex(args[3]);
+        let obj = this.getAttrOpt(v, "object") ?? Value.VNone;
+        if (this.isNoneValue(obj)) {
+            return None;
+        }
+        let start = this.toIndex(this.getAttrOpt(v, "start") ?? Value.VInt(i_ = 0));
+        let end = this.toIndex(this.getAttrOpt(v, "end") ?? Value.VInt(i_ = 0));
+        let reason = this.pyStr(this.getAttrOpt(v, "reason") ?? Value.VStr(s_ = ""));
         if (decoding) {
-            match this.bytesLike(args[1]) {
+            let codec = this.pyStr(this.getAttrOpt(v, "encoding") ?? Value.VStr(s_ = ""));
+            match this.bytesLike(obj) {
                 Some(s) => {
                     if (end == start + 1 and start >= 0 and start < s.len()) {
                         let b = codeOf(s.slice(start, start + 1));
@@ -3207,29 +3470,34 @@ pub class PyRuntime {
                 None => { return None; },
             }
         }
-        match args[1] {
+        let prefix = if (translating) { "can't translate" } else {
+            "'" + this.pyStr(this.getAttrOpt(v, "encoding") ?? Value.VStr(s_ = "")) + "' codec can't encode"
+        };
+        match obj {
             VStr(s) => {
                 if (end == start + 1 and start >= 0 and start < s.len()) {
                     let n = codeOf(s.slice(start, start + 1));
                     let shown = if (n < 256) { "\\x" + byteHex(n) } else { escapeCodePoint(n) };
-                    return Some(i"'{$ codec $}' codec can't encode character '{$ shown $}' in position {$ start $}: {$ reason $}");
+                    return Some(i"{$ prefix $} character '{$ shown $}' in position {$ start $}: {$ reason $}");
                 }
-                return Some(i"'{$ codec $}' codec can't encode characters in position {$ start $}-{$ end - 1 $}: {$ reason $}");
+                return Some(i"{$ prefix $} characters in position {$ start $}-{$ end - 1 $}: {$ reason $}");
             },
             _ => { return None; },
         }
     }
 
     pub safe modifier func excStr(v: Value): string {
+        match this.osErrorStr(v) {
+            Some(text) => { return text; },
+            None => {},
+        }
         let args = this.excArgs(v);
         if (args.len() == 0) {
             return "";
         }
-        if (args.len() == 5) {
-            match this.codecErrorStr(v, args) {
-                Some(text) => { return text; },
-                None => {},
-            }
+        match this.codecErrorStr(v) {
+            Some(text) => { return text; },
+            None => {},
         }
         if (args.len() == 1) {
             if (this.excIs(v, "KeyError")) {
@@ -3238,6 +3506,41 @@ pub class PyRuntime {
             return this.pyStr(args[0]);
         }
         return this.pyRepr(this.mkTuple(args));
+    }
+
+    ## str() of an OSError made with an errno: "[Errno N] text", with
+    ## ": 'filename'" and " -> 'filename2'" when they were given.
+    pub safe modifier func osErrorStr(v: Value): Option[string] {
+        let o = match v {
+            VInst(x) => x,
+            _ => { return None; },
+        };
+        if (!o.cls.isExc or !this.isSubclass(o.cls, this.types["OSError"])) {
+            return None;
+        }
+        let errno = vget(o.attrs, "errno") ?? Value.VNone;
+        let strerror = vget(o.attrs, "strerror") ?? Value.VNone;
+        let filename = vget(o.attrs, "filename") ?? Value.VNone;
+        let filename2 = vget(o.attrs, "filename2") ?? Value.VNone;
+        let head = i"[Errno {$ this.pyStr(errno) $}] {$ this.pyStr(strerror) $}";
+        match filename {
+            VNone => {},
+            _ => {
+                match filename2 {
+                    VNone => { return Some(head + ": " + this.pyRepr(filename)); },
+                    _ => { return Some(head + ": " + this.pyRepr(filename) + " -> " + this.pyRepr(filename2)); },
+                }
+            },
+        }
+        match errno {
+            VNone => { return None; },
+            _ => {},
+        }
+        match strerror {
+            VNone => { return None; },
+            _ => {},
+        }
+        return Some(head);
     }
 
     pub safe modifier func pyStr(v: Value): string {
@@ -3269,10 +3572,19 @@ pub class PyRuntime {
                         None => {},
                     }
                 }
+                var reprOnly = false;
+                match o.native {
+                    VDict(nd) => { reprOnly = nd.frozen; },
+                    VSet(_) => { reprOnly = true; },
+                    _ => {},
+                }
                 match o.native {
                     VNone => {},
                     VByteArray(_) => {},
                     _ => {
+                        if (reprOnly) {
+                            return this.pyRepr(v);
+                        }
                         match this.userMethod(o.cls, "__repr__") {
                             Some(_) => {},
                             None => { return this.pyStr(o.native); },
@@ -3798,6 +4110,9 @@ pub class PyRuntime {
             VBytes(s) => { return Some(s); },
             VByteArray(b) => { return Some(latin1FromInts(b.data)); },
             VInst(o) => {
+                if (o.cls.kind == BK_MEMVIEW) {
+                    return Some(this.memViewBytes(o));
+                }
                 match o.native {
                     VBytes(s) => { return Some(s); },
                     VByteArray(b) => { return Some(latin1FromInts(b.data)); },
@@ -3808,6 +4123,74 @@ pub class PyRuntime {
         }
         return None;
     }
+
+    # ---------------------------------------------------------- memoryview
+
+    ## An int attribute of a memoryview's state.
+    pub safe modifier func memViewInt(o: PyInstance, key: string): int {
+        match vget(o.attrs, key) {
+            Some(v) => {
+                match v {
+                    VInt(n) => { return n; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return 0;
+    }
+
+    ## Raises CPython's error for a released view.
+    pub safe modifier func memViewLive(o: PyInstance): void {
+        if (this.truthy(vget(o.attrs, "_mv_released") ?? Value.VBool(b_ = false))) {
+            this.raiseErr("ValueError", "operation forbidden on released memoryview object");
+        }
+    }
+
+    ## The bytes a memoryview shows (its source's, from start by step).
+    pub safe modifier func memViewBytes(o: PyInstance): string {
+        this.memViewLive(o);
+        let start = this.memViewInt(o, "_mv_start");
+        let n = this.memViewInt(o, "_mv_len");
+        let step = this.memViewInt(o, "_mv_step");
+        let src = vget(o.attrs, "obj") ?? Value.VNone;
+        var all = "";
+        match src {
+            VBytes(s) => { all = s; },
+            VByteArray(b) => {
+                var picked: list[int] = [];
+                var k = 0;
+                while (k < n) {
+                    let at = start + k * step;
+                    if (at >= 0 and at < b.data.len()) {
+                        picked.push(b.data[at]);
+                    }
+                    k += 1;
+                }
+                return latin1FromInts(picked);
+            },
+            VInst(so) => {
+                match so.native {
+                    VBytes(s) => { all = s; },
+                    VByteArray(b) => { all = latin1FromInts(b.data); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        if (step == 1) {
+            return all.slice(start, start + n);
+        }
+        let cs = all.chars();
+        var parts: list[string] = [];
+        var k = 0;
+        while (k < n) {
+            parts.push(cs[start + k * step]);
+            k += 1;
+        }
+        return parts.join("");
+    }
+
 
     ## Bytes as a bytes value, or as a new bytearray.
     pub safe modifier func mkBytesLike(s: string, asArray: bool): Value {
@@ -4090,6 +4473,187 @@ pub class PyRuntime {
         o.removeAt(k);
     }
 
+    ## A value as a Python int (VInt or VBig), through __index__.
+    pub safe modifier func intValueOf(v: Value): Value {
+        match v {
+            VInt(_) => { return v; },
+            VBig(_) => { return v; },
+            VBool(b) => { return Value.VInt(i_ = if (b) { 1 } else { 0 }); },
+            _ => {
+                match this.callDunder(v, "__index__", []) {
+                    Some(r) => { return this.intValueOf(r); },
+                    None => {},
+                }
+                let nv = this.nativeOf(v);
+                match nv {
+                    VInt(_) => { return nv; },
+                    VBig(_) => { return nv; },
+                    _ => {},
+                }
+                return this.typeError(i"'{$ this.typeName(v) $}' object cannot be interpreted as an integer");
+            },
+        }
+    }
+
+    # --------------------------------------------------------- long ranges
+
+    ## A range from Python int bounds: the native kind when all fit in 64
+    ## bits, else a long range.
+    pub safe modifier func mkRangeValue(a: Value, b: Value, c: Value): Value {
+        match a {
+            VInt(x) => {
+                match b {
+                    VInt(y) => {
+                        match c {
+                            VInt(z) => { return Value.VRange(o_ = PyRange(this.newId(), x, y, z)); },
+                            _ => {},
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        let r = PyRange(this.newId(), 0, 0, 1);
+        let rr = r;
+        rr.setLong(a, b, c);
+        return Value.VRange(o_ = r);
+    }
+
+    ## A range's start, stop and step as Python ints.
+    pub safe modifier func rangeBounds(r: PyRange): (Value, Value, Value) {
+        if (r.isLong) {
+            return (r.bigStart, r.bigStop, r.bigStep);
+        }
+        return (Value.VInt(i_ = r.start), Value.VInt(i_ = r.stop), Value.VInt(i_ = r.step));
+    }
+
+    ## len(range) as a Python int.
+    pub safe modifier func rangeLenValue(r: PyRange): Value {
+        if (!r.isLong) {
+            return Value.VInt(i_ = r.length());
+        }
+        let (a, b, c) = this.rangeBounds(r);
+        let zero = Value.VInt(i_ = 0);
+        let one = Value.VInt(i_ = 1);
+        if (this.lessThan(zero, c)) {
+            if (!this.lessThan(a, b)) {
+                return zero;
+            }
+            let span = this.binop(OP_SUB, this.binop(OP_SUB, b, a), one);
+            return this.binop(OP_ADD, this.binop(OP_FLOORDIV, span, c), one);
+        }
+        if (!this.lessThan(b, a)) {
+            return zero;
+        }
+        let span = this.binop(OP_SUB, this.binop(OP_SUB, a, b), one);
+        return this.binop(OP_ADD, this.binop(OP_FLOORDIV, span, this.negate(c)), one);
+    }
+
+    ## len(range): CPython's OverflowError when it is past sys.maxsize.
+    pub safe modifier func rangeLen(r: PyRange): int {
+        if (!r.isLong) {
+            return r.length();
+        }
+        match this.rangeLenValue(r) {
+            VInt(n) => { return n; },
+            _ => {
+                this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t");
+                return 0;
+            },
+        }
+    }
+
+    ## An iterator over a long range (or a reversed one).
+    pub safe modifier func longRangeIter(a: Value, b: Value, c: Value): Value {
+        var it = this.mkIter(IT_LONGRANGE);
+        it.setSubs([a, b, c]);
+        it.setTypeName("longrange_iterator");
+        return Value.VIter(o_ = it);
+    }
+
+    ## reversed() of a long range.
+    pub safe modifier func longRangeReversed(r: PyRange): Value {
+        let (a, _b, c) = this.rangeBounds(r);
+        let n = this.rangeLenValue(r);
+        let last = this.binop(OP_ADD, a, this.binop(OP_MUL, this.binop(OP_SUB, n, Value.VInt(i_ = 1)), c));
+        if (this.pyEq(n, Value.VInt(i_ = 0))) {
+            return this.longRangeIter(a, a, Value.VInt(i_ = 1));
+        }
+        return this.longRangeIter(last, this.binop(OP_SUB, a, c), this.negate(c));
+    }
+
+    ## range[i] and range[a:b:c] for a long range.
+    pub safe modifier func longRangeItem(r: PyRange, idx: Value): Value {
+        let (a, _b, c) = this.rangeBounds(r);
+        let n = this.rangeLenValue(r);
+        match idx {
+            VSlice(sl) => {
+                let length = match n {
+                    VInt(k) => k,
+                    _ => {
+                        this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t");
+                        0
+                    },
+                };
+                let (s0, s1, s2) = this.sliceIndices(sl, length);
+                let ns = this.binop(OP_ADD, a, this.binop(OP_MUL, Value.VInt(i_ = s0), c));
+                let ne = this.binop(OP_ADD, a, this.binop(OP_MUL, Value.VInt(i_ = s1), c));
+                return this.mkRangeValue(ns, ne, this.binop(OP_MUL, c, Value.VInt(i_ = s2)));
+            },
+            VInt(_) => {},
+            VBool(_) => {},
+            VBig(_) => {},
+            VInst(_) => {},
+            _ => {
+                return this.typeError(i"range indices must be integers or slices, not {$ this.typeName(idx) $}");
+            },
+        }
+        var i = this.intValueOf(idx);
+        let zero = Value.VInt(i_ = 0);
+        if (this.lessThan(i, zero)) {
+            i = this.binop(OP_ADD, i, n);
+        }
+        if (this.lessThan(i, zero) or !this.lessThan(i, n)) {
+            return this.raiseErr("IndexError", "range object index out of range");
+        }
+        return this.binop(OP_ADD, a, this.binop(OP_MUL, i, c));
+    }
+
+    ## `x in range` for a long range (ints only; other values are not in it).
+    pub safe modifier func longRangeContains(r: PyRange, x: Value): bool {
+        match x {
+            VInt(_) => {},
+            VBool(_) => {},
+            VBig(_) => {},
+            _ => { return false; },
+        }
+        let (a, b, c) = this.rangeBounds(r);
+        let zero = Value.VInt(i_ = 0);
+        let inside = if (this.lessThan(zero, c)) { !this.lessThan(x, a) and this.lessThan(x, b) } else { !this.lessThan(a, x) and this.lessThan(b, x) };
+        if (!inside) {
+            return false;
+        }
+        return this.pyEq(this.binop(OP_MOD, this.binop(OP_SUB, x, a), c), zero);
+    }
+
+    ## range == range when either is long: the same sequence of values.
+    pub safe modifier func longRangeEq(x: PyRange, y: PyRange): bool {
+        let lx = this.rangeLenValue(x);
+        if (!this.pyEq(lx, this.rangeLenValue(y))) {
+            return false;
+        }
+        if (this.pyEq(lx, Value.VInt(i_ = 0))) {
+            return true;
+        }
+        let (xa, _xb, xc) = this.rangeBounds(x);
+        let (ya, _yb, yc) = this.rangeBounds(y);
+        if (!this.pyEq(xa, ya)) {
+            return false;
+        }
+        return this.pyEq(lx, Value.VInt(i_ = 1)) or this.pyEq(xc, yc);
+    }
+
     pub safe modifier func normIndex(i: int, length: int, what: string): int {
         var k = i;
         if (k < 0) {
@@ -4182,6 +4746,9 @@ pub class PyRuntime {
                 }
             },
             VRange(r) => {
+                if (r.isLong) {
+                    return this.longRangeItem(r, idx);
+                }
                 match idx {
                     VSlice(s) => {
                         let n = r.length();
@@ -4259,6 +4826,9 @@ pub class PyRuntime {
                 }
             },
             VDict(dd) => {
+                if (dd.frozen) {
+                    this.typeError("'frozendict' object does not support item assignment");
+                }
                 var d = dd;
                 this.dictSet(edits: d, idx, v);
                 return;
@@ -4376,6 +4946,9 @@ pub class PyRuntime {
                 }
             },
             VDict(dd) => {
+                if (dd.frozen) {
+                    this.typeError("'frozendict' object does not support item deletion");
+                }
                 var d = dd;
                 if (!this.dictDel(edits: d, idx)) {
                     this.raiseKeyError(idx);
@@ -4441,6 +5014,9 @@ pub class PyRuntime {
             VDict(d) => { return this.dictFind(d, item) >= 0; },
             VSet(s) => { return this.dictFind(s.d, item) >= 0; },
             VRange(r) => {
+                if (r.isLong) {
+                    return this.longRangeContains(r, item);
+                }
                 match item {
                     VInt(n) => {
                         if (r.step > 0) {
@@ -4494,7 +5070,7 @@ pub class PyRuntime {
             VTuple(t) => { return t.items.len(); },
             VDict(d) => { return d.size; },
             VSet(s) => { return s.d.size; },
-            VRange(r) => { return r.length(); },
+            VRange(r) => { return this.rangeLen(r); },
             VInst(o) => {
                 match this.userMethod(o.cls, "__len__") {
                     Some(m) => {
@@ -4560,6 +5136,9 @@ pub class PyRuntime {
             VDict(d) => { return this.seqIter(d.liveKeys(), "dict_keyiterator"); },
             VSet(s) => { return this.seqIter(s.d.liveKeys(), "set_iterator"); },
             VRange(r) => {
+                if (r.isLong) {
+                    return this.longRangeIter(r.bigStart, r.bigStop, r.bigStep);
+                }
                 var it = this.mkIter(IT_RANGE);
                 it.setRange(r.start, r.stop, r.step);
                 it.setTypeName("range_iterator");
@@ -4645,6 +5224,18 @@ pub class PyRuntime {
                         return Some(Value.VInt(i_ = cur));
                     }
                     return None;
+                }
+                if (k == IT_LONGRANGE) {
+                    let cur = it.subs[0];
+                    let stop = it.subs[1];
+                    let step = it.subs[2];
+                    let more = if (this.lessThan(Value.VInt(i_ = 0), step)) { this.lessThan(cur, stop) } else { this.lessThan(stop, cur) };
+                    if (!more) {
+                        it.setKind(IT_DONE);
+                        return None;
+                    }
+                    it.setSubs([this.binop(OP_ADD, cur, step), stop, step]);
+                    return Some(cur);
                 }
                 if (k == IT_ENUM) {
                     match this.iterNext(it.subs[0]) {
@@ -4884,7 +5475,21 @@ pub class PyRuntime {
                     None => {},
                 }
                 match ca {
-                    Some(attr) => { return Some(this.bindAttr(attr, v, o.cls)); },
+                    Some(attr) => {
+                        # A class's own __qualname__ (a str) is the class's, not
+                        # its instances': CPython keeps it out of the class
+                        # __dict__.
+                        var ownQualname = false;
+                        if (name == "__qualname__") {
+                            match attr {
+                                VStr(_) => { ownQualname = true; },
+                                _ => {},
+                            }
+                        }
+                        if (!ownQualname) {
+                            return Some(this.bindAttr(attr, v, o.cls));
+                        }
+                    },
                     None => {},
                 }
                 if (o.cls.isExc) {
@@ -5000,6 +5605,10 @@ pub class PyRuntime {
                 }
                 if (name == "__doc__") {
                     return Some(vget(c.attrs, "__doc__") ?? Value.VNone);
+                }
+                if (name == "__type_params__") {
+                    # The class's own (PEP 695), never a base's.
+                    return Some(vget(c.attrs, name) ?? this.mkTuple([]));
                 }
                 if (name == "__new__" and c.kind != BK_USER and c.kind != BK_EXCEPTION and c.kind != BK_OBJECT) {
                     return Some(this.mkBuiltin("__new__", Value.VNone, false, c.kind));
@@ -5207,6 +5816,9 @@ pub class PyRuntime {
                 if (name == "__call__") {
                     return Some(v);
                 }
+                if (name == "__type_params__") {
+                    return Some(vget(f.attrs, name) ?? this.mkTuple([]));
+                }
                 return vget(f.attrs, name);
             },
             VMethod(m) => {
@@ -5218,6 +5830,9 @@ pub class PyRuntime {
                 if (name == "__name__") {
                     let parts = b.name.split(".");
                     return Some(Value.VStr(s_ = parts[parts.len() - 1]));
+                }
+                if (b.ownerKind == OK_PYWRAP) {
+                    return this.wrappedBuiltinAttr(b, name);
                 }
                 if (name == "__qualname__") { return Some(Value.VStr(s_ = b.name)); }
                 if (name == "__self__") { return Some(b.selfv); }
@@ -5247,9 +5862,10 @@ pub class PyRuntime {
                 return this.getAttrOpt(w.fnv, name);
             },
             VRange(r) => {
-                if (name == "start") { return Some(Value.VInt(i_ = r.start)); }
-                if (name == "stop") { return Some(Value.VInt(i_ = r.stop)); }
-                if (name == "step") { return Some(Value.VInt(i_ = r.step)); }
+                let (a, b, c) = this.rangeBounds(r);
+                if (name == "start") { return Some(a); }
+                if (name == "stop") { return Some(b); }
+                if (name == "step") { return Some(c); }
             },
             VSlice(s) => {
                 if (name == "start") { return Some(s.start); }
@@ -5868,7 +6484,7 @@ pub class PyRuntime {
             VByteArray(_) => BK_BYTEARRAY,
             VList(_) => BK_LIST,
             VTuple(_) => BK_TUPLE,
-            VDict(_) => BK_DICT,
+            VDict(d) => if (d.frozen) { BK_FROZENDICT } else { BK_DICT },
             VSet(s) => if (s.frozen) { BK_FROZENSET } else { BK_SET },
             VRange(_) => BK_RANGE,
             VIter(_) => BK_ITER,
@@ -5907,6 +6523,8 @@ pub class PyRuntime {
             36 => "complex",
             37 => "bytes",
             38 => "bytearray",
+            40 => "frozendict",
+            41 => "memoryview",
             18 => "slice",
             11 => "type",
             12 => "NoneType",
@@ -5999,7 +6617,12 @@ pub class PyRuntime {
             },
             VStr(_) => { return this.callBuiltinNamed(name, BK_STR, obj, true, args, kwargs); },
             VList(_) => { return this.callBuiltinNamed(name, BK_LIST, obj, true, args, kwargs); },
-            VDict(_) => { return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs); },
+            VDict(d) => {
+                if (!d.frozen) {
+                    return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs);
+                }
+                return this.callValue(this.getAttr(obj, name), args, kwargs);
+            },
             _ => { return this.callValue(this.getAttr(obj, name), args, kwargs); },
         }
     }
@@ -6107,7 +6730,7 @@ pub class PyRuntime {
             },
             None => {
                 this.checkAbstract(c);
-                let inst = PyInstance(this.newId(), c);
+                let inst = PyInstance(this.newId(), this.osErrorClassFor(c, args));
                 if (c.isExc) {
                     inst.setAttr("args", this.mkTuple(args));
                 }
@@ -6118,6 +6741,8 @@ pub class PyRuntime {
                     inst.setNative(this.mkList([]));
                 } else if (nk == BK_SET) {
                     inst.setNative(this.mkSet(false));
+                } else if (nk == BK_FROZENDICT) {
+                    inst.setNative(this.callBuiltinType(this.types["frozendict"], args, kwargs));
                 } else if (nk != 0) {
                     var nargs: list[Value] = [];
                     if (args.len() > 0) {

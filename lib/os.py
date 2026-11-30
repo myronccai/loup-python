@@ -1,6 +1,12 @@
 """
-    Operating system interfaces, following CPython 3.12's os module for the
-    parts loup-python can provide (POSIX only; no process control or stat).
+    Operating system interfaces, following CPython's os module for the
+    parts loup-python can provide (POSIX only; no process control).
+
+    It is loup-python's own, smaller than CPython's os.py, which takes
+    about 60 ms to import natively. What it does not define itself (stat,
+    the file descriptor calls, the O_* and SEEK_* constants, ...) it takes
+    from posix on first use, through the module's __getattr__, so that
+    `import os` does not load posix (about 14 ms).
 """
 
 import _os
@@ -354,24 +360,49 @@ def system(command: str) -> int:
 
 def cpu_count() -> object:
     """
-        Number of CPUs (unknown here: None).
+        The number of CPUs, or None if it is not known (under `loup run`).
     """
-    return None
+    count = _os.cpu_count()
+    if count <= 0:
+        return None
+    return count
 
 
 def getpid() -> int:
     """
-        Process id (not available: 0).
+        The process id (0 under `loup run`).
     """
-    return 0
+    ids = _os.ids()
+    result = ids[0]
+    return result
 
 
 def strerror(code: int) -> str:
     """
         Message for an errno value.
     """
-    messages = {1: "Operation not permitted", 2: "No such file or directory",
-                13: "Permission denied", 17: "File exists", 20: "Not a directory",
-                21: "Is a directory", 22: "Invalid argument", 66: "Directory not empty"}
-    result = messages.get(code, f"Unknown error {code}")
+    import posix
+    result = posix.strerror(code)
     return result
+
+
+def __getattr__(name: str) -> object:
+    """
+        A public name of posix that os does not define itself, loaded on
+        first use (see the module's notes).
+
+        :param name: The attribute.
+
+        :returns: Its value.
+        :raises: AttributeError
+    """
+    msg = f"module 'os' has no attribute '{name}'"
+    if name.startswith("_"):
+        raise AttributeError(msg)
+    import posix
+    try:
+        value = getattr(posix, name)
+    except AttributeError:
+        raise AttributeError(msg) from None
+    globals()[name] = value
+    return value

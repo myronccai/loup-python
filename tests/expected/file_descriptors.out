@@ -1,0 +1,43 @@
+constants 0 1 2 0 1 2
+int True False True
+write 12 12
+pwrite 2 12
+bytearray 1 memoryview 1
+read b'HEl' b'lo\x00world\xff!?' b''
+seek 10 b'd\xff' b'Ello'
+fstat stat_result 14 14 True
+ftruncate 4 b'HEll'
+hole b'HEll\x00\x00\x00\x00Z'
+inheritable True
+dup True False 9
+shared offset 2 b'll'
+append b'HEll\x00\x00\x00\x00Z++'
+dup2 True b'' True
+truncate 2
+O_TRUNC 0
+pipe 16 b'through' b' the pipe' False
+pipe fstat True
+pipe lseek -> OSError [Errno 29] Illegal seek
+pipe eof b''
+big 256000 0 True
+small after big b'\x00\x01\x02'
+O_EXCL -> FileExistsError [Errno 17] File exists: 'BASE/data.bin'
+missing -> FileNotFoundError [Errno 2] No such file or directory: 'BASE/missing'
+missing bytes -> FileNotFoundError [Errno 2] No such file or directory: b'BASE/missing'
+directory -> IsADirectoryError [Errno 21] Is a directory: 'BASE'
+read closed -> OSError [Errno 9] Bad file descriptor
+close closed -> OSError [Errno 9] Bad file descriptor
+fstat closed -> OSError [Errno 9] Bad file descriptor
+stat closed -> OSError [Errno 9] Bad file descriptor: 999
+lseek closed -> OSError [Errno 9] Bad file descriptor
+dup closed -> OSError [Errno 9] Bad file descriptor
+write str -> TypeError a bytes-like object is required, not 'str'
+read negative -> OSError [Errno 22] Invalid argument
+read str fd -> TypeError 'str' object cannot be interpreted as an integer
+utime both -> ValueError utime: you may specify either 'times' or 'ns' but not both
+utime times -> TypeError utime: 'times' must be either a tuple of two numbers or None
+utime ns -> TypeError 'float' object cannot be interpreted as an integer
+write read-only -> OSError [Errno 9] Bad file descriptor
+straight to descriptor 1
+done
+--- exit 0

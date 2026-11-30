@@ -643,6 +643,12 @@ pub class Compiler {
         }
         match callee {
             Expr.Attribute(objE, name, _) => {
+                if (name == "_getframe") {
+                    # sys._getframe() reads the caller's scope, which
+                    # compiled frames do not have.
+                    this.fail();
+                    return;
+                }
                 this.cExpr(objE);
                 for (x in pos) {
                     this.cExpr(x);

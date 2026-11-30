@@ -4,6 +4,11 @@
     (src/regex.loup, through the native _regex module), which compiles the
     pattern text itself: compile() ignores the SRE code CPython's
     re._compiler produced. Both loup-python's re and CPython's run on it.
+
+    The engine works on text. A bytes pattern, and the bytes-like strings
+    it is used on, are given to it as latin-1 text (one character per byte)
+    with ASCII matching rules, as CPython uses for bytes; the results are
+    bytes again.
 """
 
 import _regex
@@ -103,9 +108,9 @@ def _flags_repr(flags: int) -> str:
     return text
 
 
-class error(Exception):
+class PatternError(Exception):
     """
-        Raised for invalid regular expressions.
+        Raised for invalid regular expressions (re.error before 3.13).
     """
 
     def __init__(self, msg: str, pattern: object = None, pos: object = None):
@@ -115,16 +120,18 @@ class error(Exception):
         self.lineno = None
         self.colno = None
         if pattern is not None and pos is not None:
-            self.lineno = pattern.count("\n", 0, pos) + 1
-            self.colno = pos - pattern.rfind("\n", 0, pos)
-            if "\n" in pattern:
+            newline = "\n" if isinstance(pattern, str) else b"\n"
+            self.lineno = pattern.count(newline, 0, pos) + 1
+            self.colno = pos - pattern.rfind(newline, 0, pos)
+            if newline in pattern:
                 msg = f"{msg} at position {pos} (line {self.lineno}, column {self.colno})"
             else:
                 msg = f"{msg} at position {pos}"
         super().__init__(msg)
 
 
-error.__module__ = "re"
+PatternError.__module__ = "re"
+error = PatternError
 
 
 def _error_class() -> type:
@@ -146,12 +153,16 @@ class Match:
         The result of a successful match.
     """
 
-    def __init__(self, pattern: "Pattern", string: str, pos: int, endpos: int, spans: tuple):
+    def __init__(self, pattern: "Pattern", string: str, pos: int, endpos: int, spans: tuple,
+                 subject: object = None):
         self.re = pattern
         self.string = string
         self.pos = pos
         self.endpos = endpos
         self._spans = spans
+        # What groups are sliced from: the string, or the bytes of a
+        # bytes-like one.
+        self._subject = string if subject is None else subject
 
     def _index(self, group: object) -> int:
         if isinstance(group, int) and not isinstance(group, bool):
@@ -173,7 +184,7 @@ class Match:
         end = self._spans[2 * index + 1]
         if start < 0 or end < 0:
             return default
-        result = self.string[start:end]
+        result = self._subject[start:end]
         return result
 
     def group(self, *groups: object) -> object:
@@ -246,7 +257,11 @@ class Match:
         """
             The template with backslash escapes and group references replaced.
         """
-        parts = _parse_template(template=template, pattern=self.re)
+        if self.re._bytes:
+            text = _template_text(template=template)
+            parts = _parse_template(template=text, pattern=self.re)
+        else:
+            parts = _parse_template(template=template, pattern=self.re)
         result = _expand(parts=parts, match=self)
         return result
 
@@ -355,15 +370,50 @@ def _parse_template(template: str, pattern: "Pattern") -> list:
 
 
 def _expand(parts: list, match: Match) -> str:
+    is_bytes = match.re._bytes
+    empty = b"" if is_bytes else ""
     out = []
     for part in parts:
         if isinstance(part, str):
-            out.append(part)
+            out.append(part.encode("latin-1") if is_bytes else part)
         else:
-            value = match._group(index=part, default="")
+            value = match._group(index=part, default=empty)
             out.append(value)
-    result = "".join(out)
+    result = empty.join(out)
     return result
+
+
+def _template_text(template: object) -> str:
+    """
+        A replacement template for a bytes pattern, as the latin-1 text the
+        template parser reads.
+
+        :param template: The template.
+
+        :returns: The text.
+        :raises: TypeError
+    """
+    if isinstance(template, str):
+        err_msg = "sequence item 0: expected a bytes-like object, str found"
+        raise TypeError(err_msg)
+    result = bytes(template).decode("latin-1")
+    return result
+
+
+def _bytes_flags(flags: int) -> int:
+    """
+        The flags of a bytes pattern, checked as CPython's re does.
+
+        :param flags: The flags given.
+
+        :returns: The flags.
+        :raises: ValueError
+    """
+    if flags & 32:
+        raise ValueError("cannot use UNICODE flag with a bytes pattern")
+    if flags & 4 and flags & 256:
+        raise ValueError("ASCII and LOCALE flags are incompatible")
+    return flags
 
 
 class Pattern:
@@ -372,34 +422,74 @@ class Pattern:
     """
 
     def __init__(self, pattern: str, flags: int):
-        if not isinstance(pattern, str):
+        flags = int(flags)
+        if isinstance(pattern, str):
+            self._bytes = False
+            text = pattern
+            engine_flags = flags
+        elif isinstance(pattern, bytes):
+            self._bytes = True
+            text = pattern.decode("latin-1")
+            # Bytes match by ASCII rules, which LOCALE gets too.
+            engine_flags = (_bytes_flags(flags=flags) & ~4) | 256
+        else:
             err_msg = "first argument must be string or compiled pattern"
             raise TypeError(err_msg)
-        handle = _regex.compile(pattern, int(flags))
+        handle = _regex.compile(text, engine_flags)
         if isinstance(handle, tuple):
             msg, pos = handle
             if pos < 0:
                 raise _error_class()(msg)
             raise _error_class()(msg, pattern, pos)
         groups, groupindex, real_flags = _regex.info(handle)
+        if self._bytes:
+            real_flags = (real_flags & ~(256 | 32)) | (flags & (256 | 4))
         self._handle = handle
         self.pattern = pattern
         self.flags = real_flags
         self.groups = groups
         self.groupindex = groupindex
 
+    def _subject(self, string: object) -> tuple:
+        """
+            The engine's text for a string to match, and what results are
+            sliced from.
+
+            :param string: The str, or bytes-like object for a bytes pattern.
+
+            :returns: (text, subject).
+            :raises: TypeError
+        """
+        if self._bytes:
+            if isinstance(string, str):
+                raise TypeError("cannot use a bytes pattern on a string-like object")
+            if isinstance(string, (bytes, bytearray, memoryview)):
+                data = string if type(string) is bytes else bytes(string)
+                result = (data.decode("latin-1"), data)
+                return result
+        else:
+            if isinstance(string, str):
+                result = (string, string)
+                return result
+            if isinstance(string, (bytes, bytearray, memoryview)):
+                raise TypeError("cannot use a string pattern on a bytes-like object")
+        err_msg = f"expected string or bytes-like object, got '{type(string).__name__}'"
+        raise TypeError(err_msg)
+
     def _exec(self, string: str, pos: int, endpos: int, mode: int, not_empty_at: int) -> object:
-        if not isinstance(string, str):
-            err_msg = f"expected string or bytes-like object, got '{type(string).__name__}'"
-            raise TypeError(err_msg)
-        spans = _regex.exec(self._handle, string, pos, endpos, mode, not_empty_at)
+        if self._bytes or not isinstance(string, str):
+            text, subject = self._subject(string=string)
+        else:
+            text = string
+            subject = string
+        spans = _regex.exec(self._handle, text, pos, endpos, mode, not_empty_at)
         if spans is None:
             return None
         if pos < 0:
             pos = 0
-        if endpos > len(string):
-            endpos = len(string)
-        result = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans)
+        if endpos > len(text):
+            endpos = len(text)
+        result = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans, subject=subject)
         return result
 
     def search(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
@@ -407,6 +497,14 @@ class Pattern:
             First match anywhere in string[pos:endpos], or None.
         """
         result = self._exec(string=string, pos=pos, endpos=endpos, mode=0, not_empty_at=-1)
+        return result
+
+    def prefixmatch(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
+        """
+            Match at the start of string[pos:endpos], or None (3.15's name
+            for match).
+        """
+        result = self._exec(string=string, pos=pos, endpos=endpos, mode=1, not_empty_at=-1)
         return result
 
     def match(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> object:
@@ -423,31 +521,25 @@ class Pattern:
         result = self._exec(string=string, pos=pos, endpos=endpos, mode=2, not_empty_at=-1)
         return result
 
-    def _check_string(self, string: object) -> None:
-        if not isinstance(string, str):
-            err_msg = f"expected string or bytes-like object, got '{type(string).__name__}'"
-            raise TypeError(err_msg)
-        return
-
-    def _scan(self, string: str, pos: int, endpos: int, maxcount: int) -> list:
+    def _scan(self, text: str, pos: int, endpos: int, maxcount: int) -> list:
         """
             Flat span tuples of all non-overlapping matches (native).
         """
-        self._check_string(string=string)
-        spans = _regex.scan(self._handle, string, pos, endpos, maxcount)
+        spans = _regex.scan(self._handle, text, pos, endpos, maxcount)
         return spans
 
     def finditer(self, string: str, pos: int = 0, endpos: int = _MAXSIZE):
         """
             Iterator over all non-overlapping matches.
         """
-        all_spans = self._scan(string=string, pos=pos, endpos=endpos, maxcount=0)
+        text, subject = self._subject(string=string)
+        all_spans = self._scan(text=text, pos=pos, endpos=endpos, maxcount=0)
         if pos < 0:
             pos = 0
-        if endpos > len(string):
-            endpos = len(string)
+        if endpos > len(text):
+            endpos = len(text)
         for spans in all_spans:
-            m = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans)
+            m = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans, subject=subject)
             yield m
 
     def findall(self, string: str, pos: int = 0, endpos: int = _MAXSIZE) -> list:
@@ -455,13 +547,15 @@ class Pattern:
             All non-overlapping matches: strings, or tuples when the pattern
             has several groups.
         """
-        all_spans = self._scan(string=string, pos=pos, endpos=endpos, maxcount=0)
+        text, subject = self._subject(string=string)
+        all_spans = self._scan(text=text, pos=pos, endpos=endpos, maxcount=0)
+        empty = subject[:0]
         ngroups = self.groups
         if ngroups == 0:
-            out = [string[spans[0]:spans[1]] for spans in all_spans]
+            out = [subject[spans[0]:spans[1]] for spans in all_spans]
             return out
         if ngroups == 1:
-            out = [string[spans[2]:spans[3]] if spans[2] >= 0 else "" for spans in all_spans]
+            out = [subject[spans[2]:spans[3]] if spans[2] >= 0 else empty for spans in all_spans]
             return out
         out = []
         for spans in all_spans:
@@ -470,9 +564,9 @@ class Pattern:
                 start = spans[2 * k]
                 end = spans[2 * k + 1]
                 if start >= 0 and end >= 0:
-                    row.append(string[start:end])
+                    row.append(subject[start:end])
                 else:
-                    row.append("")
+                    row.append(empty)
             out.append(tuple(row))
         return out
 
@@ -480,39 +574,45 @@ class Pattern:
         """
             Splits string by the matches, including the groups' text.
         """
+        text, subject = self._subject(string=string)
         if maxsplit < 0:
-            out = [string]
+            out = [subject]
             return out
-        all_spans = self._scan(string=string, pos=0, endpos=_MAXSIZE, maxcount=maxsplit)
+        all_spans = self._scan(text=text, pos=0, endpos=_MAXSIZE, maxcount=maxsplit)
         out = []
         last = 0
         for spans in all_spans:
-            out.append(string[last:spans[0]])
+            out.append(subject[last:spans[0]])
             for k in range(1, self.groups + 1):
                 start = spans[2 * k]
                 end = spans[2 * k + 1]
                 if start >= 0 and end >= 0:
-                    out.append(string[start:end])
+                    out.append(subject[start:end])
                 else:
                     out.append(None)
             last = spans[1]
-        out.append(string[last:])
+        out.append(subject[last:])
         return out
 
     def subn(self, repl: object, string: str, count: int = 0) -> tuple:
         """
             Like sub() but also returns the number of replacements.
         """
+        text, subject = self._subject(string=string)
         if count < 0:
-            result = (string, 0)
+            result = (subject, 0)
             return result
         if not callable(repl):
+            if self._bytes:
+                parts = _parse_template(template=_template_text(template=repl), pattern=self)
+                new_text, done = _regex.subst(self._handle, text, 0, _MAXSIZE, parts, count)
+                result = (new_text.encode("latin-1"), done)
+                return result
             if not isinstance(repl, str):
                 err_msg = f"expected str instance, {type(repl).__name__} found"
                 raise TypeError(err_msg)
             parts = _parse_template(template=repl, pattern=self)
-            self._check_string(string=string)
-            result = _regex.subst(self._handle, string, 0, _MAXSIZE, parts, count)
+            result = _regex.subst(self._handle, text, 0, _MAXSIZE, parts, count)
             return result
         out = []
         last = 0
@@ -521,16 +621,22 @@ class Pattern:
             if count > 0 and done >= count:
                 break
             start, end = m.span()
-            out.append(string[last:start])
+            if start > last:
+                out.append(subject[last:start])
             value = repl(m)
-            if not isinstance(value, str):
+            if self._bytes:
+                if isinstance(value, str):
+                    err_msg = f"sequence item {len(out)}: expected a bytes-like object, str found"
+                    raise TypeError(err_msg)
+                value = bytes(value)
+            elif not isinstance(value, str):
                 err_msg = f"expected str instance, {type(value).__name__} found"
                 raise TypeError(err_msg)
             out.append(value)
             last = end
             done += 1
-        out.append(string[last:])
-        result = ("".join(out), done)
+        out.append(subject[last:])
+        result = (subject[:0].join(out), done)
         return result
 
     def sub(self, repl: object, string: str, count: int = 0) -> str:
@@ -589,6 +695,8 @@ class _Scanner:
         result = next(self._iter, None)
         return result
 
+    prefixmatch = match
+
 
 Pattern.__module__ = "re"
 Match.__module__ = "re"
@@ -632,7 +740,8 @@ class _Template:
             value = match.group(item)
             if value is not None:
                 parts.append(value)
-        result = "".join(parts)
+        empty = b"" if getattr(self.pattern, "_bytes", False) else ""
+        result = empty.join(parts)
         return result
 
 

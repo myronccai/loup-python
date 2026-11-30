@@ -60,20 +60,3 @@ def new_class(name: str, bases: tuple = (), kwds: object = None, exec_body: obje
         exec_body(namespace)
     result = type(name, tuple(bases), namespace)
     return result
-
-
-def __getattr__(name: str) -> object:
-    """
-        UnionType, from _types on first use (see _types.__getattr__).
-
-        :param name: The attribute.
-
-        :returns: Its value.
-        :raises: AttributeError
-    """
-    if name == "UnionType":
-        import _types
-        result = _types.UnionType
-        return result
-    msg = "module 'types' has no attribute '" + name + "'"
-    raise AttributeError(msg)

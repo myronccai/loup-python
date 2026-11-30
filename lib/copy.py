@@ -1,5 +1,5 @@
 """
-    Shallow and deep copy operations, following CPython 3.12's copy module.
+    Shallow and deep copy operations, following CPython 3.15's copy module.
 """
 
 __all__ = ["Error", "copy", "deepcopy", "replace"]
@@ -96,6 +96,78 @@ def _copy_state(source: object, target: object, deep: bool, memo: object) -> Non
     return
 
 
+def _class_reductor(cls: type) -> object:
+    """
+        The __reduce_ex__ or __reduce__ a class defines itself (not
+        object's), which copying then uses as CPython's copy does.
+
+        :param cls: The class.
+
+        :returns: A function of the object returning its reduction, or None.
+    """
+    for klass in cls.__mro__:
+        if klass is object:
+            return None
+        found = klass.__dict__
+        if "__reduce_ex__" in found:
+            method = found["__reduce_ex__"]
+            result = lambda obj: method(obj, 4)
+            return result
+        if "__reduce__" in found:
+            result = found["__reduce__"]
+            return result
+    return None
+
+
+def _reconstruct(x: object, memo: object, func: object, args: tuple, state: object = None,
+                 listiter: object = None, dictiter: object = None) -> object:
+    """
+        Builds a copy from an object's reduction, as CPython's copy does.
+
+        :param x: The original object.
+        :param memo: The deepcopy memo dict (None for a shallow copy).
+        :param func: The reduction's callable.
+        :param args: Its arguments.
+        :param state: State for __setstate__ or the new object's __dict__.
+        :param listiter: Items to append.
+        :param dictiter: Pairs to set.
+
+        :returns: The copy.
+    """
+    deep = memo is not None
+    if deep and args:
+        args = deepcopy(args, memo)
+    y = func(*args)
+    if deep:
+        memo[id(x)] = y
+    if state is not None:
+        if deep:
+            state = deepcopy(state, memo)
+        if hasattr(y, "__setstate__"):
+            y.__setstate__(state)
+        else:
+            slotstate = None
+            if isinstance(state, tuple) and len(state) == 2:
+                state, slotstate = state
+            if state is not None:
+                y.__dict__.update(state)
+            if slotstate is not None:
+                for key, value in slotstate.items():
+                    setattr(y, key, value)
+    if listiter is not None:
+        for item in listiter:
+            if deep:
+                item = deepcopy(item, memo)
+            y.append(item)
+    if dictiter is not None:
+        for key, value in dictiter:
+            if deep:
+                key = deepcopy(key, memo)
+                value = deepcopy(value, memo)
+            y[key] = value
+    return y
+
+
 def copy(x: object) -> object:
     """
         Shallow copy of x.
@@ -110,11 +182,18 @@ def copy(x: object) -> object:
     if cls in (list, dict, set, bytearray):
         result = x.copy()
         return result
-    if cls in (tuple, frozenset):
+    if cls in (tuple, frozenset, frozendict):
         return x
     copier = getattr(cls, "__copy__", None)
     if copier is not None:
         result = copier(x)
+        return result
+    reductor = _class_reductor(cls=cls)
+    if reductor is not None:
+        rv = reductor(x)
+        if isinstance(rv, str):
+            return x
+        result = _reconstruct(x, None, *rv)
         return result
     if isinstance(x, tuple):
         result = cls.__new__(cls, *tuple(x)) if hasattr(cls, "_fields") else cls.__new__(cls, tuple(x))
@@ -169,6 +248,11 @@ def deepcopy(x: object, memo: object = None, _nil: object = None) -> object:
             copied = deepcopy(item, memo)
             result.add(copied)
         return result
+    if cls is frozendict:
+        pairs = [(deepcopy(k, memo), deepcopy(v, memo)) for k, v in x.items()]
+        result = frozendict(pairs)
+        memo[key] = result
+        return result
     if cls is tuple or cls is frozenset:
         items = [deepcopy(item, memo) for item in x]
         same = all(a is b for a, b in zip(items, x))
@@ -181,6 +265,13 @@ def deepcopy(x: object, memo: object = None, _nil: object = None) -> object:
     if copier is not None:
         result = copier(memo)
         memo[key] = result
+        return result
+    reductor = _class_reductor(cls=cls)
+    if reductor is not None:
+        rv = reductor(x)
+        if isinstance(rv, str):
+            return x
+        result = _reconstruct(x, memo, *rv)
         return result
     if isinstance(x, tuple):
         items = [deepcopy(item, memo) for item in x]

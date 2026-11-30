@@ -1,0 +1,36 @@
+<class 'string.templatelib.Template'> string.templatelib Template Template object Interpolation object
+Template(strings=('Hello ', '! ', ' ', ' x=', ' {lit}'), interpolations=(Interpolation('World', 'name', None, ''), Interpolation(3.14159, 'x', None, '.2f'), Interpolation(3.14159, 'x', 'r', ''), Interpolation(3.14159, 'x', 'r', '')))
+('Hello ', '! ', ' ', ' x=', ' {lit}')
+(Interpolation('World', 'name', None, ''), Interpolation(3.14159, 'x', None, '.2f'), Interpolation(3.14159, 'x', 'r', ''), Interpolation(3.14159, 'x', 'r', ''))
+('World', 3.14159, 3.14159, 3.14159)
+['Hello ', Interpolation('World', 'name', None, ''), '! ', Interpolation(3.14159, 'x', None, '.2f'), ' ', Interpolation(3.14159, 'x', 'r', ''), ' x=', Interpolation(3.14159, 'x', 'r', ''), ' {lit}']
+World name None '' Interpolation('World', 'name', None, '') Interpolation
+ x  'x ' ('x = ', '')
+3.14159 >7
+Template(strings=('',), interpolations=()) Template(strings=('', ''), interpolations=(Interpolation('World', 'name', None, ''),)) Template(strings=('ab',), interpolations=()) Template(strings=('a', 'b'), interpolations=(Interpolation('World', 'name', None, ''),))
+Template(strings=('\\d', ''), interpolations=(Interpolation('World', 'name', None, ''),)) Template(strings=('\\d',), interpolations=()) Template(strings=('up',), interpolations=()) Template(strings=('multi\nline ', ''), interpolations=(Interpolation('World', 'name', None, ''),))
+[Interpolation(3.14159, 'x', None, '')] [] ['ab'] [Interpolation('World', 'name', None, ''), Interpolation(3.14159, 'x', None, '')]
+Template(strings=('a', 'b'), interpolations=(Interpolation(1, 'one', None, ''),)) Template(strings=('ab',), interpolations=()) Template(strings=('', ''), interpolations=(Interpolation(1, 'x', None, ''),))
+Template(strings=('', '', ''), interpolations=(Interpolation(1, 'a', None, ''), Interpolation(2, 'b', None, '')))
+Interpolation(5, '', None, '') Interpolation(5, 'e', 'r', '>3')
+3.14159 3.14159 3.14159 '\xe9'
+('value', 'expression', 'conversion', 'format_spec') string.templatelib.Template[int] string.templatelib.Interpolation[int]
+matched World name None ''
+True False
+(('Hello ', '! ', ' ', ' x=', ' {lit}'), (Interpolation('World', 'name', None, ''), Interpolation(3.14159, 'x', None, '.2f'), Interpolation(3.14159, 'x', 'r', ''), Interpolation(3.14159, 'x', 'r', ''))) (<class 'string.templatelib.Interpolation'>, ('World', 'name', None, ''))
+Hello World! 3.14 3.14159  'World'
+template + str -> TypeError can only concatenate string.templatelib.Template (not "str") to string.templatelib.Template
+str + template -> TypeError can only concatenate str (not "string.templatelib.Template") to str
+template + int -> TypeError can only concatenate string.templatelib.Template (not "int") to string.templatelib.Template
+bad arg -> TypeError Template.__new__ *args need to be of type 'str' or 'Interpolation', got int
+bad conversion -> ValueError Interpolation() argument 'conversion' must be one of 's', 'a' or 'r'
+readonly -> AttributeError readonly attribute
+no dict -> AttributeError 'string.templatelib.Template' object has no attribute 'foo' and no __dict__ for setting new attributes
+readonly value -> AttributeError readonly attribute
+subclass -> TypeError type 'string.templatelib.Template' is not an acceptable base type
+convert bad -> ValueError invalid conversion specifier: x
+x = t"a" "b" -> cannot mix t-string literals with string or bytes literals
+x = "a" t"b" -> cannot mix t-string literals with string or bytes literals
+x = t"a" b"b" -> cannot mix t-string literals with string or bytes literals
+x = t"a" f"{1}" -> cannot mix t-string literals with string or bytes literals
+--- exit 0
