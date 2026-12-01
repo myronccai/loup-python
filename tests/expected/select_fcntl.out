@@ -1,0 +1,37 @@
+([], ['w'], [])
+(['r'], ['w'], [])
+[('r', 1), ('w', 4)]
+[('r', 1)]
+unregister twice -> KeyError True
+modify unknown -> FileNotFoundError [Errno 2] No such file or directory
+negative fd -> ValueError file descriptor cannot be a negative integer (-1)
+fd too big -> ValueError filedescriptor out of range in select()
+negative timeout -> ValueError timeout must be non-negative
+not a sequence -> TypeError arguments 1-3 must be sequences
+event mask -> OverflowError Python int too large for C unsigned short
+slept 0.1
+KqueueSelector
+[('r', 'data', 1)]
+[('r', -1, 1), ('w', -2, 1)]
+<select.kevent ident=3 filter=-1 flags=0x1 fflags=0x0 data=0x0 udata=0x0> True True
+changelist -> TypeError changelist must be an iterable of select.kevent objects
+maxevents -> ValueError Length of eventlist must be 0 or positive, got -1
+kq timeout -> ValueError timeout must be positive or None
+closed kqueue -> ValueError I/O operation on closed kqueue object
+True
+True False
+True
+True 1
+fcntl float -> TypeError fcntl() argument 3 must be an integer, a bytes-like object, or a string, not float
+fcntl EBADF -> OSError [Errno 9] Bad file descriptor
+b'/private/etc/hosts'
+lockf -> ValueError unrecognized lockf argument
+terminal size of a pipe -> OSError [Errno 25] Inappropriate ioctl for device
+True 16384
+struct_rusage 16 True True True
+bad resource -> ValueError invalid resource specified
+bad who -> ValueError invalid who parameter
+True
+not a pair -> ValueError expected a tuple of 2 integers
+negative -> ValueError Cannot convert negative int
+--- exit 0

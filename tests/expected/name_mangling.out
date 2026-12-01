@@ -1,0 +1,11 @@
+base child ['_Child__secret']
+base child
+(1, (2,), 3, {'x': 4}) (5, [0, 2, 4], 7, 7) 9 __m ('static', 'static')
+(1, '__Inner', 'C.__Inner') dunder names are not mangled v 11
+(1, [2, 3]) (1, {'z': 2}) posixpath
+{'_C__ann': <class 'int'>} __m C.__m
+['_C__Inner', '_C__ann', '_C__m', '_C__path', '_C__st']
+['__z'] ['_A__w']
+(1, ['_Local__n'])
+False True 3
+--- exit 0

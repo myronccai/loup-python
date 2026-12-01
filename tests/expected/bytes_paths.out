@@ -1,0 +1,17 @@
+b'a/\xc3\xa9' a/é b'x' y
+b'/a/b/c' b'/b' b'/x/y' b'y'
+(b'/x', b'y') (b'f.tar', b'.gz') (b'.rc', b'') (b'', b'//', b'a/b')
+b'a/c' b'.' True False
+b'../b/c' b'/a/b' b'/b'
+b'/no/tilde' b'plain' True
+TypeError Can't mix strings and bytes in path components
+TypeError Can't mix strings and bytes in path components
+TypeError Can't mix strings and bytes in path components
+b'/from/fspath' b'/from' /from/fspath
+True True set here
+True True
+two None three
+False False True
+['/x', '/y'] ['/b1']
+ValueError env cannot contain 'PATH' and b'PATH' keys
+--- exit 0

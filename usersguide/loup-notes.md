@@ -447,18 +447,26 @@ Workarounds (`src/posixnative.loup`):
   transfer is cut back with `ftruncate()` before a short one.
 - `extern native` cannot declare a variadic function, and on Darwin arm64
   a variadic argument goes on the stack, not in the register a fixed
-  parameter uses. So `open(path, flags, mode)` cannot pass its mode:
-  `PosixNative.openFile` makes a file under `umask(0777)` (mode 0,
-  whatever the stack holds), then `fchmod()`s it to `mode & ~umask`. To
-  know whether it made the file, it opens without `O_CREAT` first, then
-  with `O_EXCL`. `fcntl()` and `ioctl()` are only called with requests
-  that take no third argument (`F_GETFD`, `F_GETFL`, `FIOCLEX`,
-  `FIONCLEX`), so `set_blocking()` and `F_DUPFD_CLOEXEC` are out of reach.
+  parameter uses. `fcntl()` and `ioctl()` with a third argument go through
+  the stack-slot declarations of note 30. `open(path, flags, mode)` still
+  uses the older workaround: `PosixNative.openFile` makes a file under
+  `umask(0777)` (mode 0, whatever the stack holds), then `fchmod()`s it to
+  `mode & ~umask`. To know whether it made the file, it opens without
+  `O_CREAT` first, then with `O_EXCL`.
 - The bindings and struct layouts are Darwin's (arm64, 64-bit inodes). A
   Linux build needs `__errno_location()`, `/proc/self/environ` and Linux's
   `struct stat` and `struct utsname`.
 - Under `loup run` every call throws `TypeError` (note 23);
   `PosixNative.available()` is false there, and `_os` falls back to `io.fs`.
+- A forked child shares the scratch file's descriptor, and so its offset,
+  with the parent. `os.fork()` gives the child a scratch file of its own
+  (`PosixNative.detach`). `_posixsubprocess.fork_exec`'s child reads no
+  memory at all until it runs `preexec_fn` (and detaches first): it
+  reports errno to the parent by `write()`ing straight from `__error()`'s
+  address, with a stage byte from a block the parent filled before the
+  fork. The scratch descriptor is close-on-exec, so programs loup-python
+  runs do not inherit it, but it takes descriptor 3: loup-python's
+  descriptors are one higher than CPython's.
 
 ## 27. An `extern` named like a Loup function: wrong target on each lane
 
@@ -520,6 +528,35 @@ before the limit. The crash also showed when `open()` became Python
 (lib/_io.py) while the emulated file descriptors still read files with
 `open()`: each called the other until the stack ran out, and loup-python's
 buffered `sys.stdout` was lost with the process.
+
+Hashing, `repr` and comparing deeply nested containers recurse in Loup
+without Python frames: natively, comparing lists nested 40000 deep
+overflowed the stack. These operations count their own depth
+(`PyRuntime.enterNative`, leaving it in a `finally`) and raise
+`RecursionError` past `NATIVE_DEPTH_LIMIT` (15000), as CPython raises
+it when its C stack runs low.
+
+## 30. Native: a variadic C argument can be passed as the ninth argument
+
+`extern native` declares only fixed parameters, and Darwin arm64 passes a
+variadic argument on the stack, where the callee's `va_arg` reads it,
+while the first eight integer arguments travel in registers. A binding
+declared with six unused `int` parameters after the two fixed ones puts
+the real argument ninth, which the calling convention places in the first
+stack slot, exactly where `va_arg` looks:
+
+```loup
+@symbol("fcntl") extern native "c" func cFcntlArg(fd: int32, cmd: int32, u2: int, u3: int, u4: int,
+    u5: int, u6: int, u7: int, arg: int): int32;
+```
+
+Checked natively with `fcntl(F_SETFL)`, `fcntl(F_DUPFD_CLOEXEC)`, an
+`ioctl()` taking a buffer (`TIOCGWINSZ`) and a three-argument `open()`.
+This depends on Darwin's arm64 convention (on x86-64 and Linux arm64,
+variadic arguments go in registers like fixed ones, and the plain
+declaration would do); `fcntl`, `ioctl`, `F_DUPFD_CLOEXEC` and
+`set_blocking` rely on it (`PosixNative.fcntlInt`, `controlBuffer`,
+`setBlocking`, `reportPipe`).
 
 ## Other Loup facts this code depends on
 

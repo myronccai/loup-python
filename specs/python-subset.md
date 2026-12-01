@@ -215,9 +215,11 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
     - the SyntaxErrors for `await`, `async for`, `async with` and
       asynchronous comprehensions outside an async function, `yield from`
       in one, and `return` with a value in an async generator.
-  - There is no event loop: `asyncio` is not available yet (it needs C
-    modules). Coroutines are driven with `send` and `throw`, or by a
-    scheduler written in Python.
+  - `asyncio` (CPython's, from the library on disk) runs natively on a
+    kqueue event loop: tasks, timers, `gather`, `wait_for`, streams,
+    servers, subprocesses, queues and task groups. `run_in_executor` with
+    the default thread pool raises `RuntimeError` (one thread, deviation
+    29). Under `loup run` there are no sockets, so no event loop.
 - **Exceptions**: the builtin hierarchy (`BaseException` down to
   `ZeroDivisionError`, `FileNotFoundError`, `RecursionError`,
   `ModuleNotFoundError`, …), with `args`, `__cause__`, `__context__`,
@@ -349,8 +351,8 @@ function defined in Python.
 | `random` | Mersenne Twister with CPython's algorithms: `seed`, `random`, `randint`, `randrange`, `choice`, `choices`, `shuffle`, `sample`, `uniform`, `gauss`, distributions, `getrandbits`, `Random` | With int seeds the sequences equal CPython's. With `str` seeds they differ. |
 | `heapq`, `bisect`, `copy`, `abc`, `textwrap`, `__future__` | Complete for normal use | `abc` follows CPython's pure-Python `ABCMeta` (`_py_abc`); its registry and caches hold their classes strongly (no weak references yet). `__future__.annotations` is accepted but annotations stay evaluated. |
 | `types`, `_types` | Every type of CPython 3.15's `types` (from `_types`, as in CPython), `SimpleNamespace`, a read-only `MappingProxyType`, `GenericAlias`, `coroutine`, `new_class`. CPython's own `types.py` imports unmodified over this `_types`. | `FrameType`, `TracebackType`, `CellType` and the C-slot descriptor types have no instances. `resolve_bases`, `prepare_class`, `get_original_bases` and `DynamicClassAttribute` are only in CPython's `types.py`. |
-| `os`, `os.path` | Paths (`posixpath`), `getcwd`, `listdir`, `scandir`, `walk`, `mkdir`, `makedirs`, `remove`, `rmdir`, `rename`, `system`, `getenv`, `environ`, `getpid`, `cpu_count`, and every other public name of `posix` (`stat`, the file descriptor calls, the `O_*` and `SEEK_*` constants, ...), which it loads on first use | loup-python's own, shorter `os`: CPython's `os.py` imports unmodified over `posix` and has the rest (`fdopen`, `makedirs` with `exist_ok`, `get_exec_path`, ...), but takes about 60 ms to import natively against 9 ms. This one has no process control, and its `os.environ` reads variables by name but cannot list them. `expanduser("~user")` is not expanded. |
-| `posix` | What CPython's `os` is built on: `stat`, `lstat`, `stat_result`, `listdir`, `scandir`/`DirEntry`, `mkdir`, `rmdir`, `remove`/`unlink`, `rename`/`replace`, `chdir`, `getcwd`/`getcwdb`, `access`, `chmod`, `umask`, `readlink`, `symlink`, `link`, `environ`, `putenv`/`unsetenv`, `fspath`, `strerror`, `getpid`, `getppid`, the user and group ids, `uname`, `cpu_count`, `urandom`, `times`, `system`, `isatty`, `waitstatus_to_exitcode`, `terminal_size`, file descriptors (`open`, `close`, `closerange`, `read`, `pread`, `write`, `pwrite`, `lseek`, `fstat`, `ftruncate`, `truncate`, `fsync`, `fchmod`, `dup`, `dup2`, `pipe`, `get_inheritable`, `set_inheritable`, `get_blocking`), `utime` and the `F_OK`/`O_*`/`SEEK_*`/`EX_*` constants, with CPython's `OSError` subclasses and errno. | Deviation 31. |
+| `os`, `os.path` | Paths (`posixpath`, for str and bytes), `getcwd`, `listdir`, `scandir`, `walk`, `mkdir`, `makedirs`, `remove`, `rmdir`, `rename`, `system`, `popen`, `fdopen`, `fsencode`, `fsdecode`, `getenv`, `environ` (every variable), `get_exec_path`, the `exec*` and `spawn*` functions (CPython's code), `fork`, `getpid`, `cpu_count`, `process_cpu_count`, and every other public name of `posix` (`stat`, the file descriptor calls, `waitpid`, `kill`, the `O_*` and `SEEK_*` constants, ...), which it loads on first use | loup-python's own, shorter `os`: CPython's `os.py` imports unmodified over `posix` and has the rest (`fwalk`, `makedirs` with `exist_ok`, ...), but takes about 60 ms to import natively against 9 ms. `expanduser("~user")` is not expanded, `islink` is always false and `realpath` does not resolve links. |
+| `posix` | What CPython's `os` is built on: `stat`, `lstat`, `stat_result`, `listdir`, `scandir`/`DirEntry`, `mkdir`, `rmdir`, `remove`/`unlink`, `rename`/`replace`, `chdir`, `getcwd`/`getcwdb`, `access`, `chmod`, `umask`, `readlink`, `symlink`, `link`, `environ`, `putenv`/`unsetenv`, `fspath`, `strerror`, `getpid`, `getppid`, the user and group ids, `uname`, `cpu_count`, `urandom`, `times`, `system`, `isatty`, `waitstatus_to_exitcode`, `terminal_size`, file descriptors (`open`, `close`, `closerange`, `read`, `pread`, `write`, `pwrite`, `lseek`, `fstat`, `ftruncate`, `truncate`, `fsync`, `fchmod`, `dup`, `dup2`, `pipe`, `get_inheritable`, `set_inheritable`, `get_blocking`), `utime`, `set_blocking`, `get_terminal_size`; processes (`fork`, `register_at_fork`, `execv`, `execve`, `_exit`, `waitpid`, `wait`, `kill`, `killpg`, the `W*` functions, `getpgid`, `setpgid`, `getpgrp`, `setpgrp`, `setsid`, `getsid`, `pidfd_open`), and the `F_OK`/`O_*`/`SEEK_*`/`EX_*`/`W*`/`P_*` constants, with CPython's `OSError` subclasses and errno. | Deviation 31. |
 | `errno` | Every name of CPython 3.15's `errno` (Darwin's or Linux's values) and `errorcode` | |
 | `stat` | CPython 3.15's `Lib/stat.py`, unmodified | |
 | `codecs`, `_codecs` | CPython 3.15's `Lib/codecs.py`, unmodified, over loup-python's `_codecs`: `register`/`unregister`/`lookup` with CPython's name normalization and cache, `encode`/`decode`, `register_error`/`lookup_error` and the eight built-in handlers, and every codec function (UTF-8, UTF-7, UTF-16, UTF-32 with byte orders and `final`, ASCII, Latin-1, charmap with `charmap_build`'s `EncodingMap`, the escape codecs, `readbuffer_encode`) with CPython's results, errors and messages. `str.encode` and `bytes.decode` use the registry for encodings they do not convert natively. | Deviations 26 and 34. |
@@ -370,6 +372,13 @@ function defined in Python.
 | `importlib._bootstrap`, `importlib._bootstrap_external` | Stand-ins for importlib's internals with what `py_compile`, `pkgutil`, `pydoc`, `zipimport` and `modulefinder` use: `_load`, `_init_module_attrs`, `_new_module`, the path helpers (`_path_join`, `_path_split`, `_path_stat`, ...), the pyc header helpers (`_classify_pyc`, `_validate_timestamp_pyc`, ...), `_write_atomic`, `_calc_mode`, `_LoaderBasics`, `SourcelessFileLoader`, and importlib.machinery's loaders, finders and suffixes | Deviation 39. Writing or reading a `.pyc` raises `ImportError` (no `marshal`). |
 | `struct`, `_struct` | CPython's `struct.py` over loup-python's `_struct` (lib/_struct.py, after Modules/_struct.c): every format code, 3.15's `F`, `D`, `Zf` and `Zd` included, with native (LP64) and standard sizes and alignment, `pack`, `pack_into`, `unpack`, `unpack_from`, `iter_unpack`, `calcsize`, `Struct`, `error`, `_clearcache`; half floats rounded as `PyFloat_Pack2`, signaling NaNs as `PyFloat_Pack4`; the C module's messages | Slower than C. Buffers are `bytes`, `bytearray` and `memoryview`. |
 | `gc` | The API, with its checks and state: `collect` (runs `gc.callbacks`), `enable`, `disable`, thresholds, debugging flags, `freeze`, `get_stats`, `is_tracked`, `get_referents` | Deviation 45: nothing is collected. |
+| `subprocess`, `_posixsubprocess` | CPython 3.15's `subprocess.py`, unmodified, over loup-python's `_posixsubprocess.fork_exec` (after Modules/_posixsubprocess.c): pipes, `input`, `capture_output`, `cwd`, `env`, `shell`, timeouts, `preexec_fn`, `start_new_session`, `process_group`, `umask`, user and group ids, `pass_fds` and `close_fds`, with CPython's errors for a missing program or directory | Deviation 47. |
+| `select`, `selectors` | `select`, `poll` objects and `kqueue`/`kevent` objects over the C library's calls, with Darwin's constants and CPython's checks; CPython's `selectors` over it (its `DefaultSelector` is `KqueueSelector`, as on macOS) | Under `loup run` every descriptor is ready at once and `kqueue` raises `OSError`. |
+| `fcntl` | `fcntl`, `ioctl` (with mutable buffers), `flock`, `lockf`, Darwin's constants | |
+| `resource` | `getrlimit`, `setrlimit`, `getrusage` (`struct_rusage`), `getpagesize`, the constants, CPython's errors | |
+| `socket`, `_socket` | CPython 3.15's `socket.py`, unmodified, over loup-python's `_socket` (after Modules/socketmodule.c): TCP, UDP and Unix sockets, IPv4 and IPv6 addresses, timeouts and non-blocking mode, `socketpair`, `getaddrinfo`, `getnameinfo`, `gethostbyname`(`_ex`), `gethostbyaddr`, the service, protocol and interface lookups, `inet_aton`/`ntoa`/`pton`/`ntop`, Darwin's constants | Deviation 47. |
+| `asyncio` | CPython 3.15's package, unmodified, on the kqueue event loop (section 2.2) | One thread: `run_in_executor` with the default executor raises `RuntimeError`. |
+| `sys.get_asyncgen_hooks`, `sys.set_asyncgen_hooks` | PEP 525's hooks (lib/_asyncgen.py): `firstiter` is called on an async generator's first step | The `finalizer` is never called (deviation 45). |
 | `sys.monitoring` | PEP 669's API (lib/_monitoring.py): tool ids, `events`, `register_callback`, `set_events`, `set_local_events` and the rest, with CPython's checks and messages | Deviation 42: no event fires. |
 | `time` (calendar side), `_time` | `struct_time`, `gmtime`, `localtime`, `mktime`, `asctime`, `ctime`, `strftime`, `strptime` (CPython's `_strptime`), `timezone`, `altzone`, `daylight`, `tzname`, `tzset`, `thread_time`, `get_clock_info`, in `lib/_time.py`, which `time` loads on first use. `localtime`, `mktime` and `strftime` call the C library. | Under `loup run` local time is UTC and `strftime` is written in Python for the C locale. |
 | `BaseExceptionGroup`, `ExceptionGroup` | Builtins (lib/_exceptiongroup.py, loaded when first named): construction with CPython's checks, `message`, `exceptions`, `split`, `subgroup`, `derive`; `except*` splits them across clauses as CPython does | An uncaught group prints as one line, not as CPython's tree (deviation 1). |
@@ -455,8 +464,10 @@ give the details.
     `replace()` of the function's own code. `co_varnames` lists locals in
     order of first assignment (CPython: first use), so the order can
     differ when a name is read before it is bound.
-23. A class's `__dict__` is a dict copy, not a `mappingproxy`, and private
-    names (`self.__x`) are not mangled.
+23. A class's `__dict__` is a dict copy, not a `mappingproxy`; it has no
+    `__dict__`, `__weakref__` or `__doc__` entries, and keeps
+    `__qualname__`. Private names (`__x` in a class body) are mangled as in
+    CPython.
 24. `globals()` and a module's `__dict__` give a new dict on each call. It
     writes through to the module, but a dict kept from an earlier call does
     not see names bound after it (CPython's is the namespace itself).
@@ -489,11 +500,16 @@ give the details.
     relative path is found from the `PWD` environment variable, and so is
     `os.getcwd()`; `posix.chdir`, `symlink` and `link` raise `OSError`.
     Native builds use the C library.
-31. `posix` has no processes (`fork`, `exec*`, `kill`, `wait*`,
-    `posix_spawn`) or signals, no `set_blocking`, `sendfile`, `chflags`,
-    `chown` or `statvfs`; `dir_fd` raises `NotImplementedError`.
-    `putenv` and `unsetenv` change `os.environ` only, not the environment
-    of programs loup-python runs. Bytes paths must be UTF-8 (deviation 26).
+31. `posix` has no `posix_spawn`, `wait3`, `wait4`, `waitid`, `forkpty`,
+    `nice`, `sendfile`, `chflags`, `chown` or `statvfs`; `dir_fd` raises
+    `NotImplementedError`. `pidfd_open`, which CPython has only on Linux,
+    exists on Darwin too: it is a kqueue that becomes readable when the
+    process exits, which lets asyncio watch child processes without a
+    thread. `os.environ`, `putenv` and `unsetenv` change the environment
+    programs loup-python starts get (subprocess, `os.system`, the exec and
+    spawn functions), not the C library's. Bytes paths must be UTF-8
+    (deviation 26). Processes, `select`, `fcntl`, `resource` and sockets
+    need the C library: under `loup run` they raise `OSError` (ENOSYS).
     Its C library bindings are Darwin's; a Linux build needs others
     (usersguide/loup-notes.md #26). Under `loup run`, `stat` knows a file's
     type and size only (the other fields are 0, and the inode is made from
@@ -572,10 +588,13 @@ give the details.
     39), and `sys.implementation.name` is `loup_python`, so CPython's tests
     marked `@cpython_only` are skipped.
 43. Signals: Python code's handlers run only for signals the program
-    raises itself (`signal.raise_signal`, `signal.pthread_kill` to the main
-    thread). loup-python installs no C handler, so a signal from outside
-    gets the system's default action: Ctrl-C ends the program without a
-    `KeyboardInterrupt`. `alarm`, `pause`, `setitimer` (with a timer) and
+    sends itself (`signal.raise_signal`, `os.kill(os.getpid(), ...)`,
+    `signal.pthread_kill` to the main thread). loup-python installs no C
+    handler, so a signal from outside gets the action the C library has for
+    it: Ctrl-C ends the program without a `KeyboardInterrupt`. `SIG_IGN`
+    and `SIG_DFL` do reach the C library, and SIGPIPE and SIGXFSZ are
+    ignored from the start, as in CPython (a write to a closed pipe raises
+    `BrokenPipeError`). `alarm`, `pause`, `setitimer` (with a timer) and
     `sigwait` raise `NotImplementedError`.
 44. `type.__flags__` has CPython's bits for a plain class (`0x561c` for a
     user class, `0x1502` for a builtin), the subclass bits and
@@ -594,3 +613,13 @@ give the details.
     `SyntaxError` when the generator reaches it, because generators run that
     statement as bytecode. A `try`/`except*` without a `yield` works in a
     generator.
+47. Processes and sockets. `_posixsubprocess.fork_exec` waits until the
+    child has run its program (or failed) before it returns, and writes
+    CPython's error report for subprocess itself; `close_fds` closes the
+    descriptors the parent had open when it was called. `_socket` has no
+    `sendmsg`, `recvmsg`, `sethostname` or `CAPI`, and a socket left open is
+    not closed or warned about when it is garbage (nothing is collected,
+    deviation 45). Descriptor numbers are one higher than CPython's: the
+    scratch file loup-python reads C memory through is descriptor 3
+    (usersguide/loup-notes.md #26). An unhashable `select.kevent` is named
+    `kevent` in the TypeError (CPython: `select.kevent`).

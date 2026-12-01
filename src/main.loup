@@ -34,6 +34,9 @@ func main(): int {
     var pwd = env("PWD") ?? "";
     safe {
         if (it.pn.available()) {
+            # As CPython does: a write to a closed pipe raises
+            # BrokenPipeError instead of ending the process.
+            it.pn.ignoreStartupSignals();
             match it.pn.cwd() {
                 Some(d) => { pwd = d; },
                 None => {},

@@ -493,6 +493,15 @@ pub class PySet {
     pub let id: int;
     pub let d: PyDict;
     pub let frozen: bool;
+    ## A frozenset's dict key (Runtime.hashKeySlow), kept while d.version is
+    ## keyVersion, as CPython keeps a frozenset's hash.
+    pub var keyCache: string = "";
+    pub var keyVersion: int = -1;
+
+    pub modifier func cacheKey(key: string, version: int): void {
+        this.keyCache = key;
+        this.keyVersion = version;
+    }
 
     new(id: int, d: PyDict, frozen: bool) {
         this.id = id;
@@ -1054,6 +1063,8 @@ pub class PyGen {
     ## Async generators: aclose() was called (a later aclose() or athrow()
     ## raises StopAsyncIteration without resuming it, as in CPython).
     pub var agClosed: bool = false;
+    ## Async generators: sys.set_asyncgen_hooks()'s firstiter was called for it.
+    pub var hooksCalled: bool = false;
     ## Step kinds: the coroutine or async generator driven, the value sent or
     ## exception thrown first, whether it is aclose(), the state (0 not
     ## started, 1 running, 2 done), and anext()'s awaitable and default.

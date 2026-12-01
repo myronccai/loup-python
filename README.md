@@ -52,8 +52,8 @@ walker.
   - Generators (`send`, `throw`, `close`, `yield from`), comprehensions and
     generator expressions.
   - Coroutines and async generators: `async def`, `await`, `async for`,
-    `async with`, asynchronous comprehensions, `aiter`/`anext` (no
-    `asyncio` event loop yet).
+    `async with`, asynchronous comprehensions, `aiter`/`anext`, and
+    CPython's `asyncio` on a kqueue event loop (native builds).
   - Exceptions with chaining (`from`, `__cause__`, `__context__`) and
     CPython-style tracebacks.
   - `with`, `match` (structural pattern matching), the walrus operator,
@@ -112,13 +112,17 @@ walker.
   | `heapq`, `bisect`, `copy`, `abc`, `string`, `textwrap` | |
   | `types`, `_types` | Every type of CPython's `types` module; CPython's own `types.py` also imports over this `_types` |
   | `warnings` | Filters, `catch_warnings`, `@deprecated`; CPython's output format and default filters |
-  | `os`, `os.path` (`posixpath`), `io` | Files, directories, file descriptors and environment variables. No process control |
-  | `posix`, `errno`, `stat`, `_collections` | The C modules CPython's own `os` and `collections` are built on (`stat` is CPython's source), so CPython's `os.py` runs unmodified: `stat`, `lstat`, `walk`, `chdir`, `environ`, `chmod`, `readlink`, `uname`, file descriptors and the rest. No processes |
+  | `os`, `os.path` (`posixpath`), `io` | Files, directories, file descriptors, environment variables (all of them), `str` and `bytes` paths, and processes: `fork`, the `exec*` and `spawn*` functions, `waitpid`, `kill`, `system`, `popen` |
+  | `posix`, `errno`, `stat`, `_collections` | The C modules CPython's own `os` and `collections` are built on (`stat` is CPython's source), so CPython's `os.py` runs unmodified: `stat`, `lstat`, `walk`, `chdir`, `environ`, `chmod`, `readlink`, `uname`, file descriptors, processes and the rest |
+  | `subprocess`, `_posixsubprocess` | CPython's `subprocess.py`, unmodified, over `_posixsubprocess.fork_exec`: pipes, `input`, `capture_output`, `cwd`, `env`, `shell`, timeouts, `preexec_fn`, sessions and process groups, CPython's errors |
+  | `socket`, `_socket`, `select`, `selectors` | CPython's `socket.py` and `selectors.py` over loup-python's `_socket` and `select`: TCP, UDP and Unix sockets, IPv4 and IPv6, timeouts and non-blocking sockets, name and service lookups, `select`, `poll`, `kqueue` |
+  | `asyncio` | CPython's package, unmodified: tasks, timers, streams, servers, subprocesses, queues, task groups (no `run_in_executor` thread pool) |
+  | `fcntl`, `resource` | `fcntl`, `ioctl`, `flock`, `lockf`; resource limits and usage |
   | `codecs`, `_codecs`, `encodings` | CPython's `codecs.py` and `encodings` package (the Unicode codecs, ASCII, Latin-1, the escape codecs, `rot_13`, `punycode` and `cp1252`) over loup-python's `_codecs`: the codec and error-handler registries, incremental and stream codecs, custom error handlers |
   | `io`, `_io` | CPython's `io.py`, unmodified, over `_io`, which is CPython's pure-Python `_pyio` adapted: `open()` with every mode, encoding, newline and buffering option, `FileIO` over real file descriptors, the buffered classes, `TextIOWrapper` with seek and tell, `StringIO`, `BytesIO`, `IncrementalNewlineDecoder`, and the ABCs. Files left open are closed at exit |
   | `weakref`, `atexit`, `_thread` | Weak references that never expire (no object is freed yet), exit handlers, single-thread locks and what CPython's `threading` needs to import |
   | `contextvars`, `_contextvars` | CPython's `contextvars.py` over `_contextvars`: `ContextVar`, `Token` (also as a context manager), `Context` and `copy_context` |
-  | `_tokenize`, `_opcode`, `_signal`, `_imp`, `importlib.util`, `importlib.machinery` | What CPython's `tokenize`, `dis`, `inspect`, `signal`, `traceback`, `logging` and `unittest` need, so they run unmodified (signals only reach handlers when the program raises them) |
+  | `_tokenize`, `_opcode`, `_signal`, `_imp`, `importlib.util`, `importlib.machinery` | What CPython's `tokenize`, `dis`, `inspect`, `signal`, `traceback`, `logging` and `unittest` need, so they run unmodified (Python signal handlers only run for signals the program sends itself; `SIG_IGN` and `SIG_DFL` are real) |
   | `importlib` | `import_module`, `reload`, `invalidate_caches`, and stand-ins for `importlib._bootstrap` and `_bootstrap_external` with what `py_compile`, `pkgutil` and `zipimport` use (loup-python's import system is its own) |
   | `struct`, `_struct` | CPython's `struct.py` over `_struct`: every format code (3.15's complex codes included), native and standard sizes and alignment, `Struct`, `pack_into`, `unpack_from`, `iter_unpack`, CPython's rounding and error messages |
   | `gc`, `sys.monitoring` | The APIs, with their checks and state; nothing is collected (no object is freed yet) and no monitoring event fires |
@@ -131,9 +135,12 @@ The full list of behaviors and known differences is in
 
 - Threads (there is one thread), and a `yield` inside a `try` statement with
   `except*` clauses.
+- Processes, sockets, `select`, `fcntl` and `resource` under `loup run`,
+  which cannot call the C library (they raise `OSError`).
+- `unicodedata`, which most of CPython's test suite imports.
 - The CJK codecs, and without CPython's library on disk the 8-bit codecs
   other than those listed above.
-- Many modules not in the list above, such as `pathlib`, `subprocess` and
+- Many modules not in the list above, such as `pathlib`, `ssl` and
   `threading`. With CPython's library on disk, its own sources of many more
   (`datetime`, `contextlib`, `glob`, `fnmatch`, `getopt`, `gettext`, `html`,
   `locale`, `optparse`, `tomllib`, ...) import and run unmodified; see

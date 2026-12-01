@@ -31,6 +31,17 @@ modules that work as they are: `abc`, `atexit`, `bisect`, `heapq`, `cmd`,
 `http`, `keyword`, `linecache`, `mimetypes`, `numbers`, `operator`,
 `quopri`, `reprlib`, `stat`, `this`, `token`, `types` and `weakref`.
 
+**2026-12-01.** After `_posixsubprocess`, `select` (with `poll` and
+`kqueue`), `fcntl`, `resource`, `_socket`, posix's process functions, `os`'s
+exec, spawn and popen functions, bytes paths, private name mangling and
+`sys.get_asyncgen_hooks`, 116 modules import from CPython's sources (103
+before: `fcntl`, `resource`, `select`, `selectors`, `socket`,
+`socketserver`, `subprocess`, `ftplib`, `poplib`, `webbrowser`, `codeop`,
+`nturl2path` and `warnings` are new) and 96 work. CPython's `subprocess`,
+`socket` and `asyncio` run unmodified natively. In CPython's test suite 19
+of the 49 default modules run, passing 400 of their 558 tests; of the 30
+that do not, 20 stop at `unicodedata` ([cpython-tests.md](cpython-tests.md)).
+
 **2026-11-30.** After `_struct`, `gc`, `sys.monitoring`, stand-ins for
 `importlib._bootstrap` and `_bootstrap_external`, `except*`, and `*bases`
 and `**keywords` in class statements, 103 modules import from CPython's

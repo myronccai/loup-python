@@ -55,7 +55,7 @@ guide explains how the pieces fit and how to extend them.
 | `strutil.loup` | 910 | `repr` of strings, format specs, float formatting, Unicode tables |
 | `regex.loup` | 1,690 | The regular expression engine behind `re` |
 | `mtrand.loup` | 120 | Mersenne Twister for `random` |
-| `posixnative.loup` | 660 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, ...), and the scratch-file reads and writes of the memory they use (loup-notes.md #26). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
+| `posixnative.loup` | 1,970 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, processes, `select`/`poll`/`kqueue`, `fcntl`/`ioctl`, resource limits, sockets and name lookups), and the scratch-file reads and writes of the memory they use (loup-notes.md #26, #30). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
 | `pylib.loup` | generated | The sources of `lib/`, embedded by `tools/embed_pylib.py` |
 
 ## Values
@@ -240,6 +240,15 @@ then go through it.
   itself (`int.__repr__` is int's, `int.__str__` is object's). A builtin
   class's `__dict__` lists its methods.
 
+**Private names** are mangled by the parser, as CPython's compiler does:
+`Parser.mangleClasses` holds the classes whose bodies are being parsed, and
+each identifier read inside one (names, attributes, parameters, `global`
+and `nonlocal` names, import, `except` and `match` targets, f-string
+fields) goes through `mangleName`, so `__x` in class `C` is `_C__x`
+everywhere after parsing. A def or class keeps its written name as
+`__name__` and binds the mangled one (`FuncDef.bindName`,
+`ClassDef.bindName`). Call keyword names are not mangled.
+
 ## Exceptions and control flow
 
 - A Python exception travels as the Loup exception `PyExc`. It holds the
@@ -269,6 +278,12 @@ then go through it.
   same stack (`Interp.frameObject`). A function that calls `_getframe` is
   not compiled, so the innermost frame's `f_locals` can come from its
   scope.
+
+Hashing, `repr` and comparing nested containers recurse in Loup without a
+Python frame, so they count their depth themselves
+(`PyRuntime.enterNative`) and raise `RecursionError` past
+`NATIVE_DEPTH_LIMIT` instead of overflowing the native stack
+(loup-notes.md #29).
 
 ## The bytecode VM
 
@@ -518,6 +533,37 @@ from CPython almost as is. Write the speed-critical cores natively instead,
 as private modules (`_regex`, `_random`), and keep the public API in Python.
 `re` is the model: `lib/re/__init__.py` holds `Pattern`, `Match` and the
 module functions, and `_regex.compile/exec/scan/subst` do the matching.
+
+## Processes and sockets
+
+The C modules for processes and networking are Python files in `lib/`
+over a few dozen `_os` natives (`Builtins.osSystemFunc` and `socketFunc`,
+over `PosixNative`): the natives make the system calls and pack or unpack
+C structures as bytes, and the Python side (`posix.py`, `select.py`,
+`fcntl.py`, `resource.py`, `_socket.py`, `_posixsubprocess.py`) does
+CPython's argument checks, messages, timeouts and EINTR retries. CPython's
+`subprocess.py`, `selectors.py`, `socket.py` and `asyncio` run unmodified
+over them.
+
+`_os.fork_exec` (`Builtins.forkExec`) starts a program the way
+`_posixsubprocess.c` does, with one difference in how a failure is
+reported. Before the fork, the parent copies everything the child needs
+(argv, envp, the paths to try, the cwd, the groups) into C memory
+(`PosixNative.charArray`), so that the child only makes system calls: it
+must not read memory through the scratch file it shares with the parent
+(loup-notes.md #26). The child runs `childSetup` (the descriptor
+juggling, cwd, umask, session, process group, ids), calls `preexec_fn`
+after giving itself its own scratch file, then `childExec` (closing the
+parent's other descriptors and trying each executable). Each failed step
+writes a 5-byte record, a stage code and errno's bytes, to a
+close-on-exec report pipe; the parent reads it until the exec closes it
+or the child exits, and `lib/_posixsubprocess.py` turns the records into
+the `OSError:<hex errno>:noexec` report that `subprocess.py` reads from
+its error pipe.
+
+Darwin has no pidfd, so `posix.pidfd_open` is a kqueue watching the
+process's exit: asyncio then picks its pidfd child watcher, which needs no
+thread.
 
 ## The module cache
 

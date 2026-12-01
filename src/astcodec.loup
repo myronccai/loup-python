@@ -15,7 +15,7 @@ from system.text import (toBytes);
 
 ## Changes whenever src/ast.loup does, so caches written for an older tree
 ## are not read.
-pub const CODEC_VERSION: string = "9e5f3d44";
+pub const CODEC_VERSION: string = "0fddd6a0";
 
 ## Appends an unsigned varint.
 func pushVarint(edits out: list[int], v: int): void {
@@ -945,6 +945,7 @@ pub class AstWriter {
         this.flag(fd.isAsync);
         this.u(fd.posOnly);
         this.flag(fd.annScope);
+        this.s(fd.bindName);
     }
 
     pub safe modifier func classDef(cd: ClassDef): void {
@@ -968,6 +969,7 @@ pub class AstWriter {
             k7 += 1;
         }
         this.u(cd.line);
+        this.s(cd.bindName);
     }
 }
 
@@ -2005,11 +2007,13 @@ pub class AstReader {
         let v_isAsync = this.flag();
         let v_posOnly = this.u();
         let v_annScope = this.flag();
+        let v_bindName = this.s();
         var fd = FuncDef(name = v_name, params = v_params, body = v_body, isLambda = v_isLambda, isGen = v_isGen, locals = v_locals, globalsDecl = v_globalsDecl, nonlocalsDecl = v_nonlocalsDecl, line = v_line);
         fd.setAnnotations(v_annNames, v_annExprs);
         fd.setAsync(v_isAsync);
         fd.setPosOnly(v_posOnly);
         fd.setAnnScope(v_annScope);
+        fd.setBindName(v_bindName);
         return fd;
     }
 
@@ -2040,7 +2044,8 @@ pub class AstReader {
             k20 += 1;
         }
         let v_line = this.u();
-        return ClassDef(name = v_name, bases = v_bases, keywords = v_keywords, body = v_body, line = v_line);
+        let v_bindName = this.s();
+        return ClassDef(name = v_name, bases = v_bases, keywords = v_keywords, body = v_body, line = v_line, bindName = v_bindName);
     }
 }
 

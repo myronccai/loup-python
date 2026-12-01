@@ -1521,17 +1521,58 @@ def system(command: object) -> int:
         :returns: Its exit status, as wait() reports it.
     """
     text, _ = _path(path=command, what="command")
-    result = _os.system(text) << 8
+    if not _NATIVE:
+        result = _os.system(text) << 8
+        return result
+    # As the C library's system() does: /bin/sh -c command, with the
+    # environment the program sees, the parent ignoring SIGINT and SIGQUIT
+    # while it waits (the child keeps their dispositions: an ignored signal
+    # would stay ignored across the exec).
+    import _posixsubprocess
+    import sys
+    argv = [b"/bin/sh", b"-c", text.encode("utf-8")]
+    pid = _posixsubprocess._spawn(argv)
+    _os.set_signal(2, True)
+    _os.set_signal(3, True)
+    try:
+        while True:
+            done, status = _os.waitpid(pid, 0)
+            if not WIFSTOPPED(status):
+                break
+    finally:
+        # Back to what the program set (signal.SIG_IGN stays ignored).
+        handlers = getattr(sys.modules.get("_signal"), "_handlers", {})
+        _os.set_signal(2, handlers.get(2) == 1)
+        _os.set_signal(3, handlers.get(3) == 1)
+    return status
+
+
+# ioctl() request for a terminal's window size.
+_TIOCGWINSZ = 0x40087468 if _DARWIN else 0x5413
+
+
+def get_terminal_size(fd: int = 1, /) -> terminal_size:
+    """Return the size of the terminal window as (columns, lines).
+
+The optional argument fd (default standard output) specifies
+which file descriptor should be queried.
+
+If the file descriptor is not connected to a terminal, an OSError
+is thrown.
+
+This function will only be defined if an implementation is
+available for this system.
+
+shutil.get_terminal_size is the high-level function which should
+normally be used, os.get_terminal_size is the low-level implementation."""
+    descriptor = _index(fd)
+    if not _NATIVE:
+        raise OSError(25, strerror(25))
+    _, data = _os.control_buffer(descriptor, _TIOCGWINSZ, bytes(8), True)
+    lines = int.from_bytes(data[0:2], "little")
+    columns = int.from_bytes(data[2:4], "little")
+    result = terminal_size((columns, lines))
     return result
-
-
-def get_terminal_size(fd: int = 1) -> terminal_size:
-    """
-        The terminal's size: not known (there is no ioctl).
-
-        :raises: OSError
-    """
-    raise OSError(25, strerror(25))
 
 
 def isatty(fd: int) -> bool:
@@ -1557,14 +1598,18 @@ def device_encoding(fd: int) -> object:
 
 def _exit(status: int) -> None:
     """
-        Exits the process with status (as SystemExit: loup-python cannot end
-        the process without its cleanup).
+        Exits the process at once, without cleanup: buffers are not flushed
+        and atexit functions do not run. Under `loup run`, which cannot end
+        the process that way, it raises SystemExit.
 
         :param status: The exit status.
 
         :raises: SystemExit
     """
-    raise SystemExit(status)
+    code = _index(status)
+    if _NATIVE:
+        _os.exit_now(code)
+    raise SystemExit(code)
 
 
 def waitstatus_to_exitcode(status: int) -> int:
@@ -1583,3 +1628,393 @@ def waitstatus_to_exitcode(status: int) -> int:
         result = -(status & 0x7F)
         return result
     raise ValueError(f"invalid wait status: {status}")
+
+
+# ------------------------------------------------------------ processes
+#
+# Natively these are the C library's (src/posixnative.loup). `loup run`
+# cannot start or signal processes: there fork, the exec calls, waitpid and
+# kill raise OSError (ENOSYS).
+
+WNOHANG = 1
+WUNTRACED = 2
+if _DARWIN:
+    WEXITED = 4
+    WSTOPPED = 8
+    WCONTINUED = 16
+    WNOWAIT = 32
+else:
+    WEXITED = 4
+    WSTOPPED = 2
+    WCONTINUED = 8
+    WNOWAIT = 0x1000000
+P_ALL = 0
+P_PID = 1
+P_PGID = 2
+
+_ENOSYS = 78 if _DARWIN else 38
+
+
+def _need_native(what: str) -> None:
+    """
+        Raises OSError (ENOSYS) under `loup run`, which cannot call the C
+        library's process functions.
+
+        :param what: The function.
+
+        :raises: OSError
+    """
+    if not _NATIVE:
+        raise OSError(_ENOSYS, strerror(_ENOSYS))
+    return
+
+
+def WIFEXITED(status: int) -> bool:
+    """Return True if the process returning status exited via the exit() system call."""
+    result = _index(status) & 0x7F == 0
+    return result
+
+
+def WEXITSTATUS(status: int) -> int:
+    """Return the process return code from status."""
+    result = (_index(status) >> 8) & 0xFF
+    return result
+
+
+def WIFSIGNALED(status: int) -> bool:
+    """Return True if the process returning status was terminated by a signal."""
+    low = _index(status) & 0x7F
+    result = low != 0x7F and low != 0
+    return result
+
+
+def WTERMSIG(status: int) -> int:
+    """Return the signal that terminated the process that provided the status value."""
+    result = _index(status) & 0x7F
+    return result
+
+
+def WIFSTOPPED(status: int) -> bool:
+    """Return True if the process returning status was stopped."""
+    value = _index(status)
+    result = value & 0x7F == 0x7F and (value >> 8) & 0xFF != 0x13
+    return result
+
+
+def WSTOPSIG(status: int) -> int:
+    """Return the signal that stopped the process that provided the status value."""
+    result = (_index(status) >> 8) & 0xFF
+    return result
+
+
+def WIFCONTINUED(status: int) -> bool:
+    """Return True if a particular process was continued from a job control stop.
+
+Return True if the process returning status was continued from a
+job control stop."""
+    value = _index(status)
+    result = value & 0x7F == 0x7F and (value >> 8) & 0xFF == 0x13
+    return result
+
+
+def WCOREDUMP(status: int) -> bool:
+    """Return True if the process returning status was dumped to a core file."""
+    result = _index(status) & 0x80 != 0
+    return result
+
+
+# register_at_fork()'s callables.
+_before_fork = []
+_after_fork_child = []
+_after_fork_parent = []
+
+
+def register_at_fork(*, before: object = None, after_in_child: object = None,
+                     after_in_parent: object = None) -> None:
+    """Register callables to be called when forking a new process.
+
+  before
+    A callable to be called in the parent before the fork() syscall.
+  after_in_child
+    A callable to be called in the child after fork().
+  after_in_parent
+    A callable to be called in the parent after fork().
+
+'before' callbacks are called in reverse order.
+'after_in_child' and 'after_in_parent' callbacks are called in order."""
+    if before is None and after_in_child is None and after_in_parent is None:
+        raise TypeError("At least one argument is required.")
+    for label, value in (("before", before), ("after_in_child", after_in_child),
+                         ("after_in_parent", after_in_parent)):
+        if value is not None and not callable(value):
+            msg = f"'{label}' must be callable, not {type(value).__name__}"
+            raise TypeError(msg)
+    if before is not None:
+        _before_fork.append(before)
+    if after_in_child is not None:
+        _after_fork_child.append(after_in_child)
+    if after_in_parent is not None:
+        _after_fork_parent.append(after_in_parent)
+    return
+
+
+def _run_fork_hooks(hooks: list) -> None:
+    """
+        Calls fork hooks; an exception in one is reported and the others
+        still run, as CPython does.
+
+        :param hooks: The callables, in the order to call them.
+    """
+    import sys
+    for hook in hooks:
+        try:
+            hook()
+        except BaseException as exc:
+            print(f"Exception ignored in fork hook {hook!r}:", file=sys.stderr)
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    return
+
+
+def fork() -> int:
+    """Fork a child process.
+
+Return 0 to child process and PID of child to parent process."""
+    _need_native(what="fork")
+    _run_fork_hooks(hooks=list(reversed(_before_fork)))
+    pid = _os.fork()
+    if pid == 0:
+        _run_fork_hooks(hooks=list(_after_fork_child))
+    else:
+        _run_fork_hooks(hooks=list(_after_fork_parent))
+    return pid
+
+
+def _exec_args(argv: object, what: str) -> list:
+    """
+        execv()'s argument list, as bytes.
+
+        :param argv: A tuple or list of paths.
+        :param what: The function, for messages.
+
+        :returns: The arguments.
+        :raises: TypeError, ValueError
+    """
+    if not isinstance(argv, (tuple, list)):
+        msg = f"{what}() arg 2 must be a tuple or list"
+        raise TypeError(msg)
+    if len(argv) == 0:
+        msg = f"{what}() arg 2 must not be empty"
+        raise ValueError(msg)
+    result = [_fs_bytes(value=arg) for arg in argv]
+    if len(result[0]) == 0:
+        msg = f"{what}() arg 2 first element cannot be empty"
+        raise ValueError(msg)
+    return result
+
+
+def _fs_bytes(value: object) -> bytes:
+    """
+        A path or argument as bytes (os.fsencode, with CPython's check for
+        an embedded null byte).
+
+        :param value: A str, bytes or path-like object.
+
+        :returns: The bytes.
+        :raises: TypeError, ValueError
+    """
+    value = fspath(value)
+    data = value.encode("utf-8") if isinstance(value, str) else bytes(value)
+    if b"\0" in data:
+        raise ValueError("embedded null byte")
+    return data
+
+
+def _env_list(env: object) -> list:
+    """
+        An environment mapping as a list of b"NAME=value", as execve()
+        takes it.
+
+        :param env: A mapping of str or bytes.
+
+        :returns: The entries.
+        :raises: ValueError
+    """
+    entries = []
+    for key in env.keys():
+        name = _fs_bytes(value=key)
+        data = _fs_bytes(value=env[key])
+        if len(name) == 0 or b"=" in name:
+            raise ValueError("illegal environment variable name")
+        entries.append(name + b"=" + data)
+    return entries
+
+
+def execv(path: object, argv: object, /) -> None:
+    """Execute an executable path with arguments, replacing current process.
+
+  path
+    Path of executable file.
+  argv
+    Tuple or list of strings."""
+    target = _fs_bytes(value=path)
+    args = _exec_args(argv=argv, what="execv")
+    _need_native(what="execv")
+    import os
+    _os.execv(target, args, os._child_environ())
+    return
+
+
+def execve(path: object, argv: object, env: object) -> None:
+    """Execute an executable path with arguments, replacing current process.
+
+  path
+    Path of executable file.
+  argv
+    Tuple or list of strings.
+  env
+    Dictionary of strings mapping to strings."""
+    target = _fs_bytes(value=path)
+    args = _exec_args(argv=argv, what="execve")
+    entries = _env_list(env=env)
+    _need_native(what="execve")
+    _os.execv(target, args, entries)
+    return
+
+
+def waitpid(pid: int, options: int, /) -> tuple:
+    """Wait for completion of a given child process.
+
+Returns a tuple of information regarding the child process:
+    (pid, status)
+
+The options argument is ignored on Windows."""
+    child = _index(pid)
+    flags = _index(options)
+    _need_native(what="waitpid")
+    result = _os.waitpid(child, flags)
+    return result
+
+
+def wait() -> tuple:
+    """Wait for completion of a child process.
+
+Returns a tuple of information about the child process:
+    (pid, status)"""
+    _need_native(what="wait")
+    result = _os.waitpid(-1, 0)
+    return result
+
+
+def kill(pid: int, signal: int, /) -> None:
+    """Kill a process with a signal."""
+    target = _index(pid)
+    number = _index(signal)
+    if target == getpid() and number != 0:
+        # A Python handler cannot be called from C: a signal sent to this
+        # process runs the handler the program set, as raise_signal() does.
+        import _signal
+        handler = _signal._handlers.get(number)
+        if callable(handler):
+            _signal.raise_signal(number)
+            return
+    _need_native(what="kill")
+    _os.kill(target, number, False)
+    return
+
+
+def killpg(pgid: int, signal: int, /) -> None:
+    """Kill a process group with a signal."""
+    target = _index(pgid)
+    number = _index(signal)
+    _need_native(what="killpg")
+    _os.kill(target, number, True)
+    return
+
+
+def getpgid(pid: int) -> int:
+    """Call the system call getpgid(), and return the result."""
+    target = _index(pid)
+    _need_native(what="getpgid")
+    result = _os.process_group(0, target, 0)
+    return result
+
+
+def setpgid(pid: int, pgrp: int, /) -> None:
+    """Call the system call setpgid(pid, pgrp)."""
+    target = _index(pid)
+    group = _index(pgrp)
+    _need_native(what="setpgid")
+    _os.process_group(1, target, group)
+    return
+
+
+def getpgrp() -> int:
+    """Return the current process group id."""
+    _need_native(what="getpgrp")
+    result = _os.process_group(2, 0, 0)
+    return result
+
+
+def setpgrp() -> None:
+    """Make the current process the leader of its process group."""
+    _need_native(what="setpgrp")
+    _os.process_group(1, 0, 0)
+    return
+
+
+def setsid() -> None:
+    """Call the system call setsid()."""
+    _need_native(what="setsid")
+    _os.process_group(3, 0, 0)
+    return
+
+
+def getsid(pid: int, /) -> int:
+    """Call the system call getsid(pid) and return the result."""
+    target = _index(pid)
+    _need_native(what="getsid")
+    result = _os.process_group(4, target, 0)
+    return result
+
+
+def set_blocking(fd: int, blocking: bool, /) -> None:
+    """Set the blocking mode of the specified file descriptor.
+
+Set the O_NONBLOCK flag if blocking is False,
+clear the O_NONBLOCK flag otherwise."""
+    descriptor = _index(fd)
+    if not _NATIVE:
+        # Emulated descriptors never block.
+        return
+    _os.set_blocking(descriptor, bool(blocking))
+    return
+
+
+
+def pidfd_open(pid: int, flags: int = 0) -> int:
+    """Return a file descriptor referring to the process *pid*.
+
+The descriptor can be used to perform process management without races and
+signals."""
+    # Linux's pidfd_open(), which CPython has only there, made on Darwin
+    # from a kqueue watching the process's exit: the descriptor becomes
+    # readable when the process ends, which is how asyncio's child watcher
+    # uses it (it needs no thread then). Darwin cannot watch a child that
+    # has already exited; its descriptor is readable at once.
+    target = _index(pid)
+    _index(flags)
+    _need_native(what="pidfd_open")
+    kq = _os.kqueue()
+    # struct kevent: ident, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT.
+    change = (target.to_bytes(8, "little") + (-5 & 0xFFFF).to_bytes(2, "little") + (0x11).to_bytes(2, "little")
+              + (0x80000000).to_bytes(4, "little") + bytes(16))
+    try:
+        _os.kevent(kq, change, 1, 0, 0)
+    except ProcessLookupError:
+        _os.close(kq)
+        _os.kill(target, 0, False)
+        read_end, write_end = _os.pipe()
+        _os.write(write_end, b"x")
+        _os.close(write_end)
+        return read_end
+    return kq

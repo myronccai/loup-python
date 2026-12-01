@@ -85,6 +85,74 @@ from system.text import (toBytes);
 @symbol("mktime") extern native "c" func cMktime(tm: int): int;
 @symbol("strftime") extern native "c" func cStrftime(out: int, max: int, fmt: string, tm: int): int;
 @symbol("tzset") extern native "c" func cTzset(): void;
+# A variadic function's third argument goes on the stack on Darwin arm64,
+# where the callee's va_arg reads it. Declared with six unused integer
+# arguments after the fixed ones, the ninth argument is the first one the
+# calling convention passes on the stack, so it lands where va_arg looks
+# (usersguide/loup-notes.md #30).
+@symbol("fcntl") extern native "c" func cFcntlArg(fd: int32, cmd: int32, u2: int, u3: int, u4: int, u5: int, u6: int,
+    u7: int, arg: int): int32;
+@symbol("ioctl") extern native "c" func cIoctlArg(fd: int32, request: int, u2: int, u3: int, u4: int, u5: int, u6: int,
+    u7: int, arg: int): int32;
+@symbol("flock") extern native "c" func cFlock(fd: int32, op: int32): int32;
+@symbol("poll") extern native "c" func cPoll(fds: int, n: int32, timeout: int32): int32;
+@symbol("select") extern native "c" func cSelect(n: int32, r: int, w: int, x: int, tv: int): int32;
+@symbol("kqueue") extern native "c" func cKqueue(): int32;
+@symbol("kevent") extern native "c" func cKevent(kq: int32, changes: int, nchanges: int32, events: int, nevents: int32,
+    timeout: int): int32;
+@symbol("fork") extern native "c" func cFork(): int32;
+@symbol("_exit") extern native "c" func cExitNow(code: int32): void;
+@symbol("execv") extern native "c" func cExecv(path: int, argv: int): int32;
+@symbol("execve") extern native "c" func cExecve(path: int, argv: int, envp: int): int32;
+@symbol("chdir") extern native "c" func cChdirAt(path: int): int32;
+@symbol("waitpid") extern native "c" func cWaitpid(pid: int32, status: int, options: int32): int32;
+@symbol("kill") extern native "c" func cKill(pid: int32, sig: int32): int32;
+@symbol("killpg") extern native "c" func cKillpg(pgrp: int32, sig: int32): int32;
+@symbol("getpgid") extern native "c" func cGetpgid(pid: int32): int32;
+@symbol("setpgid") extern native "c" func cSetpgid(pid: int32, pgid: int32): int32;
+@symbol("getpgrp") extern native "c" func cGetpgrp(): int32;
+@symbol("setsid") extern native "c" func cSetsid(): int32;
+@symbol("getsid") extern native "c" func cGetsid(pid: int32): int32;
+@symbol("setgroups") extern native "c" func cSetgroups(n: int32, gids: int): int32;
+@symbol("setregid") extern native "c" func cSetregid(rgid: int32, egid: int32): int32;
+@symbol("setreuid") extern native "c" func cSetreuid(ruid: int32, euid: int32): int32;
+@symbol("signal") extern native "c" func cSignal(sig: int32, handler: int): int;
+@symbol("getrlimit") extern native "c" func cGetrlimit(resource: int32, rl: int): int32;
+@symbol("setrlimit") extern native "c" func cSetrlimit(resource: int32, rl: int): int32;
+@symbol("getrusage") extern native "c" func cGetrusage(who: int32, ru: int): int32;
+@symbol("getpagesize") extern native "c" func cGetpagesize(): int32;
+@symbol("socket") extern native "c" func cSocket(domain: int32, kind: int32, protocol: int32): int32;
+@symbol("socketpair") extern native "c" func cSocketpair(domain: int32, kind: int32, protocol: int32, sv: int): int32;
+@symbol("bind") extern native "c" func cBind(fd: int32, addr: int, n: int32): int32;
+@symbol("connect") extern native "c" func cConnect(fd: int32, addr: int, n: int32): int32;
+@symbol("listen") extern native "c" func cListen(fd: int32, backlog: int32): int32;
+@symbol("accept") extern native "c" func cAccept(fd: int32, addr: int, n: int): int32;
+@symbol("send") extern native "c" func cSend(fd: int32, buf: int, n: int, flags: int32): int;
+@symbol("sendto") extern native "c" func cSendto(fd: int32, buf: int, n: int, flags: int32, addr: int, alen: int32): int;
+@symbol("recv") extern native "c" func cRecv(fd: int32, buf: int, n: int, flags: int32): int;
+@symbol("recvfrom") extern native "c" func cRecvfrom(fd: int32, buf: int, n: int, flags: int32, addr: int, alen: int): int;
+@symbol("shutdown") extern native "c" func cShutdown(fd: int32, how: int32): int32;
+@symbol("getsockname") extern native "c" func cGetsockname(fd: int32, addr: int, alen: int): int32;
+@symbol("getpeername") extern native "c" func cGetpeername(fd: int32, addr: int, alen: int): int32;
+@symbol("setsockopt") extern native "c" func cSetsockopt(fd: int32, level: int32, name: int32, val: int, n: int32): int32;
+@symbol("getsockopt") extern native "c" func cGetsockopt(fd: int32, level: int32, name: int32, val: int, n: int): int32;
+@symbol("getaddrinfo") extern native "c" func cGetaddrinfo(host: int, serv: int, hints: int, res: int): int32;
+@symbol("freeaddrinfo") extern native "c" func cFreeaddrinfo(ai: int): void;
+@symbol("gai_strerror") extern native "c" func cGaiStrerror(code: int32): int;
+@symbol("getnameinfo") extern native "c" func cGetnameinfo(sa: int, salen: int32, host: int, hostlen: int32, serv: int,
+    servlen: int32, flags: int32): int32;
+@symbol("gethostname") extern native "c" func cGethostname(buf: int, n: int): int32;
+@symbol("gethostbyname") extern native "c" func cGethostbyname(name: string): int;
+@symbol("gethostbyaddr") extern native "c" func cGethostbyaddr(addr: int, n: int32, family: int32): int;
+@symbol("hstrerror") extern native "c" func cHstrerror(code: int32): int;
+@symbol("dlsym") extern native "c" func cDlsym(handle: int, name: string): int;
+@symbol("getservbyname") extern native "c" func cGetservbyname(name: string, proto: int): int;
+@symbol("getservbyport") extern native "c" func cGetservbyport(port: int32, proto: int): int;
+@symbol("getprotobyname") extern native "c" func cGetprotobyname(name: string): int;
+@symbol("if_nametoindex") extern native "c" func cIfNametoindex(name: string): int32;
+@symbol("if_indextoname") extern native "c" func cIfIndextoname(index: int32, buf: int): int;
+@symbol("if_nameindex") extern native "c" func cIfNameindex(): int;
+@symbol("if_freenameindex") extern native "c" func cIfFreenameindex(p: int): void;
 
 ## The size of the scratch buffer C calls write into.
 const SCRATCH: int = 4096;
@@ -103,6 +171,8 @@ const O_NONBLOCK: int = 4;
 ## fcntl() commands and the close-on-exec descriptor flag.
 const F_GETFD: int = 1;
 const F_GETFL: int = 3;
+const F_SETFL: int = 4;
+const F_DUPFD_CLOEXEC: int = 67;
 const FD_CLOEXEC: int = 1;
 ## Darwin's ioctl() requests that set and clear close-on-exec: _IO('f', 1)
 ## and _IO('f', 2).
@@ -110,6 +180,7 @@ const FIOCLEX: int = 536897025;
 const FIONCLEX: int = 536897026;
 ## errno values this module tests for.
 const ENOENT: int = 2;
+const EINTR: int = 4;
 const EIO: int = 5;
 const ENOMEM: int = 12;
 const EEXIST: int = 17;
@@ -119,6 +190,21 @@ const MAX_READ: int = 16777216;
 ## A scratch file longer than this is cut back when a shorter transfer
 ## comes, as every read back reads the whole file.
 const DUMP_KEEP: int = 65536;
+## signal() dispositions, and the signals CPython ignores at startup (and
+## subprocess puts back to the default in a child).
+const SIG_DFL: int = 0;
+const SIG_IGN: int = 1;
+const SIGPIPE: int = 13;
+const SIGXFSZ: int = 25;
+## The largest socket address (struct sockaddr_storage).
+const SOCKADDR_MAX: int = 128;
+## Darwin's RTLD_DEFAULT handle for dlsym().
+const RTLD_DEFAULT: int = -2;
+## getaddrinfo()'s EAI_SYSTEM: the error is in errno.
+const EAI_SYSTEM: int = 11;
+## The size of Darwin's struct rusage: two struct timevals (16 bytes each)
+## and 14 longs.
+const RUSAGE_SIZE: int = 144;
 
 ## A little-endian unsigned 16-bit value.
 func le16(b: bytes, at: int): int {
@@ -159,6 +245,36 @@ func le64Bytes(v: int): list[int] {
         i += 1;
     }
     return out;
+}
+
+## Whether xs holds x.
+func hasInt(xs: list[int], x: int): bool {
+    for (y in xs) {
+        if (y == x) {
+            return true;
+        }
+    }
+    return false;
+}
+
+## Appends v as 4 little-endian bytes.
+func pushU32(edits out: list[int], v: int): void {
+    out.push(v & 255);
+    out.push((v >> 8) & 255);
+    out.push((v >> 16) & 255);
+    out.push((v >> 24) & 255);
+}
+
+## Appends a length (4 bytes) and the bytes of b, the framing the socket
+## natives pack C structures in for lib/_socket.py.
+func pushField(edits out: list[int], b: bytes): void {
+    pushU32(edits: out, b.length());
+    var i = 0;
+    let n = b.length();
+    while (i < n) {
+        out.push(b[i]);
+        i += 1;
+    }
 }
 
 ## Darwin's struct stat (64-bit inodes), as PosixNative.stat reports it:
@@ -225,8 +341,29 @@ pub class PosixNative {
         }
         this.fd = fd;
         this.dumpPath = "/dev/fd/" + fd.to_string();
-        this.buf = cMalloc(SCRATCH);
+        this.dumpSize = 0;
+        # Programs this process runs do not inherit the scratch file.
+        let x = cIoctl(fd as int32, FIOCLEX);
+        if (this.buf == 0) {
+            this.buf = cMalloc(SCRATCH);
+        }
         this.state = if (this.buf == 0) { -1 } else { 1 };
+    }
+
+    ## Gives a forked child a scratch file of its own: the descriptor it
+    ## inherited shares its offset with the parent's.
+    pub modifier func detach(): void {
+        if (this.state != 1) {
+            return;
+        }
+        let c = cClose(this.fd as int32);
+        this.fd = -1;
+        this.setUp();
+    }
+
+    ## The scratch file's descriptor (-1 when there is none).
+    pub func scratchFd(): int {
+        return this.fd;
     }
 
     ## A buffer of at least n bytes from malloc, or 0 if there is no memory.
@@ -768,5 +905,1061 @@ pub class PosixNative {
             at += 8;
         }
         return out;
+    }
+
+    # ------------------------------------------------------------ fcntl and ioctl
+
+    ## fcntl() with an integer argument: its result, or -errno.
+    pub modifier func fcntlInt(fd: int, cmd: int, arg: int): int {
+        return this.orErr(cFcntlArg(fd as int32, cmd as int32, 0, 0, 0, 0, 0, 0, arg) as int);
+    }
+
+    ## fcntl() (ioctl() when io is true) with a buffer argument: a copy of
+    ## data goes in, and the result and the buffer's bytes afterwards come
+    ## out, or None and errno.
+    pub modifier func controlBuffer(fd: int, request: int, data: bytes, io: bool): (Option[bytes], int, int) {
+        let n = data.length();
+        # Room past the data, as CPython's buffer has for a NUL and a guard.
+        let p = this.bufFor(n + 64);
+        if (p == 0) {
+            return (None, 0, ENOMEM);
+        }
+        if (!this.poke(p, data)) {
+            return (None, 0, EIO);
+        }
+        let r = if (io) {
+            cIoctlArg(fd as int32, request, 0, 0, 0, 0, 0, 0, p) as int
+        } else {
+            cFcntlArg(fd as int32, request as int32, 0, 0, 0, 0, 0, 0, p) as int
+        };
+        if (r < 0) {
+            return (None, 0, this.errno());
+        }
+        return (Some(this.read(p, n)), r, 0);
+    }
+
+    ## ioctl() with an integer argument: its result, or -errno.
+    pub modifier func ioctlInt(fd: int, request: int, arg: int): int {
+        return this.orErr(cIoctlArg(fd as int32, request, 0, 0, 0, 0, 0, 0, arg) as int);
+    }
+
+    ## flock(): 0, or errno.
+    pub modifier func lockFile(fd: int, op: int): int {
+        return this.status(cFlock(fd as int32, op as int32) as int);
+    }
+
+    ## Sets or clears O_NONBLOCK: 0, or errno.
+    pub modifier func setBlocking(fd: int, blocking: bool): int {
+        let f = this.orErr(cFcntl(fd as int32, F_GETFL as int32) as int);
+        if (f < 0) {
+            return -f;
+        }
+        let want = if (blocking) { f & bnot(O_NONBLOCK) } else { f | O_NONBLOCK };
+        if (want == f) {
+            return 0;
+        }
+        return this.status(cFcntlArg(fd as int32, F_SETFL as int32, 0, 0, 0, 0, 0, 0, want) as int);
+    }
+
+    # ------------------------------------------------------------ poll
+
+    ## poll(): each descriptor's revents and the number ready, or [] and
+    ## -errno. timeout is in milliseconds, negative for none.
+    pub modifier func pollFds(fds: list[int], events: list[int], timeout: int): (list[int], int) {
+        let n = fds.len();
+        var data: list[int] = [];
+        var i = 0;
+        while (i < n) {
+            let fd = fds[i];
+            let ev = events[i];
+            data.push(fd & 255);
+            data.push((fd >> 8) & 255);
+            data.push((fd >> 16) & 255);
+            data.push((fd >> 24) & 255);
+            data.push(ev & 255);
+            data.push((ev >> 8) & 255);
+            data.push(0);
+            data.push(0);
+            i += 1;
+        }
+        let p = this.bufFor(if (n == 0) { 8 } else { 8 * n });
+        if (p == 0) {
+            return ([], -ENOMEM);
+        }
+        if (n > 0 and !this.poke(p, bytesFromInts(data))) {
+            return ([], -EIO);
+        }
+        let r = cPoll(p, n as int32, timeout as int32) as int;
+        if (r < 0) {
+            return ([], -this.errno());
+        }
+        var out: list[int] = [];
+        if (n == 0) {
+            return (out, r);
+        }
+        let back = this.read(p, 8 * n);
+        i = 0;
+        while (i < n) {
+            out.push(le16(back, 8 * i + 6));
+            i += 1;
+        }
+        return (out, r);
+    }
+
+    ## select() on descriptors below 1024 (FD_SETSIZE): the ready ones of
+    ## each list, or [] and -errno. timeoutUs is in microseconds, negative
+    ## for none. Darwin's fd_set is 32 ints; fd's bit is bit fd % 8 of its
+    ## byte fd / 8.
+    pub modifier func selectFds(lists: list[list[int]], timeoutUs: int): (list[list[int]], int) {
+        var data: list[int] = [];
+        var top = 0;
+        for (fds in lists) {
+            var bits: list[int] = [];
+            var i = 0;
+            while (i < 128) {
+                bits.push(0);
+                i += 1;
+            }
+            for (fd in fds) {
+                bits[fd >> 3] = bits[fd >> 3] | (1 << (fd & 7));
+                if (fd + 1 > top) {
+                    top = fd + 1;
+                }
+            }
+            for (b in bits) {
+                data.push(b);
+            }
+        }
+        let secs = if (timeoutUs < 0) { 0 } else { timeoutUs / 1000000 };
+        let usecs = if (timeoutUs < 0) { 0 } else { timeoutUs % 1000000 };
+        for (x in le64Bytes(secs)) {
+            data.push(x);
+        }
+        for (x in le64Bytes(usecs)) {
+            data.push(x);
+        }
+        let p = this.bufFor(400);
+        if (p == 0) {
+            return ([], -ENOMEM);
+        }
+        if (!this.poke(p, bytesFromInts(data))) {
+            return ([], -EIO);
+        }
+        let tv = if (timeoutUs < 0) { 0 } else { p + 384 };
+        let r = cSelect(top as int32, p, p + 128, p + 256, tv) as int;
+        if (r < 0) {
+            return ([], -this.errno());
+        }
+        let back = this.read(p, 384);
+        var out: list[list[int]] = [];
+        var k = 0;
+        for (fds in lists) {
+            var ready: list[int] = [];
+            for (fd in fds) {
+                if ((back[128 * k + (fd >> 3)] & (1 << (fd & 7))) != 0) {
+                    ready.push(fd);
+                }
+            }
+            out.push(ready);
+            k += 1;
+        }
+        return (out, r);
+    }
+
+    ## kqueue(): a new kernel event queue's descriptor (close-on-exec), or
+    ## -errno.
+    pub modifier func newKqueue(): int {
+        let fd = cKqueue() as int;
+        if (fd < 0) {
+            return -this.errno();
+        }
+        let c = this.setInheritable(fd, false);
+        return fd;
+    }
+
+    ## kevent(): changes holds nchanges struct kevents (32 bytes each);
+    ## returns the bytes of the events the kernel reported (up to
+    ## maxEvents of them), or None and errno. timeoutNs is in
+    ## nanoseconds, negative for none.
+    pub modifier func keventCall(kq: int, changes: bytes, nchanges: int, maxEvents: int, timeoutNs: int): (Option[bytes], int) {
+        let size = 16 + 32 * nchanges + 32 * maxEvents;
+        let p = this.bufFor(size);
+        if (p == 0) {
+            return (None, ENOMEM);
+        }
+        var head = le64Bytes(if (timeoutNs < 0) { 0 } else { timeoutNs / 1000000000 });
+        for (x in le64Bytes(if (timeoutNs < 0) { 0 } else { timeoutNs % 1000000000 })) {
+            head.push(x);
+        }
+        var i = 0;
+        let m = changes.length();
+        while (i < m) {
+            head.push(changes[i]);
+            i += 1;
+        }
+        if (!this.poke(p, bytesFromInts(head))) {
+            return (None, EIO);
+        }
+        let ts = if (timeoutNs < 0) { 0 } else { p };
+        let r = cKevent(kq as int32, p + 16, nchanges as int32, p + 16 + 32 * nchanges, maxEvents as int32, ts) as int;
+        if (r < 0) {
+            return (None, this.errno());
+        }
+        return (Some(this.read(p + 16 + 32 * nchanges, 32 * r)), 0);
+    }
+
+    # ------------------------------------------------------------ sockets
+
+    ## socket(): a close-on-exec descriptor, or -errno.
+    pub modifier func sockOpen(family: int, kind: int, proto: int): int {
+        let fd = cSocket(family as int32, kind as int32, proto as int32) as int;
+        if (fd < 0) {
+            return -this.errno();
+        }
+        let c = this.setInheritable(fd, false);
+        return fd;
+    }
+
+    ## socketpair(): [0, a, b], both close-on-exec, or [errno].
+    pub modifier func sockPair(family: int, kind: int, proto: int): list[int] {
+        if ((cSocketpair(family as int32, kind as int32, proto as int32, this.buf) as int) < 0) {
+            return [this.errno()];
+        }
+        let b = this.read(this.buf, 8);
+        let x = les32(b, 0);
+        let y = les32(b, 4);
+        let c1 = this.setInheritable(x, false);
+        let c2 = this.setInheritable(y, false);
+        return [0, x, y];
+    }
+
+    ## bind() (op 0) or connect() (op 1) to a socket address: 0, or errno.
+    pub modifier func sockAddrOp(op: int, fd: int, addr: bytes): int {
+        if (!this.poke(this.buf, addr)) {
+            return EIO;
+        }
+        let r = if (op == 0) {
+            cBind(fd as int32, this.buf, addr.length() as int32) as int
+        } else {
+            cConnect(fd as int32, this.buf, addr.length() as int32) as int
+        };
+        return this.status(r);
+    }
+
+    ## listen(): 0, or errno.
+    pub modifier func sockListen(fd: int, backlog: int): int {
+        return this.status(cListen(fd as int32, backlog as int32) as int);
+    }
+
+    ## The socket address a call wrote at p, its length at p + SOCKADDR_MAX.
+    modifier func addrAt(p: int): bytes {
+        let n = les32(this.read(p + SOCKADDR_MAX, 4), 0);
+        let len = if (n > SOCKADDR_MAX) { SOCKADDR_MAX } else { n };
+        return this.read(p, len);
+    }
+
+    ## Puts SOCKADDR_MAX at p + SOCKADDR_MAX, the room an address may take.
+    modifier func addrRoom(p: int): bool {
+        var data: list[int] = [];
+        pushU32(edits: data, SOCKADDR_MAX);
+        return this.poke(p + SOCKADDR_MAX, bytesFromInts(data));
+    }
+
+    ## accept(): the new (close-on-exec) descriptor and the peer's address,
+    ## or -errno.
+    pub modifier func sockAccept(fd: int): (int, bytes) {
+        if (!this.addrRoom(this.buf)) {
+            return (-EIO, bytesFromInts([]));
+        }
+        let r = cAccept(fd as int32, this.buf, this.buf + SOCKADDR_MAX) as int;
+        if (r < 0) {
+            return (-this.errno(), bytesFromInts([]));
+        }
+        let c = this.setInheritable(r, false);
+        return (r, this.addrAt(this.buf));
+    }
+
+    ## send() (sendto() when addr is not empty): the bytes sent, or -errno.
+    pub modifier func sockSend(fd: int, data: bytes, flags: int, addr: bytes): int {
+        let n = data.length();
+        let p = this.bufFor(n + SOCKADDR_MAX + 8);
+        if (p == 0) {
+            return -ENOMEM;
+        }
+        var all: list[int] = [];
+        var i = 0;
+        let m = addr.length();
+        while (i < m) {
+            all.push(addr[i]);
+            i += 1;
+        }
+        while (i < SOCKADDR_MAX) {
+            all.push(0);
+            i += 1;
+        }
+        i = 0;
+        while (i < n) {
+            all.push(data[i]);
+            i += 1;
+        }
+        if (!this.poke(p, bytesFromInts(all))) {
+            return -EIO;
+        }
+        let r = if (m == 0) {
+            cSend(fd as int32, p + SOCKADDR_MAX, n, flags as int32)
+        } else {
+            cSendto(fd as int32, p + SOCKADDR_MAX, n, flags as int32, p, m as int32)
+        };
+        return this.orErr(r);
+    }
+
+    ## recv() (recvfrom() when from is true): the bytes and 0, and the
+    ## sender's address, or None and errno.
+    pub modifier func sockRecv(fd: int, n: int, flags: int, withAddr: bool): (Option[bytes], int, bytes) {
+        let want = if (n > MAX_READ) { MAX_READ } else { n };
+        let p = this.bufFor(want + SOCKADDR_MAX + 8);
+        if (p == 0) {
+            return (None, ENOMEM, bytesFromInts([]));
+        }
+        let at = p + SOCKADDR_MAX + 8;
+        if (withAddr and !this.addrRoom(p)) {
+            return (None, EIO, bytesFromInts([]));
+        }
+        let got = if (withAddr) {
+            cRecvfrom(fd as int32, at, want, flags as int32, p, p + SOCKADDR_MAX)
+        } else {
+            cRecv(fd as int32, at, want, flags as int32)
+        };
+        if (got < 0) {
+            return (None, this.errno(), bytesFromInts([]));
+        }
+        let addr = if (withAddr) { this.addrAt(p) } else { bytesFromInts([]) };
+        return (Some(this.read(at, got)), 0, addr);
+    }
+
+    ## shutdown(): 0, or errno.
+    pub modifier func sockShutdown(fd: int, how: int): int {
+        return this.status(cShutdown(fd as int32, how as int32) as int);
+    }
+
+    ## getsockname() (getpeername() when peer is true): the address, or
+    ## None and errno.
+    pub modifier func sockName(fd: int, peer: bool): (Option[bytes], int) {
+        if (!this.addrRoom(this.buf)) {
+            return (None, EIO);
+        }
+        let r = if (peer) {
+            cGetpeername(fd as int32, this.buf, this.buf + SOCKADDR_MAX) as int
+        } else {
+            cGetsockname(fd as int32, this.buf, this.buf + SOCKADDR_MAX) as int
+        };
+        if (r < 0) {
+            return (None, this.errno());
+        }
+        return (Some(this.addrAt(this.buf)), 0);
+    }
+
+    ## setsockopt() with the option's bytes: 0, or errno.
+    pub modifier func sockSetOpt(fd: int, level: int, name: int, value: bytes): int {
+        let p = this.bufFor(value.length() + 8);
+        if (p == 0) {
+            return ENOMEM;
+        }
+        if (!this.poke(p, value)) {
+            return EIO;
+        }
+        return this.status(cSetsockopt(fd as int32, level as int32, name as int32, p, value.length() as int32) as int);
+    }
+
+    ## getsockopt() into a buffer of n bytes: the bytes the call wrote, or
+    ## None and errno.
+    pub modifier func sockGetOpt(fd: int, level: int, name: int, n: int): (Option[bytes], int) {
+        let p = this.bufFor(n + 16);
+        if (p == 0) {
+            return (None, ENOMEM);
+        }
+        var room: list[int] = [];
+        pushU32(edits: room, n);
+        if (!this.poke(p + n + 8, bytesFromInts(room))) {
+            return (None, EIO);
+        }
+        let r = cGetsockopt(fd as int32, level as int32, name as int32, p, p + n + 8) as int;
+        if (r < 0) {
+            return (None, this.errno());
+        }
+        let got = les32(this.read(p + n + 8, 4), 0);
+        return (Some(this.read(p, if (got > n) { n } else { got })), 0);
+    }
+
+    ## A NUL-terminated copy of s in C memory (freed with release()), or 0.
+    modifier func cString(s: bytes): int {
+        let (block, ptrs) = this.charArray([s]);
+        return if (block == 0) { 0 } else { ptrs[0] };
+    }
+
+    ## getaddrinfo(): the entries packed (for each: family, type, protocol,
+    ## then the canonical name and the address as fields) and 0, or None
+    ## and the EAI_* code (-errno for EAI_SYSTEM).
+    pub modifier func addrInfo(host: Option[bytes], serv: Option[bytes], family: int, kind: int, proto: int,
+            flags: int): (Option[bytes], int) {
+        var hostBlock = 0;
+        var hostPtr = 0;
+        match host {
+            Some(h) => {
+                let (b, ps) = this.charArray([h]);
+                hostBlock = b;
+                hostPtr = if (b == 0) { 0 } else { ps[0] };
+            },
+            None => {},
+        }
+        var servBlock = 0;
+        var servPtr = 0;
+        match serv {
+            Some(v) => {
+                let (b, ps) = this.charArray([v]);
+                servBlock = b;
+                servPtr = if (b == 0) { 0 } else { ps[0] };
+            },
+            None => {},
+        }
+        # struct addrinfo hints: flags, family, socktype, protocol, then
+        # zeros; the result pointer goes after it.
+        var hints: list[int] = [];
+        pushU32(edits: hints, flags);
+        pushU32(edits: hints, family);
+        pushU32(edits: hints, kind);
+        pushU32(edits: hints, proto);
+        var i = 0;
+        while (i < 32) {
+            hints.push(0);
+            i += 1;
+        }
+        let p = this.bufFor(64);
+        if (!this.poke(p, bytesFromInts(hints))) {
+            this.release(hostBlock);
+            this.release(servBlock);
+            return (None, -EIO);
+        }
+        let code = cGetaddrinfo(hostPtr, servPtr, p, p + 48) as int;
+        let e = if (code == EAI_SYSTEM) { this.errno() } else { 0 };
+        this.release(hostBlock);
+        this.release(servBlock);
+        if (code != 0) {
+            return (None, if (code == EAI_SYSTEM) { -e } else { code });
+        }
+        let first = le64(this.read(p + 48, 8), 0);
+        var out: list[int] = [];
+        var ai = first;
+        while (ai != 0) {
+            # Darwin's struct addrinfo: ai_flags 0, ai_family 4, ai_socktype
+            # 8, ai_protocol 12, ai_addrlen 16, ai_canonname 24, ai_addr 32,
+            # ai_next 40.
+            let rec = this.read(ai, 48);
+            pushU32(edits: out, les32(rec, 4));
+            pushU32(edits: out, les32(rec, 8));
+            pushU32(edits: out, les32(rec, 12));
+            let canon = le64(rec, 24);
+            if (canon == 0) {
+                pushField(edits: out, bytesFromInts([]));
+            } else {
+                pushField(edits: out, this.read(canon, cStrlen(canon)));
+            }
+            let alen = les32(rec, 16);
+            let addr = le64(rec, 32);
+            pushField(edits: out, if (addr == 0 or alen <= 0) { bytesFromInts([]) } else { this.read(addr, alen) });
+            ai = le64(rec, 40);
+        }
+        cFreeaddrinfo(first);
+        return (Some(bytesFromInts(out)), 0);
+    }
+
+    ## gai_strerror().
+    pub modifier func gaiText(code: int): string {
+        return this.readString(cGaiStrerror(code as int32));
+    }
+
+    ## getnameinfo(): the host and service and 0, or the EAI_* code
+    ## (-errno for EAI_SYSTEM).
+    pub modifier func nameInfo(addr: bytes, flags: int): (string, string, int) {
+        let p = this.bufFor(SOCKADDR_MAX + 1025 + 32 + 16);
+        if (!this.poke(p, addr)) {
+            return ("", "", -EIO);
+        }
+        let host = p + SOCKADDR_MAX;
+        let serv = host + 1025;
+        let code = cGetnameinfo(p, addr.length() as int32, host, 1025 as int32, serv, 32 as int32, flags as int32) as int;
+        if (code != 0) {
+            let e = if (code == EAI_SYSTEM) { -this.errno() } else { code };
+            return ("", "", e);
+        }
+        return (this.readString(host), this.readString(serv), 0);
+    }
+
+    ## gethostname(): the name, or None and errno.
+    pub modifier func hostName(): (Option[string], int) {
+        let p = this.bufFor(1100);
+        if ((cGethostname(p, 1024) as int) < 0) {
+            return (None, this.errno());
+        }
+        return (Some(this.readString(p)), 0);
+    }
+
+    ## h_errno, read through dlsym() (it is a C variable).
+    modifier func hostErrno(): int {
+        let at = cDlsym(RTLD_DEFAULT, "h_errno");
+        if (at == 0) {
+            return 1;
+        }
+        return les32(this.read(at, 4), 0);
+    }
+
+    ## hstrerror().
+    pub modifier func hostErrorText(code: int): string {
+        return this.readString(cHstrerror(code as int32));
+    }
+
+    ## A NULL-terminated array of pointers at p, as their values.
+    modifier func pointers(p: int): list[int] {
+        var out: list[int] = [];
+        if (p == 0) {
+            return out;
+        }
+        var at = p;
+        while (true) {
+            let v = le64(this.read(at, 8), 0);
+            if (v == 0) {
+                break;
+            }
+            out.push(v);
+            at += 8;
+        }
+        return out;
+    }
+
+    ## gethostbyname() (name), or gethostbyaddr() when addr is not empty:
+    ## the struct hostent packed (the name, the number of aliases and each,
+    ## the address type and length, the number of addresses and each) and
+    ## 0, or None and h_errno.
+    pub modifier func hostEntry(name: string, addr: bytes, family: int): (Option[bytes], int) {
+        var h = 0;
+        if (addr.length() == 0) {
+            h = cGethostbyname(name);
+        } else {
+            if (!this.poke(this.buf, addr)) {
+                return (None, 3);
+            }
+            h = cGethostbyaddr(this.buf, addr.length() as int32, family as int32);
+        }
+        if (h == 0) {
+            return (None, this.hostErrno());
+        }
+        # Darwin's struct hostent: h_name 0, h_aliases 8, h_addrtype 16,
+        # h_length 20, h_addr_list 24.
+        let rec = this.read(h, 32);
+        var out: list[int] = [];
+        let np = le64(rec, 0);
+        pushField(edits: out, if (np == 0) { bytesFromInts([]) } else { this.read(np, cStrlen(np)) });
+        let aliases = this.pointers(le64(rec, 8));
+        pushU32(edits: out, aliases.len());
+        for (a in aliases) {
+            pushField(edits: out, this.read(a, cStrlen(a)));
+        }
+        let length = les32(rec, 20);
+        pushU32(edits: out, les32(rec, 16));
+        let addrs = this.pointers(le64(rec, 24));
+        pushU32(edits: out, addrs.len());
+        for (a in addrs) {
+            pushField(edits: out, this.read(a, length));
+        }
+        return (Some(bytesFromInts(out)), 0);
+    }
+
+    ## getservbyname(), or getservbyport() when name is empty: the struct
+    ## servent packed (the name, the port in network order, the protocol)
+    ## or None. proto may be empty for any protocol.
+    pub modifier func servEntry(name: string, port: int, proto: bytes): Option[bytes] {
+        var protoBlock = 0;
+        var protoPtr = 0;
+        if (proto.length() > 0) {
+            let (b, ps) = this.charArray([proto]);
+            protoBlock = b;
+            protoPtr = if (b == 0) { 0 } else { ps[0] };
+        }
+        let sv = if (name.len() > 0) { cGetservbyname(name, protoPtr) } else { cGetservbyport(port as int32, protoPtr) };
+        this.release(protoBlock);
+        if (sv == 0) {
+            return None;
+        }
+        # Darwin's struct servent: s_name 0, s_aliases 8, s_port 16,
+        # s_proto 24.
+        let rec = this.read(sv, 32);
+        var out: list[int] = [];
+        let np = le64(rec, 0);
+        pushField(edits: out, this.read(np, cStrlen(np)));
+        pushU32(edits: out, les32(rec, 16));
+        let pp = le64(rec, 24);
+        pushField(edits: out, if (pp == 0) { bytesFromInts([]) } else { this.read(pp, cStrlen(pp)) });
+        return Some(bytesFromInts(out));
+    }
+
+    ## getprotobyname(): the protocol number, or -1.
+    pub modifier func protoNumber(name: string): int {
+        let pe = cGetprotobyname(name);
+        if (pe == 0) {
+            return -1;
+        }
+        # struct protoent: p_name 0, p_aliases 8, p_proto 16.
+        return les32(this.read(pe + 16, 4), 0);
+    }
+
+    ## if_nametoindex(): the index, 0 when there is none.
+    pub func interfaceIndex(name: string): int {
+        return cIfNametoindex(name) as int;
+    }
+
+    ## if_indextoname(): the name, or None and errno.
+    pub modifier func interfaceName(index: int): (Option[string], int) {
+        let p = this.bufFor(64);
+        let r = cIfIndextoname(index as int32, p);
+        if (r == 0) {
+            return (None, this.errno());
+        }
+        return (Some(this.readString(p)), 0);
+    }
+
+    ## if_nameindex(): [index, name] pairs packed (index, then the name as a
+    ## field), or None and errno.
+    pub modifier func interfaces(): (Option[bytes], int) {
+        let first = cIfNameindex();
+        if (first == 0) {
+            return (None, this.errno());
+        }
+        var out: list[int] = [];
+        var at = first;
+        while (true) {
+            # struct if_nameindex: if_index 0 (unsigned), if_name 8.
+            let rec = this.read(at, 16);
+            let index = le32(rec, 0);
+            let np = le64(rec, 8);
+            if (index == 0 and np == 0) {
+                break;
+            }
+            pushU32(edits: out, index);
+            pushField(edits: out, this.read(np, cStrlen(np)));
+            at += 16;
+        }
+        cIfFreenameindex(first);
+        return (Some(bytesFromInts(out)), 0);
+    }
+
+    # ------------------------------------------------------------ resources
+
+    ## getrlimit(): [0, soft, hard], or [errno].
+    pub modifier func getLimit(resource: int): list[int] {
+        if ((cGetrlimit(resource as int32, this.buf) as int) < 0) {
+            return [this.errno()];
+        }
+        let b = this.read(this.buf, 16);
+        return [0, le64(b, 0), le64(b, 8)];
+    }
+
+    ## setrlimit(): 0, or errno.
+    pub modifier func setLimit(resource: int, soft: int, hard: int): int {
+        var data = le64Bytes(soft);
+        for (x in le64Bytes(hard)) {
+            data.push(x);
+        }
+        if (!this.poke(this.buf, bytesFromInts(data))) {
+            return EIO;
+        }
+        return this.status(cSetrlimit(resource as int32, this.buf) as int);
+    }
+
+    ## getrusage(): [0, user seconds, user microseconds, system seconds,
+    ## system microseconds, then the 14 counters from ru_maxrss to
+    ## ru_nivcsw], or [errno].
+    pub modifier func usage(who: int): list[int] {
+        if ((cGetrusage(who as int32, this.buf) as int) < 0) {
+            return [this.errno()];
+        }
+        let b = this.read(this.buf, RUSAGE_SIZE);
+        var out = [0, le64(b, 0), les32(b, 8), le64(b, 16), les32(b, 24)];
+        var at = 32;
+        while (at < RUSAGE_SIZE) {
+            out.push(le64(b, at));
+            at += 8;
+        }
+        return out;
+    }
+
+    ## The size of a memory page.
+    pub func pageSize(): int {
+        return cGetpagesize() as int;
+    }
+
+    # ------------------------------------------------------------ signals
+
+    ## Sets a signal's disposition to the default (0) or to ignored (1): 0,
+    ## or errno.
+    pub modifier func setDisposition(sig: int, ignore: bool): int {
+        let r = cSignal(sig as int32, if (ignore) { SIG_IGN } else { SIG_DFL });
+        return if (r == -1) { this.errno() } else { 0 };
+    }
+
+    ## Ignores SIGPIPE and SIGXFSZ, as CPython does at startup: a write to a
+    ## closed pipe then fails with EPIPE (BrokenPipeError) instead of
+    ## ending the process.
+    pub func ignoreStartupSignals(): void {
+        let a = cSignal(SIGPIPE as int32, SIG_IGN);
+        let b = cSignal(SIGXFSZ as int32, SIG_IGN);
+    }
+
+    # ------------------------------------------------------------ processes
+
+    ## fork(): the child's pid in the parent, 0 in the child, or -errno. A
+    ## child gets a scratch file of its own.
+    pub modifier func forkProcess(): int {
+        let pid = cFork() as int;
+        if (pid < 0) {
+            return -this.errno();
+        }
+        if (pid == 0) {
+            this.detach();
+        }
+        return pid;
+    }
+
+    ## fork() for fork_exec: the child keeps the parent's scratch file and
+    ## must not read memory through it (childSetup and childExec do not)
+    ## until it calls detach().
+    pub modifier func forkBare(): int {
+        let pid = cFork() as int;
+        return if (pid < 0) { -this.errno() } else { pid };
+    }
+
+    ## Ends the process at once, without cleanup (os._exit).
+    pub func exitNow(code: int): void {
+        cExitNow(code as int32);
+    }
+
+    ## waitpid(), retried after EINTR: [pid, status] ([0, 0] when WNOHANG
+    ## finds no child that changed state), or [-errno].
+    pub modifier func waitPid(pid: int, options: int): list[int] {
+        while (true) {
+            let r = cWaitpid(pid as int32, this.buf, options as int32) as int;
+            if (r < 0) {
+                let e = this.errno();
+                if (e == EINTR) {
+                    continue;
+                }
+                return [-e];
+            }
+            if (r == 0) {
+                return [0, 0];
+            }
+            let b = this.read(this.buf, 4);
+            return [r, les32(b, 0)];
+        }
+        return [-EINTR];
+    }
+
+    ## kill() (killpg() when group is true): 0, or errno.
+    pub modifier func signalProcess(pid: int, sig: int, group: bool): int {
+        let r = if (group) { cKillpg(pid as int32, sig as int32) as int } else { cKill(pid as int32, sig as int32) as int };
+        return this.status(r);
+    }
+
+    ## The process-group and session calls: what: 0 getpgid(a), 1
+    ## setpgid(a, b), 2 getpgrp(), 3 setsid(), 4 getsid(a). The result, or
+    ## -errno.
+    pub modifier func processGroup(what: int, a: int, b: int): int {
+        let r = match what {
+            0 => cGetpgid(a as int32) as int,
+            1 => cSetpgid(a as int32, b as int32) as int,
+            2 => cGetpgrp() as int,
+            3 => cSetsid() as int,
+            _ => cGetsid(a as int32) as int,
+        };
+        return this.orErr(r);
+    }
+
+    ## Copies byte strings to C memory as NUL-terminated strings after a
+    ## NULL-terminated array of pointers to them (an argv or envp): the
+    ## block's address (which is also the array's) and each string's
+    ## address, or 0 and [] when there is no memory. The caller frees the
+    ## block.
+    pub modifier func charArray(items: list[bytes]): (int, list[int]) {
+        let n = items.len();
+        var size = 8 * (n + 1);
+        for (it in items) {
+            size += it.length() + 1;
+        }
+        let block = cMalloc(size);
+        if (block == 0) {
+            return (0, []);
+        }
+        var ptrs: list[int] = [];
+        var data: list[int] = [];
+        var at = 8 * (n + 1);
+        for (it in items) {
+            ptrs.push(block + at);
+            for (x in le64Bytes(block + at)) {
+                data.push(x);
+            }
+            at += it.length() + 1;
+        }
+        for (x in le64Bytes(0)) {
+            data.push(x);
+        }
+        for (it in items) {
+            var i = 0;
+            let m = it.length();
+            while (i < m) {
+                data.push(it[i]);
+                i += 1;
+            }
+            data.push(0);
+        }
+        if (!this.poke(block, bytesFromInts(data))) {
+            cFree(block);
+            return (0, []);
+        }
+        return (block, ptrs);
+    }
+
+    ## A block of 32-bit values in C memory (setgroups()'s list), or 0.
+    pub modifier func intArray(values: list[int]): int {
+        let block = cMalloc(if (values.len() == 0) { 4 } else { 4 * values.len() });
+        if (block == 0) {
+            return 0;
+        }
+        var data: list[int] = [];
+        for (v in values) {
+            data.push(v & 255);
+            data.push((v >> 8) & 255);
+            data.push((v >> 16) & 255);
+            data.push((v >> 24) & 255);
+        }
+        if (values.len() > 0 and !this.poke(block, bytesFromInts(data))) {
+            cFree(block);
+            return 0;
+        }
+        return block;
+    }
+
+    ## Frees memory from charArray() or intArray().
+    pub func release(block: int): void {
+        if (block != 0) {
+            cFree(block);
+        }
+    }
+
+    ## A pipe for fork_exec to learn how the child's exec went: both ends
+    ## close-on-exec and above 2 (so the child's dup2()s onto 0, 1 and 2
+    ## leave them alone). [0, read end, write end], or [errno].
+    pub modifier func reportPipe(): list[int] {
+        let p = this.pipeFds();
+        if (p[0] != 0) {
+            return p;
+        }
+        var out = [0];
+        var i = 1;
+        while (i < 3) {
+            var fd = p[i];
+            if (fd < 3) {
+                let moved = this.orErr(cFcntlArg(fd as int32, F_DUPFD_CLOEXEC as int32, 0, 0, 0, 0, 0, 0, 3) as int);
+                let c = cClose(fd as int32);
+                if (moved < 0) {
+                    return [-moved];
+                }
+                fd = moved;
+            }
+            out.push(fd);
+            i += 1;
+        }
+        return out;
+    }
+
+    ## A record for fork_exec's parent: what failed (1 before chdir, 2
+    ## chdir, 3 an exec, 4 preexec_fn, 5 every exec) and errno's 4 bytes,
+    ## written from
+    ## memory so that the child reads nothing through the scratch file.
+    pub func childReport(fd: int, stage: int, codes: int): void {
+        let a = cWrite(fd as int32, codes + stage, 1);
+        let b = cWrite(fd as int32, cError(), 4);
+    }
+
+    ## Makes a descriptor inherited (FIONCLEX) or not (FIOCLEX): the
+    ## ioctl()'s result.
+    func setCloexec(fd: int, inherit: bool): int {
+        return cIoctl(fd as int32, if (inherit) { FIONCLEX } else { FIOCLEX }) as int;
+    }
+
+    ## The child's side of fork_exec up to preexec_fn, as child_exec in
+    ## CPython's Modules/_posixsubprocess.c does it: 0, or the stage that
+    ## failed (1, or 2 for chdir) with errno set. fds holds p2cread,
+    ## p2cwrite, c2pread, c2pwrite, errread, errwrite and errpipe_read;
+    ## ids holds the umask, pgid, gid and uid to set (-1 for none) and the
+    ## number of extra groups (-1 for no setgroups()).
+    pub func childSetup(fds: list[int], keep: list[int], errpipeWrite: int, cwd: int, ids: list[int], groups: int,
+            restoreSignals: bool, newSession: bool): int {
+        let p2cread = fds[0];
+        let p2cwrite = fds[1];
+        let c2pread = fds[2];
+        var c2pwrite = fds[3];
+        let errread = fds[4];
+        var errwrite = fds[5];
+        let errpipeRead = fds[6];
+        for (fd in keep) {
+            if (fd != errpipeWrite and this.setCloexec(fd, true) < 0) {
+                return 1;
+            }
+        }
+        if (p2cwrite != -1 and (cClose(p2cwrite as int32) as int) < 0) {
+            return 1;
+        }
+        if (c2pread != -1 and (cClose(c2pread as int32) as int) < 0) {
+            return 1;
+        }
+        if (errread != -1 and (cClose(errread as int32) as int) < 0) {
+            return 1;
+        }
+        if (errpipeRead != -1 and (cClose(errpipeRead as int32) as int) < 0) {
+            return 1;
+        }
+        # A descriptor that is 0, 1 or 2 could be overwritten by the dup2()s
+        # below (CPython's issue 12607).
+        if (c2pwrite == 0) {
+            c2pwrite = cDup(c2pwrite as int32) as int;
+            if (c2pwrite < 0 or this.setCloexec(c2pwrite, false) < 0) {
+                return 1;
+            }
+        }
+        while (errwrite == 0 or errwrite == 1) {
+            errwrite = cDup(errwrite as int32) as int;
+            if (errwrite < 0 or this.setCloexec(errwrite, false) < 0) {
+                return 1;
+            }
+        }
+        # dup2() clears close-on-exec, but is a no-op onto itself.
+        if (p2cread == 0) {
+            if (this.setCloexec(0, true) < 0) {
+                return 1;
+            }
+        } else if (p2cread != -1 and (cDup2(p2cread as int32, 0 as int32) as int) < 0) {
+            return 1;
+        }
+        if (c2pwrite == 1) {
+            if (this.setCloexec(1, true) < 0) {
+                return 1;
+            }
+        } else if (c2pwrite != -1 and (cDup2(c2pwrite as int32, 1 as int32) as int) < 0) {
+            return 1;
+        }
+        if (errwrite == 2) {
+            if (this.setCloexec(2, true) < 0) {
+                return 1;
+            }
+        } else if (errwrite != -1 and (cDup2(errwrite as int32, 2 as int32) as int) < 0) {
+            return 1;
+        }
+        if (cwd != 0 and (cChdirAt(cwd) as int) < 0) {
+            return 2;
+        }
+        let umaskValue = ids[0];
+        let pgid = ids[1];
+        let gid = ids[2];
+        let uid = ids[3];
+        let groupCount = ids[4];
+        if (umaskValue >= 0) {
+            let u = cUmask(umaskValue as int32);
+        }
+        if (restoreSignals) {
+            let a = cSignal(SIGPIPE as int32, SIG_DFL);
+            let b = cSignal(SIGXFSZ as int32, SIG_DFL);
+        }
+        if (newSession and (cSetsid() as int) < 0) {
+            return 1;
+        }
+        if (pgid >= 0 and (cSetpgid(0 as int32, pgid as int32) as int) < 0) {
+            return 1;
+        }
+        if (groupCount >= 0 and (cSetgroups(groupCount as int32, groups) as int) < 0) {
+            return 1;
+        }
+        if (gid != -1 and (cSetregid(gid as int32, gid as int32) as int) < 0) {
+            return 1;
+        }
+        if (uid != -1 and (cSetreuid(uid as int32, uid as int32) as int) < 0) {
+            return 1;
+        }
+        return 0;
+    }
+
+    ## The child's side of fork_exec after preexec_fn: closes the
+    ## descriptors from 3 up that the parent had open (openFds), except
+    ## those kept, the report pipe and the scratch file, then tries each
+    ## executable in turn, reporting each failed exec to the parent, and
+    ## exits with status 255 if none ran.
+    pub func childExec(paths: list[int], argv: int, envp: int, closeFds: bool, openFds: list[int], keep: list[int],
+            report: int, codes: int): void {
+        if (closeFds) {
+            for (fd in openFds) {
+                if (fd >= 3 and fd != report and fd != this.fd and !hasInt(keep, fd)) {
+                    let c = cClose(fd as int32);
+                }
+            }
+        }
+        for (path in paths) {
+            let r = if (envp != 0) { cExecve(path, argv, envp) } else { cExecv(path, argv) };
+            this.childReport(report, 3, codes);
+        }
+        # The records so far only say which executables failed: an exec
+        # after them may have succeeded. This one says that none did.
+        this.childReport(report, 5, codes);
+        cExitNow(255 as int32);
+    }
+
+    ## The bytes 0 to 7 in C memory, which childReport() writes its stage
+    ## codes from; 0 when there is no memory.
+    pub modifier func stageCodes(): int {
+        let block = cMalloc(8);
+        if (block == 0) {
+            return 0;
+        }
+        if (!this.poke(block, bytesFromInts([0, 1, 2, 3, 4, 5, 6, 7]))) {
+            cFree(block);
+            return 0;
+        }
+        return block;
+    }
+
+    ## execv() or execve() (envp 0 for execv()): returns only on failure,
+    ## with errno.
+    pub modifier func execProgram(path: bytes, args: list[bytes], env: Option[list[bytes]]): int {
+        let (pathBlock, pathPtrs) = this.charArray([path]);
+        let (argBlock, argPtrs) = this.charArray(args);
+        var envBlock = 0;
+        var ok = pathBlock != 0 and argBlock != 0;
+        match env {
+            Some(entries) => {
+                let (eb, ep) = this.charArray(entries);
+                envBlock = eb;
+                ok = ok and eb != 0;
+            },
+            None => {},
+        }
+        if (!ok) {
+            this.release(pathBlock);
+            this.release(argBlock);
+            this.release(envBlock);
+            return ENOMEM;
+        }
+        let r = if (envBlock != 0) { cExecve(pathPtrs[0], argBlock, envBlock) } else { cExecv(pathPtrs[0], argBlock) };
+        let e = this.errno();
+        this.release(pathBlock);
+        this.release(argBlock);
+        this.release(envBlock);
+        return e;
     }
 }

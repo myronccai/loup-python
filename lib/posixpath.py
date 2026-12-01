@@ -21,23 +21,57 @@ altsep = None
 devnull = "/dev/null"
 
 
-def _fspath(path: object) -> str:
+def _fspath(path: object) -> object:
     """
-        Converts a path-like object to str.
+        Converts a path-like object to str or bytes.
 
-        :param path: A str or an object with __fspath__.
+        :param path: A str, bytes or an object with __fspath__.
 
-        :returns: The path string.
+        :returns: The path.
         :raises: TypeError
     """
-    if isinstance(path, str):
+    if isinstance(path, (str, bytes)):
         return path
     method = getattr(type(path), "__fspath__", None)
     if method is None:
         err_msg = f"expected str, bytes or os.PathLike object, not {type(path).__name__}"
         raise TypeError(err_msg)
     result = method(path)
+    if not isinstance(result, (str, bytes)):
+        err_msg = (f"expected {type(path).__name__}.__fspath__() to return str or bytes, "
+                   f"not {type(result).__name__}")
+        raise TypeError(err_msg)
     return result
+
+
+def _like(p: object, text: str) -> object:
+    """
+        text as the same type as the path p (bytes paths take bytes).
+
+        :param p: A str or bytes path.
+        :param text: An ASCII string.
+
+        :returns: text, or its bytes.
+    """
+    if isinstance(p, bytes):
+        result = text.encode("ascii")
+        return result
+    return text
+
+
+def _check_mix(function_name: str, paths: list) -> None:
+    """
+        Raises CPython's TypeError when str and bytes paths are mixed.
+
+        :param function_name: The function, for the message.
+        :param paths: The paths.
+
+        :raises: TypeError
+    """
+    kinds = set(isinstance(one, bytes) for one in paths)
+    if len(kinds) > 1:
+        raise TypeError("Can't mix strings and bytes in path components") from None
+    return
 
 
 def normcase(s: str) -> str:
@@ -53,7 +87,7 @@ def isabs(s: str) -> bool:
         True for absolute paths.
     """
     path = _fspath(path=s)
-    result = path.startswith("/")
+    result = path.startswith(_like(path, "/"))
     return result
 
 
@@ -67,14 +101,16 @@ def join(a: str, *p: str) -> str:
         :returns: The joined path.
     """
     path = _fspath(path=a)
-    for b in p:
-        b = _fspath(path=b)
-        if b.startswith("/"):
+    parts = [_fspath(path=b) for b in p]
+    _check_mix(function_name="join", paths=[path] + parts)
+    sep = _like(path, "/")
+    for b in parts:
+        if b.startswith(sep):
             path = b
-        elif path == "" or path.endswith("/"):
+        elif len(path) == 0 or path.endswith(sep):
             path = path + b
         else:
-            path = path + "/" + b
+            path = path + sep + b
     return path
 
 
@@ -83,11 +119,12 @@ def split(p: str) -> tuple:
         Splits a path into (head, tail) where tail is the last component.
     """
     p = _fspath(path=p)
-    i = p.rfind("/") + 1
+    sep = _like(p, "/")
+    i = p.rfind(sep) + 1
     head = p[:i]
     tail = p[i:]
-    if head != "" and head != "/" * len(head):
-        head = head.rstrip("/")
+    if len(head) > 0 and head != sep * len(head):
+        head = head.rstrip(sep)
     result = (head, tail)
     return result
 
@@ -97,16 +134,17 @@ def splitext(p: str) -> tuple:
         Splits a path into (root, ext); leading dots of the name do not count.
     """
     p = _fspath(path=p)
-    sep_index = p.rfind("/")
-    dot_index = p.rfind(".")
+    dot = _like(p, ".")
+    sep_index = p.rfind(_like(p, "/"))
+    dot_index = p.rfind(dot)
     if dot_index > sep_index:
         filename_index = sep_index + 1
         while filename_index < dot_index:
-            if p[filename_index] != ".":
+            if p[filename_index:filename_index + 1] != dot:
                 result = (p[:dot_index], p[dot_index:])
                 return result
             filename_index += 1
-    result = (p, "")
+    result = (p, p[:0])
     return result
 
 
@@ -124,13 +162,15 @@ def splitroot(p: str) -> tuple:
         Splits a path into (drive, root, tail).
     """
     p = _fspath(path=p)
-    if not p.startswith("/"):
-        result = ("", "", p)
+    sep = _like(p, "/")
+    empty = p[:0]
+    if not p.startswith(sep):
+        result = (empty, empty, p)
         return result
-    if not p.startswith("//") or p.startswith("///"):
-        result = ("", "/", p[1:])
+    if not p.startswith(sep * 2) or p.startswith(sep * 3):
+        result = (empty, sep, p[1:])
         return result
-    result = ("", p[:2], p[2:])
+    result = (empty, p[:2], p[2:])
     return result
 
 
@@ -139,7 +179,7 @@ def basename(p: str) -> str:
         The final component of a path.
     """
     p = _fspath(path=p)
-    i = p.rfind("/") + 1
+    i = p.rfind(_like(p, "/")) + 1
     result = p[i:]
     return result
 
@@ -149,18 +189,34 @@ def dirname(p: str) -> str:
         The directory component of a path.
     """
     p = _fspath(path=p)
-    i = p.rfind("/") + 1
+    sep = _like(p, "/")
+    i = p.rfind(sep) + 1
     head = p[:i]
-    if head != "" and head != "/" * len(head):
-        head = head.rstrip("/")
+    if len(head) > 0 and head != sep * len(head):
+        head = head.rstrip(sep)
     return head
+
+
+def _text(path: object) -> str:
+    """
+        A path as str, for the C library calls (bytes are UTF-8).
+
+        :param path: A path-like object.
+
+        :returns: The str.
+    """
+    path = _fspath(path=path)
+    if isinstance(path, bytes):
+        result = path.decode("utf-8")
+        return result
+    return path
 
 
 def exists(path: str) -> bool:
     """
         True when the path exists.
     """
-    result = _os.exists(_fspath(path=path))
+    result = _os.exists(_text(path=path))
     return result
 
 
@@ -171,7 +227,7 @@ def isfile(path: str) -> bool:
     """
         True for existing regular files.
     """
-    result = _os.isfile(_fspath(path=path))
+    result = _os.isfile(_text(path=path))
     return result
 
 
@@ -179,7 +235,7 @@ def isdir(s: str) -> bool:
     """
         True for existing directories.
     """
-    result = _os.isdir(_fspath(path=s))
+    result = _os.isdir(_text(path=s))
     return result
 
 
@@ -194,7 +250,7 @@ def ismount(path: str) -> bool:
     """
         True only for "/".
     """
-    result = abspath(path=path) == "/"
+    result = abspath(path=path) in ("/", b"/")
     return result
 
 
@@ -204,7 +260,7 @@ def getsize(filename: str) -> int:
 
         :raises: FileNotFoundError
     """
-    result = _os.getsize(_fspath(path=filename))
+    result = _os.getsize(_text(path=filename))
     return result
 
 
@@ -213,9 +269,11 @@ def expanduser(path: str) -> str:
         Replaces a leading ~ with the home directory.
     """
     path = _fspath(path=path)
-    if not path.startswith("~"):
+    tilde = _like(path, "~")
+    sep = _like(path, "/")
+    if not path.startswith(tilde):
         return path
-    i = path.find("/", 1)
+    i = path.find(sep, 1)
     if i < 0:
         i = len(path)
     if i != 1:
@@ -223,8 +281,15 @@ def expanduser(path: str) -> str:
     home = _os.getenv("HOME")
     if home is None:
         return path
-    home = home.rstrip("/")
-    result = (home + path[i:]) if home != "" else ("/" + path[i:].lstrip("/") if path[i:] != "" else "/")
+    if isinstance(path, bytes):
+        home = home.encode("utf-8")
+    home = home.rstrip(sep)
+    if len(home) > 0:
+        result = home + path[i:]
+    elif len(path[i:]) > 0:
+        result = sep + path[i:].lstrip(sep)
+    else:
+        result = sep
     return result
 
 
@@ -234,8 +299,29 @@ def expandvars(path: str) -> str:
         variables are left unchanged.
     """
     path = _fspath(path=path)
+    if isinstance(path, bytes):
+        # Bytes are expanded as Latin-1 text, the values as their UTF-8 bytes.
+        if b"$" not in path:
+            return path
+        text = _expand_text(path=path.decode("latin-1"), encode=True)
+        result = text.encode("latin-1")
+        return result
     if "$" not in path:
         return path
+    result = _expand_text(path=path, encode=False)
+    return result
+
+
+def _expand_text(path: str, encode: bool) -> str:
+    """
+        expandvars() on text.
+
+        :param path: The path.
+        :param encode: Whether values become their UTF-8 bytes read as
+            Latin-1 (for a bytes path).
+
+        :returns: The expanded text.
+    """
     out = []
     i = 0
     n = len(path)
@@ -252,6 +338,8 @@ def expandvars(path: str) -> str:
                 break
             name = path[i + 2:end]
             value = _os.getenv(name)
+            if value is not None and encode:
+                value = value.encode("utf-8").decode("latin-1")
             out.append(path[i:end + 1] if value is None else value)
             i = end + 1
             continue
@@ -264,6 +352,8 @@ def expandvars(path: str) -> str:
             i += 1
             continue
         value = _os.getenv(name)
+        if value is not None and encode:
+            value = value.encode("utf-8").decode("latin-1")
         out.append(path[i:j] if value is None else value)
         i = j
     result = "".join(out)
@@ -275,25 +365,28 @@ def normpath(path: str) -> str:
         Collapses redundant separators and up-level references.
     """
     path = _fspath(path=path)
-    if path == "":
-        return "."
+    sep = _like(path, "/")
+    dot = _like(path, ".")
+    dotdot = _like(path, "..")
+    if len(path) == 0:
+        return dot
     initial_slashes = 0
-    if path.startswith("/"):
+    if path.startswith(sep):
         initial_slashes = 1
-        if path.startswith("//") and not path.startswith("///"):
+        if path.startswith(sep * 2) and not path.startswith(sep * 3):
             initial_slashes = 2
-    comps = path.split("/")
+    comps = path.split(sep)
     new_comps = []
     for comp in comps:
-        if comp in ("", "."):
+        if len(comp) == 0 or comp == dot:
             continue
-        if comp != ".." or (initial_slashes == 0 and len(new_comps) == 0) or (len(new_comps) > 0 and new_comps[-1] == ".."):
+        if comp != dotdot or (initial_slashes == 0 and len(new_comps) == 0) or (len(new_comps) > 0 and new_comps[-1] == dotdot):
             new_comps.append(comp)
         elif len(new_comps) > 0:
             new_comps.pop()
-    result = "/" * initial_slashes + "/".join(new_comps)
-    if result == "":
-        return "."
+    result = sep * initial_slashes + sep.join(new_comps)
+    if len(result) == 0:
+        return dot
     return result
 
 
@@ -303,7 +396,10 @@ def abspath(path: str) -> str:
     """
     path = _fspath(path=path)
     if not isabs(s=path):
-        path = join(_os.getcwd(), path)
+        cwd = _os.getcwd()
+        if isinstance(path, bytes):
+            cwd = cwd.encode("utf-8")
+        path = join(cwd, path)
     result = normpath(path=path)
     return result
 
@@ -323,17 +419,20 @@ def relpath(path: str, start: object = None) -> str:
         :raises: ValueError
     """
     path = _fspath(path=path)
-    if path == "":
+    if len(path) == 0:
         raise ValueError("no path specified")
     if start is None:
-        start = curdir
+        start = _like(path, curdir)
     start = _fspath(path=start)
-    start_list = [x for x in abspath(path=start).split("/") if x != ""]
-    path_list = [x for x in abspath(path=path).split("/") if x != ""]
+    _check_mix(function_name="relpath", paths=[path, start])
+    sep = _like(path, "/")
+    start_list = [x for x in abspath(path=start).split(sep) if len(x) > 0]
+    path_list = [x for x in abspath(path=path).split(sep) if len(x) > 0]
     common = len(_commonprefix([start_list, path_list]))
-    rel_list = [pardir] * (len(start_list) - common) + path_list[common:]
+    rel_list = [_like(path, pardir)] * (len(start_list) - common) + path_list[common:]
     if len(rel_list) == 0:
-        return curdir
+        result = _like(path, curdir)
+        return result
     result = join(*rel_list)
     return result
 
@@ -376,10 +475,13 @@ def commonpath(paths: object) -> str:
     paths = [_fspath(path=p) for p in paths]
     if len(paths) == 0:
         raise ValueError("commonpath() arg is an empty sequence")
-    absolute = set(p.startswith("/") for p in paths)
+    _check_mix(function_name="commonpath", paths=paths)
+    sep = _like(paths[0], "/")
+    dot = _like(paths[0], ".")
+    absolute = set(p.startswith(sep) for p in paths)
     if len(absolute) > 1:
         raise ValueError("Can't mix absolute and relative paths")
-    split_paths = [[c for c in p.split("/") if c != "" and c != "."] for p in paths]
+    split_paths = [[c for c in p.split(sep) if len(c) > 0 and c != dot] for p in paths]
     s1 = min(split_paths)
     s2 = max(split_paths)
     common = s1
@@ -387,8 +489,8 @@ def commonpath(paths: object) -> str:
         if c != s2[i]:
             common = s1[:i]
             break
-    prefix = "/" if paths[0].startswith("/") else ""
-    result = prefix + "/".join(common)
+    prefix = sep if paths[0].startswith(sep) else sep[:0]
+    result = prefix + sep.join(common)
     return result
 
 

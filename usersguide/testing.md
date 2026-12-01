@@ -54,6 +54,13 @@ tests/run.sh --regen lib_abc                  # record expected output with pyth
    `$PYTHON`, else `uv python find 3.15`, else `python3.15` on PATH.
 4. Run `tests/run.sh <topic>` and fix the interpreter until the case passes.
 
+A case that needs the C library (processes, sockets, `select`, `fcntl`,
+`resource`, or a recursion too deep for the Loup interpreter's stack) has
+the line `# lanes: native`: `tests/run.sh` runs it with `--bin` and skips it
+under `loup run`, which reports `skipped N`. Such a case must not print
+descriptor numbers, pids or ports, which differ from CPython's (spec,
+deviation 47).
+
 Helper modules for import tests live in `tests/cases/support/` (a package).
 
 The two extension cases import modules written in Loup. Each has a
@@ -104,6 +111,26 @@ extension.
 | `strings` | `str` methods, formatting, f-strings |
 | `sys_exit` | `sys.exit` and `SystemExit` |
 | `uncaught` | An uncaught exception's traceback and exit status |
+| `ast_nodes` | The `_ast` node classes: hierarchy, fields, defaults and errors, repr |
+| `codecs_module` | `_codecs`, CPython's `codecs` and `encodings` over it, encoding and decoding through the registry |
+| `file_descriptors` | File descriptors through `os`: open, read, write, seek, stat, truncate, dup, pipe, inheritance, errors |
+| `fstrings_pep701` | PEP 701 f-strings: nested quotes and f-strings, backslashes, comments and nested format specs |
+| `posix_module` | `posix`, `errno`, `_collections`, `sys.flags`, `sys.audit` |
+| `template_strings` | PEP 750 t-strings and `string.templatelib` |
+| `type_params` | PEP 695 type parameters and aliases, PEP 696 defaults |
+| `union_types` | `X \| Y` and `typing.Union`, `sentinel`, 3.13+ docstrings, bytes regular expressions |
+| `except_star` | `except*`: splitting groups, re-raises, nesting, `else`/`finally`, the SyntaxErrors |
+| `library_shims` | `gc`, `sys.monitoring`, the `importlib` stand-ins, `*bases`/`**keywords` in a class statement, float's methods |
+| `struct_module` | `struct` over `_struct`: every format code, sizes, alignment, NaNs, buffers, errors |
+| `runtime_limits` | Ranges near the ends of int64, `exec`/`eval` of a function's code, dict and set lookups whose `__eq__` changes the table |
+| `name_mangling` | Private names in class bodies: attributes, defs, parameters, imports, `except` and `match` targets, comprehensions, f-strings, nested and local classes |
+| `bytes_paths` | `os.path` on bytes, `fsencode`/`fsdecode`, `os.environ` as a full mapping, `get_exec_path` |
+| `socket_conversions` | `inet_aton`/`ntoa`/`pton`/`ntop`, byte-order functions, constants, `CMSG_*` |
+| `deep_containers` | (native) RecursionError from hashing, repr and comparison of deeply nested containers |
+| `subprocess_calls` | (native) `subprocess`, `os.fork`, the exec and spawn functions, `waitpid`, `kill`, `os.system`, `os.popen`, SIGPIPE |
+| `select_fcntl` | (native) `select`, `poll`, `kqueue`, `selectors`, `fcntl`, `flock`, `lockf`, `resource` |
+| `socket_network` | (native) TCP, UDP, `socketpair`, `makefile`, timeouts, non-blocking sockets, name and service lookups |
+| `asyncio_basics` | (native) `asyncio`: tasks, timeouts, a streams server and client, subprocesses, queues, task groups |
 
 ## Differential probes
 

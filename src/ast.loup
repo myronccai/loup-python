@@ -210,6 +210,18 @@ pub class FuncDef {
     pub var annScope: bool = false;
     ## 0 = no code object made yet, k > 0 = Interp.funcCodes[k - 1].
     pub var codeIdx: int = 0;
+    ## The name a def statement binds when it differs from name (__name__):
+    ## a private name mangled inside a class (Parser.mangle), else "".
+    pub var bindName: string = "";
+
+    pub modifier func setBindName(n: string): void {
+        this.bindName = n;
+    }
+
+    ## The name a def statement binds.
+    pub func binding(): string {
+        return if (this.bindName == "") { this.name } else { this.bindName };
+    }
 
     pub modifier func setAnnotations(names: list[string], exprs: list[Expr]): void {
         this.annNames = names;
@@ -247,6 +259,9 @@ pub class ClassDef {
     pub let keywords: list[Arg];
     pub let body: list[Stmt];
     pub let line: int;
+    ## The name the class statement binds: name, or the private name mangled
+    ## inside an enclosing class (Parser.mangle).
+    pub let bindName: string;
     ## __static_attributes__, worked out on the first run of the statement.
     pub var staticAttrs: list[string] = [];
     pub var staticDone: bool = false;

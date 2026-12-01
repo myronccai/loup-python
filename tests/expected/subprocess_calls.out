@@ -1,0 +1,40 @@
+CompletedProcess(args=['echo', 'hello', 'world'], returncode=0, stdout=b'hello world\n', stderr=b'')
+0 X2
+
+b'piped data\n'
+out
+err
+
+FileNotFoundError [Errno 2] No such file or directory: 'nonexistent-command-for-loup'
+cwd [Errno 2] No such file or directory: '/nonexistent/dir'
+CalledProcessError Command ['sh', '-c', 'exit 3'] returned non-zero exit status 3.
+b'ok'
+inherited
+
+extra inherited
+
+/
+
+TimeoutExpired Command '['sleep', '3']' timed out after 0.2 seconds
+terminated -15
+communicate 200000 0
+preexec 0
+SubprocessError Exception occurred in preexec_fn.
+big input to true 0
+3 (5, '')
+popen
+512 0
+child status 7
+exec status True 9
+killed True 9 -9
+4 0
+waitpid ChildProcessError [Errno 10] No child processes
+kill ProcessLookupError [Errno 3] No such process
+execv empty ValueError execv() arg 2 must not be empty
+execv type TypeError execv() arg 2 must be a tuple or list
+execv missing FileNotFoundError [Errno 2] No such file or directory
+True 1 False 19 True True
+True True
+handler [30]
+BrokenPipeError [Errno 32] Broken pipe
+--- exit 0

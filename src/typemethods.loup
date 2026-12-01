@@ -3084,6 +3084,22 @@ pub class TypeMethods : PyRuntime {
 
     ## A step object (PyGen kind GK_CWRAP up) over target.
     pub safe modifier func mkStep(kind: int, target: Option[PyGen], arg: Value, isClose: bool, inner: Value): Value {
+        if (kind == GK_ASEND or kind == GK_ATHROW) {
+            match target {
+                Some(t) => {
+                    # CPython's async_gen_init_hooks: the first step of an async
+                    # generator calls the firstiter hook.
+                    if (t.kind == GK_AGEN and !t.hooksCalled) {
+                        t.hooksCalled = true;
+                        match this.asyncGenFirstIter {
+                            Value.VNone => {},
+                            _ => { let r = this.callValue(this.asyncGenFirstIter, [Value.VGen(o_ = t)], {}); },
+                        }
+                    }
+                },
+                None => {},
+            }
+        }
         let name = if (kind == GK_CWRAP) { "coroutine_wrapper" } else if (kind == GK_ASEND) { "async_generator_asend" } else if (kind == GK_ATHROW) { "async_generator_athrow" } else { "anext_awaitable" };
         let g = PyGen(this.newId(), name);
         g.setKind(kind, name);

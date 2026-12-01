@@ -1719,7 +1719,7 @@ pub class Interp : Builtins {
                     f = this.callValue(decos[i], [f], {});
                     i -= 1;
                 }
-                this.store(fd.name, f, scope);
+                this.store(fd.binding(), f, scope);
                 return Flow.Normal;
             },
             Stmt.ClassDefS(cd, decorators, line) => {
@@ -2152,7 +2152,7 @@ pub class Interp : Builtins {
             cls = this.callValue(decos[i], [cls], {});
             i -= 1;
         }
-        this.store(cd.name, cls, scope);
+        this.store(cd.bindName, cls, scope);
     }
 
     pub safe modifier override func makeExceptionValue(v: Value): Value {

@@ -1,0 +1,10 @@
+['B', 'A', 'C'] ['a', 'b', 'c']
+wait_for timed out
+b'echo: ping\n'
+b'from a subprocess\n' 0
+shell 3
+[None, [0, 1, 2]]
+X
+[0, 1, 2]
+event set True
+--- exit 0

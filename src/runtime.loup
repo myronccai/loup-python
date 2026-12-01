@@ -35,6 +35,9 @@ from core.math import (floor, pow, isNan);
 
 ## A Python exception in flight: `pyval` is the exception instance and `tb`
 ## the traceback lines captured where it was raised.
+## The deepest a recursive operation on containers goes (PyRuntime.enterNative).
+pub const NATIVE_DEPTH_LIMIT: int = 15000;
+
 pub class PyExc : Exception {
     pub let pyval: Value;
     pub let tb: list[string];
@@ -200,6 +203,13 @@ pub class PyRuntime {
     ## were given (nothing calls them).
     pub var switchInterval: float = 0.005;
     pub var traceFunc: Value = Value.VNone;
+    ## How deeply recursive operations on containers (hash, repr,
+    ## comparison) are nested: past NATIVE_DEPTH_LIMIT they raise
+    ## RecursionError, before the native stack overflows.
+    pub var nativeDepth: int = 0;
+    ## sys.set_asyncgen_hooks()'s firstiter: called with an async generator
+    ## the first time it is stepped (lib/_asyncgen.py).
+    pub var asyncGenFirstIter: Value = Value.VNone;
     pub var profileFunc: Value = Value.VNone;
     ## The dict exec() and eval() put under __builtins__ (Interp.builtinsDictValue).
     pub var builtinsAsDict: Option[Value] = None;
@@ -429,6 +439,18 @@ pub class PyRuntime {
             print(this.out.join(""));
             this.out = [];
             this.outLen = 0;
+        }
+    }
+
+    # ------------------------------------------------------------- native depth
+
+    ## Enters a level of a recursive operation on containers; the caller
+    ## leaves it with `this.nativeDepth -= 1` in a finally.
+    pub safe modifier func enterNative(what: string): void {
+        this.nativeDepth += 1;
+        if (this.nativeDepth > NATIVE_DEPTH_LIMIT) {
+            this.nativeDepth -= 1;
+            this.raiseErr("RecursionError", "maximum recursion depth exceeded" + what);
         }
     }
 
@@ -1218,12 +1240,18 @@ pub class PyRuntime {
                 if (!s.frozen) {
                     this.typeError("unhashable type: 'set'");
                 }
+                if (s.keyVersion == s.d.version) {
+                    return s.keyCache;
+                }
                 var keys: list[string] = [];
                 for (k in s.d.liveKeys()) {
                     keys.push(this.hashKey(k));
                 }
                 keys.sort(func(a: string, b: string): int { return a.compareTo(b); });
-                return "z" + str(keys.len()) + "(" + keys.join("") + ")";
+                let key = "z" + str(keys.len()) + "(" + keys.join("") + ")";
+                let fs = s;
+                fs.cacheKey(key, s.d.version);
+                return key;
             },
             VList(_) => {
                 this.typeError("unhashable type: 'list'");
@@ -1348,8 +1376,13 @@ pub class PyRuntime {
             VBig(b) => { return pyHashBig(b); },
             VTuple(t) => {
                 var hashes: list[int] = [];
-                for (x in t.items) {
-                    hashes.push(this.hashInt(x));
+                this.enterNative(" while hashing a tuple");
+                try {
+                    for (x in t.items) {
+                        hashes.push(this.hashInt(x));
+                    }
+                } finally {
+                    this.nativeDepth -= 1;
                 }
                 return pyHashTuple(hashes);
             },
@@ -2911,31 +2944,49 @@ pub class PyRuntime {
         if (x.len() != y.len()) {
             return false;
         }
-        var i = 0;
-        while (i < x.len()) {
-            if (!this.identical(x[i], y[i]) and !this.pyEq(x[i], y[i])) {
-                return false;
+        var same = true;
+        this.enterNative(" in comparison");
+        try {
+            var i = 0;
+            while (i < x.len()) {
+                if (!this.identical(x[i], y[i]) and !this.pyEq(x[i], y[i])) {
+                    same = false;
+                    break;
+                }
+                i += 1;
             }
-            i += 1;
+        } finally {
+            this.nativeDepth -= 1;
         }
-        return true;
+        return same;
     }
 
     pub safe modifier func dictEq(x: PyDict, y: PyDict): bool {
         if (x.size != y.size) {
             return false;
         }
-        for (slot in x.liveSlots()) {
-            match this.dictGet(y, x.keys[slot]) {
-                Some(v) => {
-                    if (!this.pyEq(x.vals[slot], v)) {
-                        return false;
-                    }
-                },
-                None => { return false; },
+        var same = true;
+        this.enterNative(" in comparison");
+        try {
+            for (slot in x.liveSlots()) {
+                match this.dictGet(y, x.keys[slot]) {
+                    Some(v) => {
+                        # PyObject_RichCompareBool: identical values are equal.
+                        if (!this.identical(x.vals[slot], v) and !this.pyEq(x.vals[slot], v)) {
+                            same = false;
+                            break;
+                        }
+                    },
+                    None => {
+                        same = false;
+                        break;
+                    },
+                }
             }
+        } finally {
+            this.nativeDepth -= 1;
         }
-        return true;
+        return same;
     }
 
     # ------------------------------------------------------------ ordering
@@ -3122,6 +3173,17 @@ pub class PyRuntime {
     }
 
     pub safe modifier func seqCompare(op: int, x: list[Value], y: list[Value]): Value {
+        var result = Value.VNone;
+        this.enterNative(" in comparison");
+        try {
+            result = this.seqCompareInner(op, x, y);
+        } finally {
+            this.nativeDepth -= 1;
+        }
+        return result;
+    }
+
+    pub safe modifier func seqCompareInner(op: int, x: list[Value], y: list[Value]): Value {
         var i = 0;
         while (i < x.len() and i < y.len()) {
             if (!this.pyEq(x[i], y[i])) {
@@ -3254,6 +3316,27 @@ pub class PyRuntime {
     }
 
     pub safe modifier func pyRepr(v: Value): string {
+        let nested = match v {
+            VList(_) => true,
+            VTuple(_) => true,
+            VDict(_) => true,
+            VSet(_) => true,
+            _ => false,
+        };
+        if (!nested) {
+            return this.pyReprInner(v);
+        }
+        var text = "";
+        this.enterNative(" while getting the repr of an object");
+        try {
+            text = this.pyReprInner(v);
+        } finally {
+            this.nativeDepth -= 1;
+        }
+        return text;
+    }
+
+    pub safe modifier func pyReprInner(v: Value): string {
         match v {
             VComplex(r, i) => { return complexRepr(r, i); },
             VNone => { return "None"; },

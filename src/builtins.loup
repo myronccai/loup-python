@@ -3834,11 +3834,23 @@ pub class Builtins : TypeMethods {
                 [Value.VInt(i_ = 64), Value.VInt(i_ = 2305843009213693951), Value.VInt(i_ = 314159), Value.VInt(i_ = 0),
                     Value.VInt(i_ = 1000003), Value.VStr(s_ = "siphash13"), Value.VInt(i_ = 64), Value.VInt(i_ = 128),
                     Value.VInt(i_ = 0)]));
-            m.scope.setVar("flags", this.structSeq("sys", "flags",
+            let flags = this.structSeq("sys", "flags",
                 ["debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site", "no_site",
                     "ignore_environment", "verbose", "bytes_warning", "quiet", "hash_randomization", "isolated",
                     "dev_mode", "utf8_mode", "warn_default_encoding", "safe_path", "int_max_str_digits"],
-                flagValues));
+                flagValues);
+            # The flags that are attributes only, not items, as in CPython.
+            match flags {
+                Value.VInst(fi) => {
+                    fi.setAttr("gil", Value.VInt(i_ = 1));
+                    fi.setAttr("thread_inherit_context", Value.VInt(i_ = 0));
+                    fi.setAttr("context_aware_warnings", Value.VInt(i_ = 0));
+                    fi.setAttr("lazy_imports", Value.VInt(i_ = -1));
+                    fi.cls.setAttr("n_fields", Value.VInt(i_ = 22));
+                },
+                _ => {},
+            }
+            m.scope.setVar("flags", flags);
             # The modules compiled into loup-python: its Loup-native ones, and
             # posix (lib/posix.py over _os), which CPython's os looks for here.
             var builtinNames: list[Value] = [];
@@ -3867,12 +3879,18 @@ pub class Builtins : TypeMethods {
                 "chdir", "access", "chmod", "readlink", "symlink", "link", "open", "read", "pread", "write", "pwrite",
                 "lseek", "fstat", "close", "closerange", "ftruncate", "truncate", "fsync", "fchmod", "dup", "pipe", "get_inheritable",
                 "set_inheritable", "get_blocking", "utime", "read_file", "write_file", "localtime", "mktime",
-                "strftime", "tzset"]);
+                "strftime", "tzset", "fcntl", "ioctl", "control_buffer", "flock", "set_blocking", "poll",
+                "getrlimit", "setrlimit", "getrusage", "getpagesize", "set_signal", "fork", "exit_now", "waitpid", "kill",
+                "process_group", "execv", "fork_exec", "select", "kqueue", "kevent", "sock_open", "sock_pair", "sock_bind",
+                "sock_connect", "sock_listen", "sock_accept", "sock_send", "sock_recv", "sock_shutdown", "sock_name",
+                "sock_setopt", "sock_getopt", "sock_getaddrinfo", "sock_gai_text", "sock_getnameinfo", "sock_hostname",
+                "sock_hostent", "sock_herror_text", "sock_servent", "sock_proto", "sock_if_index", "sock_if_name",
+                "sock_if_list"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_loup") {
             let m = this.mkModule("_loup");
-            this.addFuncs(m, "_loup", ["builtin_function", "library_source", "find_module", "double_bits", "bits_double",
+            this.addFuncs(m, "_loup", ["builtin_function", "set_asyncgen_firstiter", "library_source", "find_module", "double_bits", "bits_double",
                 "single_bits", "bits_single"]);
             return Some(Value.VModule(o_ = m));
         }
@@ -3950,6 +3968,12 @@ pub class Builtins : TypeMethods {
         }
         if (name == "_loup.builtin_function") {
             return this.builtinFunction(args);
+        }
+        if (name == "_loup.set_asyncgen_firstiter") {
+            # The firstiter hook mkStep calls (lib/_asyncgen.py).
+            this.needArgs("set_asyncgen_firstiter", args, 1, 1);
+            this.asyncGenFirstIter = args[0];
+            return Value.VNone;
         }
         if (name == "_loup.double_bits" or name == "_loup.single_bits") {
             # A float's IEEE 754 bit pattern, signed (lib/_struct.py).
@@ -4887,6 +4911,16 @@ pub class Builtins : TypeMethods {
                 this.setAttr(sysMod, "stdlib_module_names", names);
                 return names;
             }
+            if (attr == "get_asyncgen_hooks" or attr == "set_asyncgen_hooks") {
+                # lib/_asyncgen.py; the interpreter calls the firstiter hook.
+                let sysMod = this.importNamed("sys");
+                let hooks = this.importNamed("_asyncgen");
+                let getter = this.getAttr(hooks, "get_asyncgen_hooks");
+                let setter = this.getAttr(hooks, "set_asyncgen_hooks");
+                this.setAttr(sysMod, "get_asyncgen_hooks", getter);
+                this.setAttr(sysMod, "set_asyncgen_hooks", setter);
+                return if (attr == "get_asyncgen_hooks") { getter } else { setter };
+            }
             if (attr == "monitoring") {
                 # sys.monitoring (PEP 669) is lib/_monitoring.py, a module
                 # named "sys.monitoring" that keeps tools and events but
@@ -5735,8 +5769,460 @@ pub class Builtins : TypeMethods {
         return None;
     }
 
+    ## A bytes-like value's bytes, as Loup bytes.
+    pub safe modifier func loupBytesOf(v: Value): bytes {
+        return bytesFromInts(intsFromLatin1(this.bytesLike(v) ?? ""));
+    }
+
+    ## A list or tuple of bytes, as Loup bytes.
+    pub safe modifier func loupBytesList(v: Value): list[bytes] {
+        var out: list[bytes] = [];
+        for (x in this.toList(v)) {
+            out.push(this.loupBytesOf(x));
+        }
+        return out;
+    }
+
+    ## A list or tuple of ints.
+    pub safe modifier func intList(v: Value): list[int] {
+        var out: list[int] = [];
+        for (x in this.toList(v)) {
+            out.push(this.toIndex(x));
+        }
+        return out;
+    }
+
+    ## The _os calls on processes, resource limits, poll(), fcntl() and
+    ## ioctl(), natively only: lib/posix.py, resource, select, fcntl and
+    ## _posixsubprocess check the arguments, and do without these under
+    ## `loup run`.
+    pub safe modifier func osSystemFunc(fname: string, args: list[Value]): Option[Value] {
+        if (fname == "fcntl") {
+            return Some(this.osIntOr(this.pn.fcntlInt(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]))));
+        }
+        if (fname == "ioctl") {
+            return Some(this.osIntOr(this.pn.ioctlInt(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]))));
+        }
+        if (fname == "control_buffer") {
+            # control_buffer(fd, request, data, io): fcntl() (ioctl() when io
+            # is true) on a copy of data: (result, the copy afterwards).
+            let (out, r, code) = this.pn.controlBuffer(this.toIndex(args[0]), this.toIndex(args[1]),
+                this.loupBytesOf(args[2]), this.truthy(args[3]));
+            match out {
+                Some(b) => { return Some(this.mkTuple([Value.VInt(i_ = r), Value.VBytes(b_ = latin1FromLoupBytes(b))])); },
+                None => { return Some(this.osErrnoBare(code)); },
+            }
+        }
+        if (fname == "flock") {
+            return Some(this.osNoneOr(this.pn.lockFile(this.toIndex(args[0]), this.toIndex(args[1]))));
+        }
+        if (fname == "set_blocking") {
+            return Some(this.osNoneOr(this.pn.setBlocking(this.toIndex(args[0]), this.truthy(args[1]))));
+        }
+        if (fname == "poll") {
+            # poll(fds, events, timeout in ms): each descriptor's revents.
+            let (revents, r) = this.pn.pollFds(this.intList(args[0]), this.intList(args[1]), this.toIndex(args[2]));
+            if (r < 0) {
+                return Some(this.osErrnoBare(-r));
+            }
+            var xs: list[Value] = [];
+            for (x in revents) {
+                xs.push(Value.VInt(i_ = x));
+            }
+            return Some(this.mkList(xs));
+        }
+        if (fname == "select") {
+            # select(rlist, wlist, xlist, timeout in µs): the ready fds of each.
+            let lists = [this.intList(args[0]), this.intList(args[1]), this.intList(args[2])];
+            let (ready, r) = this.pn.selectFds(lists, this.toIndex(args[3]));
+            if (r < 0) {
+                return Some(this.osErrnoBare(-r));
+            }
+            var out: list[Value] = [];
+            for (fds in ready) {
+                var xs: list[Value] = [];
+                for (fd in fds) {
+                    xs.push(Value.VInt(i_ = fd));
+                }
+                out.push(this.mkList(xs));
+            }
+            return Some(this.mkTuple(out));
+        }
+        if (fname == "kqueue") {
+            return Some(this.osIntOr(this.pn.newKqueue()));
+        }
+        if (fname == "kevent") {
+            # kevent(kq, changes bytes, nchanges, maxevents, timeout in ns).
+            let (out, code) = this.pn.keventCall(this.toIndex(args[0]), this.loupBytesOf(args[1]), this.toIndex(args[2]),
+                this.toIndex(args[3]), this.toIndex(args[4]));
+            match out {
+                Some(b) => { return Some(Value.VBytes(b_ = latin1FromLoupBytes(b))); },
+                None => { return Some(this.osErrnoBare(code)); },
+            }
+        }
+        if (fname == "getrlimit") {
+            let r = this.pn.getLimit(this.toIndex(args[0]));
+            if (r[0] != 0) {
+                return Some(this.osErrnoBare(r[0]));
+            }
+            return Some(this.mkTuple([Value.VInt(i_ = r[1]), Value.VInt(i_ = r[2])]));
+        }
+        if (fname == "setrlimit") {
+            return Some(this.osNoneOr(this.pn.setLimit(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]))));
+        }
+        if (fname == "getrusage") {
+            let r = this.pn.usage(this.toIndex(args[0]));
+            if (r[0] != 0) {
+                return Some(this.osErrnoBare(r[0]));
+            }
+            var xs: list[Value] = [];
+            var i = 1;
+            while (i < r.len()) {
+                xs.push(Value.VInt(i_ = r[i]));
+                i += 1;
+            }
+            return Some(this.mkTuple(xs));
+        }
+        if (fname == "getpagesize") {
+            return Some(Value.VInt(i_ = this.pn.pageSize()));
+        }
+        if (fname == "set_signal") {
+            # set_signal(sig, ignore): SIG_IGN when ignore is true, else SIG_DFL.
+            return Some(this.osNoneOr(this.pn.setDisposition(this.toIndex(args[0]), this.truthy(args[1]))));
+        }
+        if (fname == "fork") {
+            return Some(this.osIntOr(this.pn.forkProcess()));
+        }
+        if (fname == "exit_now") {
+            this.pn.exitNow(this.toIndex(args[0]));
+            return Some(Value.VNone);
+        }
+        if (fname == "waitpid") {
+            let r = this.pn.waitPid(this.toIndex(args[0]), this.toIndex(args[1]));
+            if (r[0] < 0) {
+                return Some(this.osErrnoBare(-r[0]));
+            }
+            return Some(this.mkTuple([Value.VInt(i_ = r[0]), Value.VInt(i_ = r[1])]));
+        }
+        if (fname == "kill") {
+            # kill(pid, sig, group): killpg() when group is true.
+            return Some(this.osNoneOr(this.pn.signalProcess(this.toIndex(args[0]), this.toIndex(args[1]), this.truthy(args[2]))));
+        }
+        if (fname == "process_group") {
+            return Some(this.osIntOr(this.pn.processGroup(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]))));
+        }
+        if (fname == "execv") {
+            # execv(path, args, env or None): returns only by raising.
+            let env: Option[list[bytes]] = match args[2] {
+                Value.VNone => None,
+                _ => Some(this.loupBytesList(args[2])),
+            };
+            let code = this.pn.execProgram(this.loupBytesOf(args[0]), this.loupBytesList(args[1]), env);
+            return Some(this.osErrnoBare(code));
+        }
+        if (fname == "fork_exec") {
+            return Some(this.forkExec(args));
+        }
+        if (fname.startsWith("sock_")) {
+            return Some(this.socketFunc(fname, args));
+        }
+        return None;
+    }
+
+    ## Python bytes of Loup bytes.
+    pub safe modifier func pyBytes(b: bytes): Value {
+        return Value.VBytes(b_ = latin1FromLoupBytes(b));
+    }
+
+    ## None for an empty argument, else its bytes.
+    pub safe modifier func optionalBytes(v: Value): Option[bytes] {
+        return match v {
+            Value.VNone => None,
+            _ => Some(this.loupBytesOf(v)),
+        };
+    }
+
+    ## The _os socket calls, natively only (lib/_socket.py builds and parses
+    ## the socket addresses and C structures, and checks the arguments).
+    ## Failures raise OSError, except where noted.
+    pub safe modifier func socketFunc(fname: string, args: list[Value]): Value {
+        if (fname == "sock_open") {
+            return this.osIntOr(this.pn.sockOpen(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2])));
+        }
+        if (fname == "sock_pair") {
+            let r = this.pn.sockPair(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]));
+            if (r[0] != 0) {
+                return this.osErrnoBare(r[0]);
+            }
+            return this.mkTuple([Value.VInt(i_ = r[1]), Value.VInt(i_ = r[2])]);
+        }
+        if (fname == "sock_bind" or fname == "sock_connect") {
+            # sock_connect returns errno (connect_ex and timeouts need it).
+            let code = this.pn.sockAddrOp(if (fname == "sock_bind") { 0 } else { 1 }, this.toIndex(args[0]), this.loupBytesOf(args[1]));
+            if (fname == "sock_connect") {
+                return Value.VInt(i_ = code);
+            }
+            return this.osNoneOr(code);
+        }
+        if (fname == "sock_listen") {
+            return this.osNoneOr(this.pn.sockListen(this.toIndex(args[0]), this.toIndex(args[1])));
+        }
+        if (fname == "sock_accept") {
+            let (fd, addr) = this.pn.sockAccept(this.toIndex(args[0]));
+            if (fd < 0) {
+                return this.osErrnoBare(-fd);
+            }
+            return this.mkTuple([Value.VInt(i_ = fd), this.pyBytes(addr)]);
+        }
+        if (fname == "sock_send") {
+            # sock_send(fd, data, flags, address bytes or b""): the bytes sent.
+            return this.osIntOr(this.pn.sockSend(this.toIndex(args[0]), this.loupBytesOf(args[1]), this.toIndex(args[2]),
+                this.loupBytesOf(args[3])));
+        }
+        if (fname == "sock_recv") {
+            # sock_recv(fd, n, flags, from): (data, address bytes).
+            let (data, code, addr) = this.pn.sockRecv(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]),
+                this.truthy(args[3]));
+            match data {
+                Some(b) => { return this.mkTuple([this.pyBytes(b), this.pyBytes(addr)]); },
+                None => { return this.osErrnoBare(code); },
+            }
+        }
+        if (fname == "sock_shutdown") {
+            return this.osNoneOr(this.pn.sockShutdown(this.toIndex(args[0]), this.toIndex(args[1])));
+        }
+        if (fname == "sock_name") {
+            # sock_name(fd, peer): the address bytes.
+            let (addr, code) = this.pn.sockName(this.toIndex(args[0]), this.truthy(args[1]));
+            match addr {
+                Some(b) => { return this.pyBytes(b); },
+                None => { return this.osErrnoBare(code); },
+            }
+        }
+        if (fname == "sock_setopt") {
+            return this.osNoneOr(this.pn.sockSetOpt(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]),
+                this.loupBytesOf(args[3])));
+        }
+        if (fname == "sock_getopt") {
+            let (data, code) = this.pn.sockGetOpt(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]),
+                this.toIndex(args[3]));
+            match data {
+                Some(b) => { return this.pyBytes(b); },
+                None => { return this.osErrnoBare(code); },
+            }
+        }
+        if (fname == "sock_getaddrinfo") {
+            # sock_getaddrinfo(host, port, family, type, proto, flags): the
+            # packed entries, or the error code as an int.
+            let (data, code) = this.pn.addrInfo(this.optionalBytes(args[0]), this.optionalBytes(args[1]), this.toIndex(args[2]),
+                this.toIndex(args[3]), this.toIndex(args[4]), this.toIndex(args[5]));
+            match data {
+                Some(b) => { return this.pyBytes(b); },
+                None => { return Value.VInt(i_ = code); },
+            }
+        }
+        if (fname == "sock_gai_text") {
+            return Value.VStr(s_ = this.pn.gaiText(this.toIndex(args[0])));
+        }
+        if (fname == "sock_getnameinfo") {
+            # (host, service), or the error code as an int.
+            let (host, serv, code) = this.pn.nameInfo(this.loupBytesOf(args[0]), this.toIndex(args[1]));
+            if (code != 0) {
+                return Value.VInt(i_ = code);
+            }
+            return this.mkTuple([Value.VStr(s_ = host), Value.VStr(s_ = serv)]);
+        }
+        if (fname == "sock_hostname") {
+            let (name, code) = this.pn.hostName();
+            match name {
+                Some(n) => { return Value.VStr(s_ = n); },
+                None => { return this.osErrnoBare(code); },
+            }
+        }
+        if (fname == "sock_hostent") {
+            # sock_hostent(name, address bytes, family): the packed hostent,
+            # or h_errno as an int.
+            let (data, code) = this.pn.hostEntry(this.strOf(args[0], "name"), this.loupBytesOf(args[1]), this.toIndex(args[2]));
+            match data {
+                Some(b) => { return this.pyBytes(b); },
+                None => { return Value.VInt(i_ = code); },
+            }
+        }
+        if (fname == "sock_herror_text") {
+            return Value.VStr(s_ = this.pn.hostErrorText(this.toIndex(args[0])));
+        }
+        if (fname == "sock_servent") {
+            # sock_servent(name, port, proto): the packed servent, or None.
+            match this.pn.servEntry(this.strOf(args[0], "name"), this.toIndex(args[1]), this.loupBytesOf(args[2])) {
+                Some(b) => { return this.pyBytes(b); },
+                None => { return Value.VNone; },
+            }
+        }
+        if (fname == "sock_proto") {
+            return Value.VInt(i_ = this.pn.protoNumber(this.strOf(args[0], "name")));
+        }
+        if (fname == "sock_if_index") {
+            return Value.VInt(i_ = this.pn.interfaceIndex(this.strOf(args[0], "name")));
+        }
+        if (fname == "sock_if_name") {
+            let (name, code) = this.pn.interfaceName(this.toIndex(args[0]));
+            match name {
+                Some(n) => { return Value.VStr(s_ = n); },
+                None => { return this.osErrnoBare(code); },
+            }
+        }
+        if (fname == "sock_if_list") {
+            let (data, code) = this.pn.interfaces();
+            match data {
+                Some(b) => { return this.pyBytes(b); },
+                None => { return this.osErrnoBare(code); },
+            }
+        }
+        return this.raiseErr("AttributeError", "_os has no function " + fname);
+    }
+
+    ## _os.fork_exec(paths, argv, env, cwd, fds, keep, errpipe_write,
+    ## close_fds, open_fds, ids, groups, restore_signals, new_session,
+    ## preexec_fn) starts a program as CPython's
+    ## _posixsubprocess.fork_exec does (lib/_posixsubprocess.py checks the
+    ## arguments and makes the error report subprocess reads), and waits
+    ## until the child has run the program or failed: (pid, reports), each
+    ## report (stage, errno) for a step of the child's that failed
+    ## (PosixNative.childReport). env and cwd may be None; fds holds
+    ## p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite and
+    ## errpipe_read; ids the umask, pgid, gid, uid (-1 for none) and the
+    ## number of groups (-1 for no setgroups()).
+    pub safe modifier func forkExec(args: list[Value]): Value {
+        let paths = this.loupBytesList(args[0]);
+        let argv = this.loupBytesList(args[1]);
+        let fds = this.intList(args[4]);
+        let keep = this.intList(args[5]);
+        let errpipeWrite = this.toIndex(args[6]);
+        let closeFds = this.truthy(args[7]);
+        let openFds = this.intList(args[8]);
+        let ids = this.intList(args[9]);
+        let groupList = this.intList(args[10]);
+        let restoreSignals = this.truthy(args[11]);
+        let newSession = this.truthy(args[12]);
+        let preexec = args[13];
+        let hasPreexec = match preexec {
+            Value.VNone => false,
+            _ => true,
+        };
+        # Everything the child needs is in C memory before the fork, so that
+        # the child only makes system calls.
+        let (pathBlock, pathPtrs) = this.pn.charArray(paths);
+        let (argBlock, argPtrs) = this.pn.charArray(argv);
+        var envBlock = 0;
+        var ok = pathBlock != 0 and argBlock != 0;
+        match args[2] {
+            Value.VNone => {},
+            _ => {
+                let (eb, ep) = this.pn.charArray(this.loupBytesList(args[2]));
+                envBlock = eb;
+                ok = ok and eb != 0;
+            },
+        }
+        var cwdBlock = 0;
+        match args[3] {
+            Value.VNone => {},
+            _ => {
+                let (cb, cp) = this.pn.charArray([this.loupBytesOf(args[3])]);
+                cwdBlock = cb;
+                ok = ok and cb != 0;
+            },
+        }
+        let cwdPtr = if (cwdBlock != 0) { cwdBlock + 16 } else { 0 };
+        let groups = if (ids[4] > 0) { this.pn.intArray(groupList) } else { 0 };
+        let codes = this.pn.stageCodes();
+        ok = ok and codes != 0 and (ids[4] <= 0 or groups != 0);
+        var report: list[int] = [12];
+        if (ok) {
+            report = this.pn.reportPipe();
+        }
+        var pid = -12;
+        if (report[0] == 0) {
+            pid = this.pn.forkBare();
+        }
+        if (pid == 0) {
+            # The child.
+            let stage = this.pn.childSetup(fds, keep, errpipeWrite, cwdPtr, ids, groups, restoreSignals, newSession);
+            if (stage != 0) {
+                this.pn.childReport(report[2], stage, codes);
+                this.pn.exitNow(255);
+            }
+            if (hasPreexec) {
+                this.pn.detach();
+                try {
+                    let r = this.callValue(preexec, [], {});
+                } catch (Exception as e) {
+                    this.pn.childReport(report[2], 4, codes);
+                    this.pn.exitNow(255);
+                }
+            }
+            this.pn.childExec(pathPtrs, argBlock, envBlock, closeFds, openFds, keep, report[2], codes);
+            this.pn.exitNow(255);
+        }
+        var reports: list[Value] = [];
+        if (report[0] == 0) {
+            let c = this.pn.closeFd(report[2]);
+            if (pid > 0) {
+                # Until the child's exec succeeds (closing the pipe's write end)
+                # or it exits after reporting.
+                var data: list[int] = [];
+                while (true) {
+                    let (got, code) = this.pn.readFd(report[1], 4096, -1);
+                    match got {
+                        Some(b) => {
+                            if (b.length() == 0) {
+                                break;
+                            }
+                            var i = 0;
+                            while (i < b.length()) {
+                                data.push(b[i]);
+                                i += 1;
+                            }
+                        },
+                        None => {
+                            if (code != 4) {
+                                break;
+                            }
+                        },
+                    }
+                }
+                var at = 0;
+                while (at + 5 <= data.len()) {
+                    var code = data[at + 1] + 256 * data[at + 2] + 65536 * data[at + 3] + 16777216 * data[at + 4];
+                    if (code >= 2147483648) {
+                        code -= 4294967296;
+                    }
+                    reports.push(this.mkTuple([Value.VInt(i_ = data[at]), Value.VInt(i_ = code)]));
+                    at += 5;
+                }
+            }
+            let d = this.pn.closeFd(report[1]);
+        }
+        this.pn.release(pathBlock);
+        this.pn.release(argBlock);
+        this.pn.release(envBlock);
+        this.pn.release(cwdBlock);
+        this.pn.release(groups);
+        this.pn.release(codes);
+        if (report[0] != 0) {
+            return this.osErrnoBare(report[0]);
+        }
+        if (pid < 0) {
+            return this.osErrnoBare(-pid);
+        }
+        return this.mkTuple([Value.VInt(i_ = pid), this.mkList(reports)]);
+    }
+
     pub safe modifier func osFunc(fname: string, args: list[Value]): Value {
         match this.osProcessFunc(fname, args) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        match this.osSystemFunc(fname, args) {
             Some(v) => { return v; },
             None => {},
         }

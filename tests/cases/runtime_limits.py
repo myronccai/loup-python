@@ -84,3 +84,4 @@ other = set()
 first = {Clearing("x", other), Clearing("y", other)}
 other.add(Clearing("z", other))
 print(len(first & other) <= 1, len(first | other) >= 1, len(first - other) <= 2)
+

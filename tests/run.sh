@@ -10,6 +10,9 @@
 #                on PATH)
 #   --bin PATH   a native loup-python executable (loup build --delivery native)
 #                to run instead of `loup run src/main.loup`
+#
+# A case with the line `# lanes: native` runs only natively (with --bin):
+# `loup run` cannot call the C library, so it has no processes or sockets.
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
@@ -52,6 +55,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 pass=0
 fail=0
+skip=0
 failed=""
 for case in "$@"; do
     case "$case" in
@@ -66,6 +70,11 @@ for case in "$@"; do
         code=$?
         { cat "$tmp/out"; echo "--- exit $code"; tail -n 1 "$tmp/err"; } > "$exp"
         echo "recorded $name"
+        continue
+    fi
+    if [ -z "$bin" ] && grep -q '^# lanes: native$' "$name.py"; then
+        skip=$((skip + 1))
+        echo "skip  $name (native only)"
         continue
     fi
     if [ -n "$bin" ]; then
@@ -88,7 +97,11 @@ for case in "$@"; do
     fi
 done
 if [ $regen -eq 0 ]; then
-    echo "passed $pass, failed $fail"
+    if [ $skip -gt 0 ]; then
+        echo "passed $pass, failed $fail, skipped $skip"
+    else
+        echo "passed $pass, failed $fail"
+    fi
     if [ $fail -gt 0 ]; then
         echo "failed:$failed"
         exit 1

@@ -61,6 +61,7 @@ FUNCDEF_FIELDS = [
     ("isAsync", "bool", "setAsync"),
     ("posOnly", "int", "setPosOnly"),
     ("annScope", "bool", "setAnnScope"),
+    ("bindName", "string", "setBindName"),
 ]
 
 # ClassDef's constructor fields (staticAttrs and staticDone are worked out at
@@ -71,6 +72,7 @@ CLASSDEF_FIELDS = [
     ("keywords", "list[Arg]"),
     ("body", "list[Stmt]"),
     ("line", "int"),
+    ("bindName", "string"),
 ]
 
 # Signed int fields; every other int field is a line, an operator code, a

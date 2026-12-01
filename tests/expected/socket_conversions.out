@@ -1,0 +1,48 @@
+2 1 30 2 True
+256 16777216 1 1
+htons big -> OverflowError Python int too large for C uint16_t
+htons neg -> ValueError Cannot convert negative int
+htonl big -> OverflowError Python int too large for C uint32_t
+aton '1' -> b'\x00\x00\x00\x01'
+aton '1.2' -> b'\x01\x00\x00\x02'
+aton '1.2.3' -> b'\x01\x02\x00\x03'
+aton '0x7f.1' -> b'\x7f\x00\x00\x01'
+aton '0177.0.0.1' -> b'\x7f\x00\x00\x01'
+aton '1.2.3.4.5' -> OSError illegal IP address string passed to inet_aton
+aton '256.1.1.1' -> OSError illegal IP address string passed to inet_aton
+aton '1.0x100.1' -> OSError illegal IP address string passed to inet_aton
+aton '4294967295' -> b'\xff\xff\xff\xff'
+aton ' 1.2.3.4' -> OSError illegal IP address string passed to inet_aton
+aton '1.2.3.4 ' -> b'\x01\x02\x03\x04'
+aton 'x' -> OSError illegal IP address string passed to inet_aton
+ntoa -> '127.0.0.1'
+ntoa short -> OSError packed IP wrong length for inet_ntoa
+ntoa str -> TypeError a bytes-like object is required, not 'str'
+:: -> :: 16
+::1 -> ::1 16
+::ffff:1.2.3.4 -> ::ffff:1.2.3.4 16
+::1.2.3.4 -> ::1.2.3.4 16
+1:0:0:2:0:0:0:3 -> 1:0:0:2::3 16
+1::2:0:0:3 -> 1::2:0:0:3 16
+fe80::1:2 -> fe80::1:2 16
+2001:db8:: -> 2001:db8:: 16
+0:0:1:: -> 0:0:1:: 16
+::ffff:0:1.2.3.4 -> ::ffff:0:102:304 16
+1:2:3:4:5:6:7:8 -> 1:2:3:4:5:6:7:8 16
+1:0:2:0:3:0:4:0 -> 1:0:2:0:3:0:4:0 16
+ABCD::EF -> abcd::ef 16
+pton6 1::2::3 -> OSError illegal IP address string passed to inet_pton
+pton6 12345:: -> OSError illegal IP address string passed to inet_pton
+pton6 ::1.2.3 -> OSError illegal IP address string passed to inet_pton
+pton6 :1:: -> OSError illegal IP address string passed to inet_pton
+pton6 1:2:3:4:5:6:7:8:9 -> OSError illegal IP address string passed to inet_pton
+pton4 -> b'\x01\x02\x03\x04'
+pton4 bad -> OSError illegal IP address string passed to inet_pton
+pton family -> OSError [Errno 47] Address family not supported by protocol family
+ntop length -> ValueError invalid length of packed IP address string
+ntop family -> ValueError unknown address family 99
+12 17 12 20
+None
+default timeout -> ValueError Timeout value out of range
+True True True socket gaierror
+--- exit 0

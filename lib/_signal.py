@@ -16,6 +16,7 @@
 """
 
 import sys
+import _os
 
 SIG_DFL = 0
 SIG_IGN = 1
@@ -133,6 +134,9 @@ the first is the signal number, the second is the interrupted stack frame."""
         raise OSError(22, "Invalid argument")
     previous = _handlers[number]
     _handlers[number] = handler
+    if handler in (SIG_DFL, SIG_IGN) and _os.native():
+        # SIG_DFL and SIG_IGN reach the C library; a Python handler cannot.
+        _os.set_signal(number, handler == SIG_IGN)
     return previous
 
 
@@ -156,6 +160,10 @@ def raise_signal(signalnum, /):
         handler(number, sys._getframe(1))
         return None
     if handler == SIG_IGN or number in _IGNORED_BY_DEFAULT:
+        return None
+    if _os.native():
+        # The default action, from the C library.
+        _os.kill(_os.ids()[0], number, False)
         return None
     raise NotImplementedError(f"raise_signal: loup-python cannot give signal {number} its default action")
 

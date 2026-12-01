@@ -128,7 +128,18 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
      Objects/exceptions.c's _PyExc_PrepReraiseStar (lib/_exceptiongroup.py's
      _StarState); importlib._bootstrap and _bootstrap_external stand-ins
      with helpers copied from Lib/importlib/_bootstrap.py and
-     _bootstrap_external.py.
+     _bootstrap_external.py;
+   - _posixsubprocess after Modules/_posixsubprocess.c (child_exec's
+     steps, in src/posixnative.loup, and fork_exec's checks); select,
+     fcntl and resource after Modules/selectmodule.c, fcntlmodule.c and
+     resource.c; _socket after Modules/socketmodule.c (with inet_aton,
+     inet_pton and inet_ntop written in Python after the BSD C library's,
+     which come from BIND); posix's process functions after
+     Modules/posixmodule.c; os's exec*, spawn*, popen, fdopen,
+     get_exec_path, fsencode, fsdecode and _get_exports_list copied from
+     Lib/os.py; sys.get_asyncgen_hooks and set_asyncgen_hooks after
+     Python/sysmodule.c; private name mangling after Python/compile.c's
+     _Py_Mangle.
 
    They were rewritten or adapted to the parts of the language and runtime
    loup-python supports:
