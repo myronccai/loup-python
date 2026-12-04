@@ -23,6 +23,21 @@ _KEYWORDS = frozenset([
     "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"])
 
 
+def _count_elements(mapping: object, iterable: object) -> None:
+    """
+        Tallies the elements of an iterable into a mapping (CPython's
+        helper, which Counter.update uses and tests import).
+
+        :param mapping: The mapping of counts.
+        :param iterable: The elements.
+    """
+    mapping_get = mapping.get
+    for elem in iterable:
+        count = mapping_get(elem, 0)
+        mapping[elem] = count + 1
+    return
+
+
 class Counter(dict):
     """
         dict subclass for counting hashable items.
@@ -88,8 +103,7 @@ class Counter(dict):
                 for elem, count in iterable.items():
                     self[elem] = self[elem] + count
             else:
-                for elem in iterable:
-                    self[elem] = self[elem] + 1
+                _count_elements(mapping=self, iterable=iterable)
         if len(kwds) > 0:
             self.update(kwds)
         return
