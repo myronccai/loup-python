@@ -12,6 +12,7 @@
     can be freed.
 """
 
+import _loup
 import operator
 from _types import GenericAlias
 
@@ -192,6 +193,9 @@ class ReferenceType:
 
 
 ReferenceType.__module__ = "weakref"
+# CPython cannot pickle or copy a reference: object.__reduce_ex__ refuses its
+# C struct ("cannot pickle 'weakref.ReferenceType' object").
+_loup.pickle_c_type(ReferenceType)
 ref = ReferenceType
 
 
@@ -230,6 +234,27 @@ class _ProxyBase:
 
     def __getattr__(self, name: str) -> object:
         result = getattr(_target(p=self), name)
+        return result
+
+    @property
+    def __class__(self) -> type:
+        """
+            The referent's class, as CPython's proxies report it (pickle
+            compares it with the class its reduce tuple names).
+
+            :returns: type(referent).
+        """
+        result = type(_target(p=self))
+        return result
+
+    # CPython's proxies forward these lookups too, so pickle and copy
+    # reduce the referent.
+    def __reduce_ex__(self, protocol: int) -> object:
+        result = _target(p=self).__reduce_ex__(protocol)
+        return result
+
+    def __reduce__(self) -> object:
+        result = _target(p=self).__reduce__()
         return result
 
     def __setattr__(self, name: str, value: object) -> None:

@@ -1,62 +1,473 @@
 @mode(host.native)
 
-## Command-line entry point: `loup run src/main.loup script.py [args...]`.
+## Command-line entry point: `loup-python [option] ... [-c cmd | -m mod |
+## file | -] [arg] ...`, as CPython's Modules/main.c runs a program:
+## parse the options (src/startup.loup), set up sys.path and site, run the
+## command, module, file or stdin as __main__, then the interactive prompt
+## (-i, or no program with a terminal), and exit with the program's status.
 
 from interp import (Interp);
-from io.path import (dirname, basename);
-
-func usage(): int {
-    printErr("usage: loup-python script.py [args...]");
-    return 2;
-}
+from values import (Value);
+from runtime import (PyExc, excValue);
+from io.fs import (isFile, isDir, readBytes, listDir);
+from strutil import (strRepr);
+from repl import (interactiveLoop, stdinIsInteractive);
 
 func main(): int {
-    let argv = runtime.args();
-    if (argv.len() == 0) {
-        return usage();
-    }
-    let path = argv[0];
-    var src = "";
-    try {
-        src = readText(path);
-    } catch (IoError as e) {
-        printErr(i"loup-python: can't open file '{$ path $}': {$ e.message $}");
-        return 2;
-    }
     var it = Interp();
-    var dir = dirname(path);
-    if (dir == "") {
-        dir = ".";
-    }
-    # Like CPython (3.9+), sys.path[0] and the main module's __file__ are
-    # absolute; sys.argv[0] stays as given. The current directory comes from
-    # the C library natively, and from $PWD under `loup run`.
     var pwd = env("PWD") ?? "";
+    var status = -1;
     safe {
+        let cfg = it.cfg;
+        cfg.args = runtime.args();
         if (it.pn.available()) {
             # As CPython does: a write to a closed pipe raises
             # BrokenPipeError instead of ending the process.
             it.pn.ignoreStartupSignals();
+            # And SIGINT raises KeyboardInterrupt (unless it is ignored).
+            it.pn.watchSigint();
             match it.pn.cwd() {
                 Some(d) => { pwd = d; },
                 None => {},
             }
+            let prog = it.pn.programName();
+            if (prog != "") {
+                cfg.programName = prog;
+            }
+        } else {
+            cfg.programName = "loup-python";
         }
+        status = cfg.parse();
     }
-    var mainPath = path;
-    if (!dir.startsWith("/") and pwd != "") {
-        while (dir.startsWith("./")) {
-            dir = dir.slice(2, dir.len());
-        }
-        dir = if (dir == ".") { pwd } else { pwd + "/" + dir };
-        mainPath = dir + "/" + basename(path);
+    if (status >= 0) {
+        return status;
     }
     var code = 0;
     safe {
-        it.argv = argv;
-        it.scriptDir = dir;
-        it.setupInterp();
-        code = it.runMain(mainPath, src);
+        code = runProgram(edits: it, pwd);
     }
     return code;
+}
+
+## Sets the interpreter up from the parsed command line and runs the
+## program, then the interactive prompt if one is asked for. Returns the
+## exit status.
+safe func runProgram(edits it: Interp, pwd: string): int {
+    let cfg = it.cfg;
+    it.argv = cfg.argv;
+    it.unbuffered = cfg.unbuffered;
+    it.setupInterp();
+    applyStartConfig(edits: it);
+    it.computePaths();
+    # __main__ exists before anything runs, as runpy expects.
+    it.mainModule();
+    # What runs, and the sys.path[0] it gets (Modules/main.c,
+    # Python/pathconfig.c's _PyPathConfig_ComputeSysPath0).
+    var mainPath = "";
+    var importerMain = false;
+    var path0: Option[string] = Some("");
+    match cfg.filename {
+        Some(f) => {
+            mainPath = if (f.startsWith("/") or pwd == "") { f } else { pwd + "/" + f };
+            if (isDir(mainPath) or looksLikeZip(mainPath)) {
+                # A directory or zip file with __main__.py: it becomes
+                # sys.path[0] and runpy runs its __main__ module.
+                importerMain = true;
+                path0 = Some(mainPath);
+            } else {
+                var real = mainPath;
+                if (it.pn.available()) {
+                    match it.pn.realPath(mainPath) {
+                        Some(r) => { real = r; },
+                        None => {},
+                    }
+                }
+                let slash = real.lastIndexOf("/");
+                path0 = Some(if (slash > 0) { real.slice(0, slash) } else if (slash == 0) { "/" } else { "" });
+            }
+        },
+        None => {
+            if (cfg.module != None) {
+                path0 = Some(pwd);
+            }
+        },
+    }
+    if (cfg.safePath and !importerMain) {
+        path0 = None;
+    }
+    # site runs before sys.path[0] is added, as in CPython.
+    if (cfg.noSite == 0) {
+        runSite(edits: it, path0);
+    } else {
+        cfg.path0 = path0;
+    }
+    if (cfg.warnOptions.len() > 0) {
+        # CPython imports warnings at startup when there are -W options, so
+        # that they take effect (and bad ones are reported) at once.
+        importAtStartup(edits: it, "warnings");
+    }
+    if (cfg.faultHandler or cfg.devMode or cfg.traceMalloc > 0) {
+        startDebugHooks(edits: it);
+    }
+    var code = 0;
+    var runsCode = true;
+    match cfg.command {
+        Some(cmd) => { code = it.runMainSource(cmd, "<string>", false); },
+        None => {
+            match cfg.module {
+                Some(mod) => { code = runModule(edits: it, mod, true); },
+                None => {
+                    match cfg.filename {
+                        Some(_) => {
+                            if (importerMain) {
+                                code = runModule(edits: it, "__main__", false);
+                            } else {
+                                if (!isFile(mainPath)) {
+                                    # The file could not be opened: no prompt
+                                    # afterwards.
+                                    return cannotOpen(edits: it, mainPath);
+                                }
+                                code = runFile(edits: it, mainPath);
+                            }
+                        },
+                        None => {
+                            runsCode = false;
+                            code = runStdin(edits: it);
+                        },
+                    }
+                },
+            }
+        },
+    }
+    # The prompt after the program (-i, or $PYTHONINSPECT, which the program
+    # may have set), on stdin, as Modules/main.c's pymain_repl.
+    if (cfg.inspect == 0 and cfg.ignoreEnvironment == 0 and (env("PYTHONINSPECT") ?? "") != "") {
+        cfg.inspect = 1;
+    }
+    if (runsCode and cfg.inspect != 0 and (stdinIsInteractive(edits: it) or cfg.interactive != 0)) {
+        cfg.inspect = 0;
+        code = interactiveLoop(edits: it);
+    }
+    return it.finishMain(code);
+}
+
+## The program on stdin: the interactive prompt when stdin is a terminal or
+## -i was given (after $PYTHONSTARTUP's file and the banner), else stdin's
+## whole text as the program.
+safe func runStdin(edits it: Interp): int {
+    let cfg = it.cfg;
+    if (stdinIsInteractive(edits: it) or cfg.interactive != 0) {
+        # As CPython: an exit in the prompt ends the program even with -i.
+        cfg.inspect = 0;
+        it.mainModule();
+        if (cfg.quiet == 0) {
+            it.writeErr(i"Python 3.15.2 (loup-python) on {$ it.platformName $}\n");
+            if (cfg.noSite == 0) {
+                it.writeErr("Type \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n");
+            }
+        }
+        let startup = cfg.startupFile;
+        if (startup != "") {
+            let status = runStartupFile(edits: it, startup);
+            if (status >= 0) {
+                return status;
+            }
+        }
+        return interactiveLoop(edits: it);
+    }
+    var src = "";
+    try {
+        src = readText("/dev/stdin");
+    } catch (IoError as e) {
+        src = "";
+    }
+    return it.runMainSource(src, "<stdin>", true);
+}
+
+## Runs $PYTHONSTARTUP's file in __main__ before the first prompt. Returns
+## -1 to go on to the prompt, else the exit status (SystemExit).
+safe func runStartupFile(edits it: Interp, path: string): int {
+    var src = "";
+    try {
+        src = readText(path);
+    } catch (IoError as e) {
+        it.writeErr(i"Could not open PYTHONSTARTUP\nFileNotFoundError: [Errno 2] No such file or directory: {$ strRepr(path) $}\n");
+        return -1;
+    }
+    try {
+        it.execMainModule(src, path, false);
+    } catch (PyExc as e) {
+        if (it.excIs(excValue(e), "SystemExit")) {
+            return it.uncaughtStatus(e);
+        }
+        it.flush();
+        if (!it.callUserExcepthook(e)) {
+            it.printException(e);
+        }
+    }
+    return -1;
+}
+
+## Runs a script file as __main__ (status 2 when it cannot be read).
+safe func runFile(edits it: Interp, path: string): int {
+    let cfg = it.cfg;
+    var src = "";
+    try {
+        src = readText(path);
+    } catch (IoError as e) {
+        return cannotOpen(edits: it, path);
+    }
+    if (cfg.skipFirstLine) {
+        # -x: the first line is skipped (its line still counts).
+        let nl = src.indexOf("\n");
+        src = if (nl >= 0) { src.slice(nl, src.len()) } else { "" };
+    }
+    return it.runMainSource(src, path, true);
+}
+
+## The error for a script that cannot be opened (status 2).
+safe func cannotOpen(edits it: Interp, path: string): int {
+    let cfg = it.cfg;
+    var reason = "[Errno 2] No such file or directory";
+    if (isDir(path)) {
+        reason = "[Errno 21] Is a directory";
+    } else if (isFile(path)) {
+        reason = "[Errno 13] Permission denied";
+    }
+    it.writeErr(i"{$ cfg.programName $}: can't open file {$ strRepr(path) $}: {$ reason $}\n");
+    it.flushAll();
+    return 2;
+}
+
+## -m: runs a module as __main__ through runpy._run_module_as_main, as
+## Modules/main.c's pymain_run_module (a directory's or zip file's
+## __main__ too, with alterArgv false).
+safe func runModule(edits it: Interp, mod: string, alterArgv: bool): int {
+    var runpy = Value.VNone;
+    try {
+        runpy = it.importModule("runpy");
+    } catch (PyExc as e) {
+        it.writeErr("Could not import runpy module\n");
+        it.printException(e);
+        return 1;
+    }
+    var runner = Value.VNone;
+    match it.getAttrOpt(runpy, "_run_module_as_main") {
+        Some(f) => { runner = f; },
+        None => {
+            it.writeErr("Could not access runpy._run_module_as_main\n");
+            return 1;
+        },
+    }
+    try {
+        try {
+            it.callValue(runner, [Value.VStr(s_ = mod), Value.VBool(b_ = alterArgv)], {});
+        } catch (StackOverflowError as so) {
+            throw PyExc(it.makeExc("RecursionError", "maximum recursion depth exceeded"), []);
+        }
+    } catch (PyExc as e) {
+        return it.uncaughtStatus(e);
+    }
+    return 0;
+}
+
+## The interpreter state the command line sets: the int-to-str digit limit
+## and __debug__ (False with -O).
+safe func applyStartConfig(edits it: Interp): void {
+    let cfg = it.cfg;
+    if (cfg.intMaxStrDigits >= 0) {
+        it.intMaxStrDigits = cfg.intMaxStrDigits;
+    }
+    it.builtinsDict["__debug__"] = Value.VBool(b_ = cfg.optimize == 0);
+}
+
+## Imports a module at startup, printing what it raises.
+safe func importAtStartup(edits it: Interp, name: string): void {
+    try {
+        it.importModule(name);
+    } catch (PyExc as e) {
+        it.flush();
+        it.printException(e);
+    }
+}
+
+## -X faulthandler ($PYTHONFAULTHANDLER, -X dev): faulthandler.enable();
+## -X tracemalloc=N ($PYTHONTRACEMALLOC): _tracemalloc.start(N).
+safe func startDebugHooks(edits it: Interp): void {
+    let cfg = it.cfg;
+    try {
+        if (cfg.faultHandler or cfg.devMode) {
+            let fh = it.importModule("faulthandler");
+            it.callMethod(fh, "enable", [], {});
+        }
+        if (cfg.traceMalloc > 0) {
+            let tm = it.importModule("_tracemalloc");
+            it.callMethod(tm, "start", [Value.VInt(i_ = cfg.traceMalloc)], {});
+        }
+    } catch (PyExc as e) {
+        it.flush();
+        it.printException(e);
+    }
+}
+
+# ------------------------------------------------------------------- site
+
+## site's work at startup (Lib/site.py's main()), done natively when that
+## is all it would do: the site-packages directories of the virtual
+## environment, the user and the installation go on sys.path, those that
+## exist. A .pth or .start file in one of them, or a sitecustomize or
+## usercustomize module, needs CPython's site module, which then runs
+## instead (and costs its imports). sys.path[0] is added after either.
+safe func runSite(edits it: Interp, path0: Option[string]): void {
+    let cfg = it.cfg;
+    var enableUser = cfg.noUserSite == 0;
+    if (enableUser and it.pn.available()) {
+        let ids = it.pn.ids();
+        if (ids[2] != ids[3] or ids[4] != ids[5]) {
+            enableUser = false;
+        }
+    }
+    let platlib = cfg.pyEnv("PYTHONPLATLIBDIR");
+    var libdirs: list[string] = [if (platlib == "") { "lib" } else { platlib }];
+    if (libdirs[0] != "lib") {
+        libdirs.push("lib");
+    }
+    var dirs: list[string] = [];
+    var prefixes: list[string] = [cfg.prefix];
+    if (cfg.venvConfig != "") {
+        var systemSite = "true";
+        var text = "";
+        try {
+            text = readText(cfg.venvConfig);
+        } catch (IoError as e) {
+        }
+        for (line in text.split("\n")) {
+            let eq = line.indexOf("=");
+            if (eq > 0 and line.slice(0, eq).trim().toLowerCase() == "include-system-site-packages") {
+                systemSite = line.slice(eq + 1, line.len()).trim().toLowerCase();
+            }
+        }
+        addSitePackages(edits: dirs, [cfg.prefix], libdirs);
+        if (systemSite == "true") {
+            prefixes = [cfg.prefix, cfg.basePrefix];
+        } else {
+            enableUser = false;
+        }
+    }
+    if (enableUser) {
+        var userBase = env("PYTHONUSERBASE") ?? "";
+        if (userBase == "") {
+            userBase = (env("HOME") ?? "") + "/.local";
+        }
+        let userSite = userBase + "/lib/python3.15/site-packages";
+        if (isDir(userSite) and !dirs.contains(userSite)) {
+            dirs.push(userSite);
+        }
+    }
+    addSitePackages(edits: dirs, prefixes, libdirs);
+    if (siteNeedsModule(edits: it, dirs, enableUser)) {
+        cfg.path0 = None;
+        cfg.sitePaths = [];
+        importAtStartup(edits: it, "site");
+        match path0 {
+            Some(p) => {
+                let sys = it.importModule("sys");
+                let path = it.getAttr(sys, "path");
+                it.callMethod(path, "insert", [Value.VInt(i_ = 0), Value.VStr(s_ = p)], {});
+            },
+            None => {},
+        }
+        return;
+    }
+    cfg.sitePaths = dirs;
+    cfg.path0 = path0;
+}
+
+## Adds the site-packages directories of the prefixes that exist
+## (<prefix>/<libdir>/python3.15/site-packages), once each.
+safe func addSitePackages(edits dirs: list[string], prefixes: list[string], libdirs: list[string]): void {
+    for (prefix in prefixes) {
+        for (libdir in libdirs) {
+            let dir = (if (prefix == "/") { "" } else { prefix }) + "/" + libdir + "/python3.15/site-packages";
+            if (!dirs.contains(dir) and isDir(dir)) {
+                dirs.push(dir);
+            }
+        }
+    }
+}
+
+## Whether startup needs CPython's site module: a .pth or .start file in a
+## site-packages directory, or a sitecustomize (or usercustomize) module
+## on the search path.
+safe func siteNeedsModule(edits it: Interp, dirs: list[string], enableUser: bool): bool {
+    for (dir in dirs) {
+        var names: list[string] = [];
+        try {
+            names = listDir(dir);
+        } catch (IoError as e) {
+            names = [];
+        }
+        for (n in names) {
+            if (n.endsWith(".pth") or n.endsWith(".start")) {
+                return true;
+            }
+        }
+    }
+    var search: list[string] = [];
+    let pythonPath = it.cfg.pyEnv("PYTHONPATH");
+    if (pythonPath != "") {
+        for (entry in pythonPath.split(":")) {
+            search.push(if (entry == "") { "." } else { entry });
+        }
+    }
+    let lib = it.stdlibPath();
+    if (lib != "") {
+        search.push(lib);
+    }
+    for (dir in dirs) {
+        search.push(dir);
+    }
+    for (dir in search) {
+        if (hasModule(dir, "sitecustomize") or (enableUser and hasModule(dir, "usercustomize"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+## Whether a directory holds a module or package of that name.
+func hasModule(dir: string, name: string): bool {
+    return isFile(dir + "/" + name + ".py") or isFile(dir + "/" + name + "/__init__.py");
+}
+
+## Whether a file holds a zip archive (its end-of-central-directory record,
+## "PK\x05\x06", within its last 64 KiB), which zipimport can run.
+func looksLikeZip(path: string): bool {
+    if (!isFile(path) or path.endsWith(".py")) {
+        return false;
+    }
+    var data: Option[bytes] = None;
+    try {
+        data = Some(readBytes(path));
+    } catch (IoError as e) {
+        return false;
+    }
+    match data {
+        Some(b) => {
+            let n = b.length();
+            if (n < 22) {
+                return false;
+            }
+            var k = n - 22;
+            let stop = if (n > 65558) { n - 65558 } else { 0 };
+            while (k >= stop) {
+                if (b[k] == 80 and b[k + 1] == 75 and b[k + 2] == 5 and b[k + 3] == 6) {
+                    return true;
+                }
+                k -= 1;
+            }
+        },
+        None => {},
+    }
+    return false;
 }

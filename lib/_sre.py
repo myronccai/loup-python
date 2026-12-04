@@ -153,6 +153,10 @@ class Match:
         The result of a successful match.
     """
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        # CPython's re.Match is a final C type.
+        raise TypeError("type 're.Match' is not an acceptable base type")
+
     def __init__(self, pattern: "Pattern", string: str, pos: int, endpos: int, spans: tuple,
                  subject: object = None):
         self.re = pattern
@@ -421,6 +425,10 @@ class Pattern:
         A compiled regular expression.
     """
 
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        # CPython's re.Pattern is a final C type.
+        raise TypeError("type 're.Pattern' is not an acceptable base type")
+
     def __init__(self, pattern: str, flags: int):
         flags = int(flags)
         if isinstance(pattern, str):
@@ -430,14 +438,17 @@ class Pattern:
         elif isinstance(pattern, bytes):
             self._bytes = True
             text = pattern.decode("latin-1")
-            # Bytes match by ASCII rules, which LOCALE gets too.
-            engine_flags = (_bytes_flags(flags=flags) & ~4) | 256
+            # Bytes match by ASCII rules, which LOCALE gets too; the engine's
+            # bit 2**30 marks a bytes pattern, in which \N{...} is no escape.
+            engine_flags = (_bytes_flags(flags=flags) & ~4) | 256 | (1 << 30)
         else:
             err_msg = "first argument must be string or compiled pattern"
             raise TypeError(err_msg)
         handle = _regex.compile(text, engine_flags)
         if isinstance(handle, tuple):
             msg, pos = handle
+            if pos == -2:
+                raise OverflowError(msg)
             if pos < 0:
                 raise _error_class()(msg)
             raise _error_class()(msg, pattern, pos)
@@ -460,6 +471,8 @@ class Pattern:
             :returns: (text, subject).
             :raises: TypeError
         """
+        # Another object with the buffer protocol (an mmap) is bytes-like.
+        is_buffer = hasattr(type(string), "__buffer__")
         if self._bytes:
             if isinstance(string, str):
                 raise TypeError("cannot use a bytes pattern on a string-like object")
@@ -467,11 +480,15 @@ class Pattern:
                 data = string if type(string) is bytes else bytes(string)
                 result = (data.decode("latin-1"), data)
                 return result
+            if is_buffer:
+                data = bytes(memoryview(string))
+                result = (data.decode("latin-1"), data)
+                return result
         else:
             if isinstance(string, str):
                 result = (string, string)
                 return result
-            if isinstance(string, (bytes, bytearray, memoryview)):
+            if isinstance(string, (bytes, bytearray, memoryview)) or is_buffer:
                 raise TypeError("cannot use a string pattern on a bytes-like object")
         err_msg = f"expected string or bytes-like object, got '{type(string).__name__}'"
         raise TypeError(err_msg)
@@ -487,6 +504,8 @@ class Pattern:
             return None
         if pos < 0:
             pos = 0
+        elif pos > len(text):
+            pos = len(text)
         if endpos > len(text):
             endpos = len(text)
         result = Match(pattern=self, string=string, pos=pos, endpos=endpos, spans=spans, subject=subject)
@@ -536,6 +555,8 @@ class Pattern:
         all_spans = self._scan(text=text, pos=pos, endpos=endpos, maxcount=0)
         if pos < 0:
             pos = 0
+        elif pos > len(text):
+            pos = len(text)
         if endpos > len(text):
             endpos = len(text)
         for spans in all_spans:
@@ -683,17 +704,38 @@ class Pattern:
 
 
 class _Scanner:
+    """
+        The SRE scanner (Pattern.scanner): successive matches from where the
+        last one ended, as search() (what finditer uses) or as match(),
+        anchored there. After an empty match the next one must advance; a
+        failed match ends the scan.
+    """
+
     def __init__(self, pattern: Pattern, string: str, pos: int, endpos: int):
         self.pattern = pattern
-        self._iter = pattern.finditer(string, pos, endpos)
+        self._string = string
+        self._iter = None
+        self._pos = pos
+        self._endpos = endpos
+        self._must_advance = False
+        self._done = False
 
     def search(self) -> object:
+        if self._iter is None:
+            self._iter = self.pattern.finditer(self._string, self._pos, self._endpos)
         result = next(self._iter, None)
         return result
 
     def match(self) -> object:
-        result = next(self._iter, None)
-        return result
+        if self._done:
+            return None
+        m = self.pattern.prefixmatch(self._string, self._pos, self._endpos)
+        if m is None or (self._must_advance and m.end() == self._pos):
+            self._done = True
+            return None
+        self._must_advance = m.end() == self._pos
+        self._pos = m.end()
+        return m
 
     prefixmatch = match
 

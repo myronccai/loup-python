@@ -1,0 +1,26 @@
+### -c -> 0
+  out: <tmp>/venv <tmp>/venv True <tmp>/venv/bin/python ['<tmp>/venv/lib/python3.15/site-packages', '<tmp>/venv/lib/python3.15/site-packages/extra_dir'] True
+  err: In <tmp>/venv/lib/python3.15/site-packages/extra.pth: <tmp>/venv/lib/python3.15/site-packages/missing_dir does not exist; skipping sys.path append
+### -c -> 0
+  out: venv site-packages from a .pth path True
+  err: In <tmp>/venv/lib/python3.15/site-packages/extra.pth: <tmp>/venv/lib/python3.15/site-packages/missing_dir does not exist; skipping sys.path append
+### -S -c -> 0
+  out: <tmp>/venv <tmp>/venv True <tmp>/venv/bin/python [] False
+### -I -c -> 0
+  out: <tmp>/venv True
+  err: In <tmp>/venv/lib/python3.15/site-packages/extra.pth: <tmp>/venv/lib/python3.15/site-packages/missing_dir does not exist; skipping sys.path append
+### -s -c -> 0
+  out: 1 True
+  err: In <tmp>/venv/lib/python3.15/site-packages/extra.pth: <tmp>/venv/lib/python3.15/site-packages/missing_dir does not exist; skipping sys.path append
+### -c -> 0
+  out: yes sitecustomize
+  err: In <tmp>/venv/lib/python3.15/site-packages/extra.pth: <tmp>/venv/lib/python3.15/site-packages/missing_dir does not exist; skipping sys.path append
+### -c -> 0
+  out: True 0 True
+  err: In <tmp>/venv/lib/python3.15/site-packages/extra.pth: <tmp>/venv/lib/python3.15/site-packages/missing_dir does not exist; skipping sys.path append
+Type help() for interactive help, or help(object) for help about object. _Printer _Printer _Printer
+### -S -c print(repr(help)) -> 1
+  err:     print(repr(help))
+  err:                ^^^^
+  err: NameError: name 'help' is not defined
+--- exit 0

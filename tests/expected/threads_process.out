@@ -1,0 +1,15 @@
+handled in main [(True, True)]
+signal() in a thread: signal only works in main thread of the main interpreter
+set_wakeup_fd() in a thread: set_wakeup_fd only works in main thread of the main interpreter
+getsignal in a thread True
+KeyboardInterrupt in the main thread
+interrupt_main with an ignored signal does nothing
+interrupt_main(0): signal number out of range
+names ['worker-é', 63]
+child: 1 Forker True False True
+fork warned [' is multi-threaded, use of fork(']
+0 KeyboardInterrupt at the recursion limit
+main done
+non-daemon thread finished
+atexit runs after the join
+--- exit 0

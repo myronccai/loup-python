@@ -1,0 +1,11 @@
+result 7
+[(14, 1), (15, 6), (16, 5), (17, 2), (19, 3), (20, 1), (24, 2)]
+[('trace_profile_counts', 'sq'), ('trace_profile_counts', 'work')]
+[('work', 'sq')]
+ --- modulename: trace_profile_counts, funcname: sq
+FILE(24):      return x * x
+
+[('sq', 3, 3), ('work', 1, 1)]
+[['2', 'trace_profile_counts.py:23(sq)'], ['1', 'trace_profile_counts.py:13(work)']]
+--- exit 0
+  import profile

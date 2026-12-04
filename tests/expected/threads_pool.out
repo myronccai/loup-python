@@ -1,0 +1,20 @@
+local [(0, (False, 'worker-0')), (1, (False, 'worker-1')), (2, (False, 'worker-2')), (3, (False, 'worker-3'))] main
+churn _thread [] False
+churn _threading_local [] False
+local subclass [(3, 't', 'reader')] (9, 'MainThread')
+local args: Initialization arguments are not supported
+map [0, 1, 4, 9, 16, 25, 36, 49, 64, 81]
+as_completed [1, 2, 4, 8, 16]
+wait 3 0
+future raised: invalid literal for int() with base 10: 'nope'
+names ['ThreadPoolExecutor']
+parallel sleeps [0, 1, 4, 9] True
+to_thread (2, False)
+run_in_executor [(1, False), (2, False), (3, False)]
+own executor (11, False)
+contextvars ['default', 'main value', 'thread value'] main value
+generator ['generator already executing', 2]
+imports [True, True, True, True]
+tracking (10, 0) 0
+current frames True <module>
+--- exit 0

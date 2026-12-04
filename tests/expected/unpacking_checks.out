@@ -1,0 +1,41 @@
+for d dictionary changed size during iteration ['a', 'b']
+iter(d) dictionary changed size during iteration ['a', 'b']
+d.keys() dictionary changed size during iteration ['a', 'b']
+d.values() dictionary changed size during iteration [1, 2]
+d.items() dictionary changed size during iteration [('a', 1), ('b', 2)]
+reversed(d) dictionary changed size during iteration ['c', 'b']
+reversed(d.items()) dictionary changed size during iteration [('c', 3), ('b', 2)]
+for set Set changed size during iteration [1, 2]
+pop d dictionary changed size during iteration ['a', 'b']
+sticky dictionary changed size during iteration
+sticky dictionary changed size during iteration
+merge dictionary changed size during iteration
+{**BrokenKeys()} -> BrokenKeys.keys() must return an iterable, not int
+f(**BrokenKeys()) -> BrokenKeys.keys() must return an iterable, not int
+{}.update(BrokenKeys()) -> BrokenKeys.keys() must return an iterable, not int
+dict(BrokenKeys()) -> BrokenKeys.keys() must return an iterable, not int
+f(x=5, **{'x': 3}, y=2) -> __main__.f() got multiple values for keyword argument 'x'
+f(**{'x': 3}, x=5, y=2) -> __main__.f() got multiple values for keyword argument 'x'
+f(**{'x': 3}, **{'x': 5}, y=2) -> __main__.f() got multiple values for keyword argument 'x'
+f(**{1: 3}, **{1: 5}) -> __main__.f() got multiple values for keyword argument '1'
+f(**{1: 3}) -> keywords must be strings
+print(**{'sep': 1}, sep=2) -> print() got multiple values for keyword argument 'sep'
+C().m(**{'x': 1}, x=2) -> __main__.C.m() got multiple values for keyword argument 'x'
+C.m(C(), x=1, **{'x': 2}) -> __main__.C.m() got multiple values for keyword argument 'x'
+dict(**{'a': 1}, a=2) -> dict() got multiple values for keyword argument 'a'
+(lambda **k: k)(**{'a': 1}, a=2) -> __main__.<lambda>() got multiple values for keyword argument 'a'
+a, *b = 7 -> TypeError cannot unpack non-iterable int object
+a, b = 7 -> TypeError cannot unpack non-iterable int object
+*a, = 7 -> TypeError cannot unpack non-iterable int object
+[a, *b] = None -> TypeError cannot unpack non-iterable NoneType object
+255 ok
+256 too many expressions in star-unpacking assignment 1 1
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9] 10 309
+254 44 299
+5 (11, 'busy', 5) [Errno 11] busy
+no characters_written () characters_written
+no characters_written ('a',) characters_written
+no characters_written ('a', 'b') characters_written
+no characters_written ('a', 'b', 'c') characters_written
+del twice characters_written
+--- exit 0

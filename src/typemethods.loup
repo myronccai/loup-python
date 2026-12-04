@@ -7,29 +7,31 @@
 ## Builtins -> Interp.
 
 from values import (Value, vget, reversedValues, PyList, PyTuple, PyDict, PySet, PyClass, PyInstance,
-    PyRange, PyIter, PyGen, PyWrapper, BigInt,
+    PyRange, PyIter, PyGen, PyWrapper, BigInt, VmStack,
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
     BK_DICT, BK_SET, BK_FROZENSET, BK_TYPE, BK_NONE, BK_RANGE, BK_ITER,
     BK_GENERATOR, BK_SLICE, BK_EXCEPTION, IT_SEQ, IT_RANGE, WR_PROPERTY,
     BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP,
     GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_COMPLEX,
     BK_BYTES, BK_BYTEARRAY, PyByteArray, BK_FROZENDICT);
+from values import (BK_TRACEBACK);
 from bytesutil import (latin1FromInts, intsFromLatin1, bytesHex, bytesFromHex, bytesCase, bytesIsTitle,
     bytesSplitWhitespace, bytesRsplitWhitespace, bytesSplitLines, isAsciiSpace, isAsciiDigit,
     isAsciiAlpha, isAsciiLower, isAsciiUpper, codecName, knownErrorHandler, encodeText, decodeBytes,
     decodeErrorCodec, utf8SigBody, cpythonFastCodec);
 from complexmath import (cAbs);
-from runtime import (PyRuntime, PyExc);
+from runtime import (PyRuntime, PyExc, excValue, isReduceName);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
     CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE);
-from strutil import (strRepr, asciiRepr, codeOf, charOf, isSpaceChar, isDigitChar,
-    isAlphaChar, isUpperChar, isLowerChar, isPrintableCode, splitWhitespace,
+from strutil import (strRepr, asciiRepr, asciiEscape, codeOf, charOf, isSpaceChar, isDigitChar,
+    isAlphaChar, isUpperChar, isLowerChar, isTitleChar, lowerStr, casefoldStr, isPrintableCode, splitWhitespace,
     rsplitWhitespace, splitSep, rsplitSep, stripChars, titleCase, capitalizeStr,
-    swapCase, countSub, findFrom, rfind, expandTabs, splitLines, MAX_INT);
+    swapCase, countSub, findFrom, rfind, expandTabs, splitLines, MAX_INT, findSub);
 from bigint import (floatToHex, floatFromHex, bigFromInt, bigToIntOpt, bigToBase, bigAbs, floatParts,
     bigFromFloat, bigCmp, bigMul, bigPow, bigDivmod);
 from core.math import (floor, ceil, trunc);
+import unicodedb as udb;
 
 ## Pseudo owner kinds for builtin-backed helper classes.
 pub const OK_FILE: int = 100;
@@ -71,6 +73,12 @@ pub class TypeMethods : PyRuntime {
     pub var dspListMethod: dict[string, int] = {"append": 1, "extend": 1, "pop": 1, "insert": 1, "remove": 2, "clear": 2, "index": 2, "count": 2, "sort": 2, "reverse": 3, "copy": 3, "__init__": 3};
     pub var dspStrMethod: dict[string, int] = {"join": 1, "split": 1, "rsplit": 1, "strip": 1, "lstrip": 1, "rstrip": 1, "upper": 1, "lower": 2, "casefold": 2, "replace": 2, "startswith": 2, "endswith": 2, "find": 3, "index": 3, "rfind": 3, "rindex": 3, "count": 3, "format": 3, "format_map": 3, "isdigit": 3, "isnumeric": 3, "isdecimal": 3, "isalpha": 3, "isalnum": 3, "isspace": 3, "isascii": 3, "isprintable": 3, "isupper": 4, "islower": 4, "istitle": 4, "isidentifier": 4, "title": 4, "capitalize": 5, "swapcase": 5, "center": 5, "ljust": 5, "rjust": 5, "zfill": 5, "partition": 6, "rpartition": 6, "splitlines": 6, "expandtabs": 6, "encode": 6, "removeprefix": 7, "removesuffix": 7, "translate": 7, "maketrans": 7};
     pub var fmtDepth: int = 0;
+    ## The value stack of the generators without a frame (PyGen.vs): kept
+    ## empty.
+    pub var noStack: VmStack = VmStack();
+    ## What the last genClose gave close(): the generator's return value
+    ## when it returned on GeneratorExit, else None.
+    pub var closeValue: Value = Value.VNone;
     ## bytesMethod chunks: 1 own (decode, hex, tests, case), 2 own (split,
     ## strip, join, translate), 3 run as str's method.
     pub var dspBytesMethod: dict[string, int] = {"decode": 1, "hex": 1, "isascii": 1, "isalnum": 1, "isalpha": 1, "isdigit": 1, "isspace": 1, "islower": 1, "isupper": 1, "istitle": 1, "lower": 1, "upper": 1, "swapcase": 1, "title": 1, "capitalize": 1, "__bytes__": 1, "__getnewargs__": 1, "split": 2, "rsplit": 2, "strip": 2, "lstrip": 2, "rstrip": 2, "splitlines": 2, "join": 2, "translate": 2, "count": 3, "find": 3, "rfind": 3, "index": 3, "rindex": 3, "startswith": 3, "endswith": 3, "replace": 3, "partition": 3, "rpartition": 3, "removeprefix": 3, "removesuffix": 3, "center": 3, "ljust": 3, "rjust": 3, "zfill": 3, "expandtabs": 3};
@@ -81,7 +89,7 @@ pub class TypeMethods : PyRuntime {
         let common = ["__repr__", "__str__", "__eq__", "__ne__", "__hash__", "__format__",
             "__init__", "__new__", "__lt__", "__le__", "__gt__", "__ge__", "__bool__",
             "__sizeof__", "__getattribute__", "__setattr__", "__delattr__", "__dir__",
-            "__init_subclass__", "__reduce__", "__reduce_ex__"];
+            "__init_subclass__"];
         let container = ["__len__", "__getitem__", "__contains__", "__iter__", "__add__",
             "__mul__", "__rmul__", "__reversed__", "__setitem__", "__delitem__", "__iadd__",
             "__imul__", "__class_getitem__"];
@@ -103,15 +111,16 @@ pub class TypeMethods : PyRuntime {
             "center", "ljust", "rjust", "zfill", "partition", "rpartition", "splitlines",
             "expandtabs", "encode", "removeprefix", "removesuffix", "translate",
             "maketrans"]]);
-        let bytesNames = ["__mod__", "__rmod__", "__bytes__", "__getnewargs__", "decode", "hex", "fromhex",
+        let bytesNames = ["__mod__", "__rmod__", "__bytes__", "decode", "hex", "fromhex",
             "maketrans", "isascii", "isalnum", "isalpha", "isdigit", "isspace", "islower", "isupper",
             "istitle", "lower", "upper", "swapcase", "title", "capitalize", "split", "rsplit", "strip",
             "lstrip", "rstrip", "splitlines", "join", "translate", "count", "find", "rfind", "index",
             "rindex", "startswith", "endswith", "replace", "partition", "rpartition", "removeprefix",
             "removesuffix", "center", "ljust", "rjust", "zfill", "expandtabs"];
-        this.methodNames["bytes"] = namesToSet([common, container, bytesNames]);
+        this.methodNames["bytes"] = namesToSet([common, container, bytesNames, ["__getnewargs__", "__buffer__"]]);
         this.methodNames["bytearray"] = namesToSet([common, container, bytesNames, ["append", "extend",
-            "insert", "pop", "remove", "clear", "copy", "reverse", "resize", "take_bytes"]]);
+            "insert", "pop", "remove", "clear", "copy", "reverse", "resize", "take_bytes", "__buffer__",
+            "__release_buffer__"]]);
         this.methodNames["list"] = namesToSet([common, container, ["append", "extend",
             "insert", "remove", "pop", "clear", "index", "count", "sort", "reverse", "copy"]]);
         this.methodNames["tuple"] = namesToSet([common, container, ["count", "index"]]);
@@ -262,6 +271,77 @@ pub class TypeMethods : PyRuntime {
 
     ## Python's clamping of optional start/end bounds over a length-n
     ## sequence; start may exceed n (callers treat that as empty).
+    ## Whether a value is a number (int, bool, float, complex).
+    pub safe modifier func isNumberV(v: Value): bool {
+        return match v {
+            VInt(_) => true,
+            VBool(_) => true,
+            VBig(_) => true,
+            VFloat(_) => true,
+            VComplex(_, _) => true,
+            _ => false,
+        };
+    }
+
+    ## A builtin type's __eq__ called directly (int.__eq__(1, "a"),
+    ## object().__eq__(x)): NotImplemented for an operand of a type it does
+    ## not compare with, as CPython's slots return (the == operator then
+    ## tries the other operand and identity).
+    pub safe modifier func dunderEq(sv: Value, a0: Value): Value {
+        let nv = this.nativeOrSelf(sv);
+        let na = this.nativeOrSelf(a0);
+        var comparable = true;
+        match nv {
+            VInst(_) => {
+                return if (this.identical(sv, a0)) { Value.VBool(b_ = true) } else { Value.VNotImpl };
+            },
+            VInt(_) => { comparable = this.isNumberV(na); },
+            VBool(_) => { comparable = this.isNumberV(na); },
+            VBig(_) => { comparable = this.isNumberV(na); },
+            VFloat(_) => { comparable = this.isNumberV(na); },
+            VComplex(_, _) => { comparable = this.isNumberV(na); },
+            VStr(_) => {
+                comparable = match na {
+                    VStr(_) => true,
+                    _ => false,
+                };
+            },
+            VList(_) => {
+                comparable = match na {
+                    VList(_) => true,
+                    _ => false,
+                };
+            },
+            VTuple(_) => {
+                comparable = match na {
+                    VTuple(_) => true,
+                    _ => false,
+                };
+            },
+            _ => {},
+        }
+        if (!comparable) {
+            return Value.VNotImpl;
+        }
+        return Value.VBool(b_ = this.pyEq(sv, a0));
+    }
+
+    ## A builtin type's __ne__ called directly: the inverse of __eq__ (a
+    ## class's own __eq__ when it has one, as object.__ne__ calls it), or
+    ## NotImplemented.
+    pub safe modifier func dunderNe(sv: Value, a0: Value): Value {
+        var r = Value.VNotImpl;
+        match this.instUserMethod(sv, "__eq__") {
+            Some(m) => { r = this.callValueBound(m, sv, [a0]); },
+            None => { r = this.dunderEq(sv, a0); },
+        }
+        match r {
+            VNotImpl => { return r; },
+            _ => {},
+        }
+        return Value.VBool(b_ = !this.truthy(r));
+    }
+
     pub safe modifier func window(n: int, startV: Option[Value], endV: Option[Value]): (int, int) {
         var start = 0;
         var end = n;
@@ -270,7 +350,7 @@ pub class TypeMethods : PyRuntime {
                 match v {
                     VNone => {},
                     _ => {
-                        start = this.toIndex(v);
+                        start = this.clampIndex(v);
                         if (start < 0) {
                             start += n;
                             if (start < 0) {
@@ -287,7 +367,7 @@ pub class TypeMethods : PyRuntime {
                 match v {
                     VNone => {},
                     _ => {
-                        end = this.toIndex(v);
+                        end = this.clampIndex(v);
                         if (end < 0) {
                             end += n;
                             if (end < 0) {
@@ -530,11 +610,11 @@ pub class TypeMethods : PyRuntime {
             }
             if (name == "throw") {
                 this.needArgs("throw", args, 1, 3);
-                return this.genThrow(sv, args[0]);
+                return this.genThrowArgs(sv, args);
             }
             if (name == "close") {
                 this.genClose(sv);
-                return Value.VNone;
+                return this.closeValue;
             }
         } else if (ownerKind == BK_GENERATOR) {
             if (name == "send") {
@@ -546,11 +626,11 @@ pub class TypeMethods : PyRuntime {
             }
             if (name == "throw") {
                 this.needArgs("throw", args, 1, 3);
-                return this.genThrow(sv, args[0]);
+                return this.genThrowArgs(sv, args);
             }
             if (name == "close") {
                 this.genClose(sv);
-                return Value.VNone;
+                return this.closeValue;
             }
         } else if (ownerKind == BK_SLICE) {
             match sv {
@@ -642,7 +722,45 @@ pub class TypeMethods : PyRuntime {
         }
     }
 
+    ## The builtin __getitem__ of v: on an instance of a builtin's subclass
+    ## the builtin value's item (a dict subclass's __missing__ for a missing
+    ## key, as dict.__getitem__ does), else v[idx].
+    pub safe modifier func getItemBase(v: Value, idx: Value): Value {
+        match v {
+            VInst(o) => {
+                match o.native {
+                    VNone => {},
+                    VDict(d) => {
+                        match this.dictGet(d, idx) {
+                            Some(r) => { return r; },
+                            None => {
+                                match this.userMethod(o.cls, "__missing__") {
+                                    Some(mm) => { return this.callValueBound(mm, v, [idx]); },
+                                    None => { return this.raiseKeyError(idx); },
+                                }
+                            },
+                        }
+                    },
+                    _ => { return this.getItem(o.native, idx); },
+                }
+            },
+            _ => {},
+        }
+        return this.getItem(v, idx);
+    }
+
     pub safe modifier func genericMethod(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (isReduceName(name)) {
+            # The pickling protocol: the type's own method or object's.
+            match sv {
+                VInst(_) => { return this.callValue(this.getAttr(sv, name), args, kwargs); },
+                _ => {},
+            }
+            match this.reduceAttrOpt(sv, name) {
+                Some(m) => { return this.callValue(m, args, kwargs); },
+                None => { return this.attrError(sv, name); },
+            }
+        }
         let a0 = if (args.len() > 0) { args[0] } else { Value.VNone };
         if (name.startsWith("__") and name.ends_with("__")) {
             let base = name.slice(2, name.len() - 2);
@@ -660,25 +778,52 @@ pub class TypeMethods : PyRuntime {
         return match name {
             "__repr__" => Value.VStr(s_ = this.pyRepr(this.nativeOrSelf(sv))),
             "__str__" => Value.VStr(s_ = this.pyStr(this.nativeOrSelf(sv))),
-            "__eq__" => Value.VBool(b_ = this.pyEq(sv, a0)),
-            "__ne__" => Value.VBool(b_ = !this.pyEq(sv, a0)),
+            "__eq__" => this.dunderEq(sv, a0),
+            "__ne__" => this.dunderNe(sv, a0),
             "__lt__" => this.richCompare(CMP_LT, sv, a0),
             "__le__" => this.richCompare(CMP_LE, sv, a0),
             "__gt__" => this.richCompare(CMP_GT, sv, a0),
             "__ge__" => this.richCompare(CMP_GE, sv, a0),
             "__hash__" => Value.VInt(i_ = this.hashInt(this.nativeOrSelf(sv))),
-            "__len__" => Value.VInt(i_ = this.length(sv)),
-            "__getitem__" => this.getItem(sv, a0),
+            # On an instance of a builtin's subclass these act on the builtin
+            # value, not through the class: `D.__getitem__ = dict.__getitem__`
+            # must not call itself.
+            "__len__" => {
+                if (args.len() != 0) {
+                    return this.typeError(i"expected 0 arguments, got {$ args.len() $}");
+                }
+                Value.VInt(i_ = this.length(this.nativeOrSelf(sv)))
+            },
+            "__getitem__" => {
+                if (args.len() != 1) {
+                    return this.typeError(i"{$ this.typeName(sv) $}.__getitem__() takes exactly one argument ({$ args.len() $} given)");
+                }
+                this.getItemBase(sv, a0)
+            },
             "__setitem__" => {
-                this.setItem(sv, a0, args[1]);
+                if (args.len() != 2) {
+                    return this.typeError(i"__setitem__ expected 2 arguments, got {$ args.len() $}");
+                }
+                this.setItem(this.nativeOrSelf(sv), a0, args[1]);
                 Value.VNone
             },
             "__delitem__" => {
-                this.delItem(sv, a0);
+                if (args.len() != 1) {
+                    return this.typeError(i"expected 1 argument, got {$ args.len() $}");
+                }
+                this.delItem(this.nativeOrSelf(sv), a0);
                 Value.VNone
             },
-            "__contains__" => Value.VBool(b_ = this.contains(sv, a0)),
-            "__iter__" => this.getIter(sv),
+            "__contains__" => {
+                if (args.len() != 1) {
+                    return this.typeError(i"expected 1 argument, got {$ args.len() $}");
+                }
+                Value.VBool(b_ = this.contains(this.nativeOrSelf(sv), a0))
+            },
+            "__iter__" => this.getIter(this.nativeOrSelf(sv)),
+            # PEP 688 for bytes and bytearray: a memoryview of the value.
+            "__buffer__" => this.callValue(this.builtinsDict["memoryview"], [sv], {}),
+            "__release_buffer__" => Value.VNone,
             "__next__" => match this.iterNext(sv) {
                 Some(v) => v,
                 None => this.stopIteration(sv),
@@ -735,6 +880,11 @@ pub class TypeMethods : PyRuntime {
                 let inst = PyInstance(this.newId(), c);
                 if (nk != 0) {
                     inst.setNative(this.callBuiltinType(this.types[this.kindName(nk)], args, {}));
+                }
+                let wk = this.wrapperBaseKind(c);
+                if (wk >= 0) {
+                    # property.__new__(Sub): an empty property its __init__ fills.
+                    inst.setNative(Value.VWrap(o_ = PyWrapper(this.newId(), wk, Value.VNone, Value.VNone, Value.VNone, Value.VNone)));
                 }
                 return Value.VInst(o_ = inst);
             },
@@ -1432,7 +1582,9 @@ pub class TypeMethods : PyRuntime {
                 }
                 this.typeError("_encode_builtin() result must be bytes");
             }
-            this.raiseCodecErrorFor(enc, false, codec, Value.VStr(s_ = s), r.errStart, r.errEnd, r.reason);
+            # utf-8-sig is utf-8 with a signature, whose errors CPython names utf-8.
+            let shownCodec = if (codec == "utf-8-sig") { "utf-8" } else { codec };
+            this.raiseCodecErrorFor(enc, false, shownCodec, Value.VStr(s_ = s), r.errStart, r.errEnd, r.reason);
         }
         return r.text;
     }
@@ -1657,10 +1809,10 @@ pub class TypeMethods : PyRuntime {
 
     pub safe modifier func strMethodC2(name: string, s: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "lower") {
-            return Value.VStr(s_ = s.toLowerCase());
+            return Value.VStr(s_ = lowerStr(s));
         }
         if (name == "casefold") {
-            return Value.VStr(s_ = s.toLowerCase().replace("\u{df}", "ss").replace("\u{fb01}", "fi").replace("\u{fb02}", "fl").replace("\u{3c2}", "\u{3c3}"));
+            return Value.VStr(s_ = casefoldStr(s));
         }
         if (name == "replace") {
             this.needArgs("replace", args, 2, 3);
@@ -1722,7 +1874,7 @@ pub class TypeMethods : PyRuntime {
                 if (sub == "") {
                     k = if (name == "find" or name == "index") { 0 } else { part.len() };
                 } else if (name == "find" or name == "index") {
-                    k = part.index_of(sub);
+                    k = findSub(part, sub);
                 } else {
                     k = rfind(part, sub);
                 }
@@ -1751,8 +1903,13 @@ pub class TypeMethods : PyRuntime {
 
     pub safe modifier func strMethodC4(name: string, s: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "isupper" or name == "islower") {
+            # CPython's unicode_isupper and unicode_islower: a titlecase
+            # character, or one of the other case, makes them false.
             var cased = false;
             for (c in s.chars()) {
+                if (isTitleChar(c)) {
+                    return Value.VBool(b_ = false);
+                }
                 if (isUpperChar(c)) {
                     if (name == "islower") {
                         return Value.VBool(b_ = false);
@@ -1771,7 +1928,7 @@ pub class TypeMethods : PyRuntime {
             var cased = false;
             var prevCased = false;
             for (c in s.chars()) {
-                if (isUpperChar(c)) {
+                if (isUpperChar(c) or isTitleChar(c)) {
                     if (prevCased) {
                         return Value.VBool(b_ = false);
                     }
@@ -1796,7 +1953,8 @@ pub class TypeMethods : PyRuntime {
             }
             var i = 0;
             for (c in cs) {
-                let ok = c == "_" or isAlphaChar(c) or (i > 0 and isDigitChar(c));
+                let n = codeOf(c);
+                let ok = if (i == 0) { n == 95 or udb.isXidStart(n) } else { udb.isXidContinue(n) };
                 if (!ok) {
                     return Value.VBool(b_ = false);
                 }
@@ -1861,7 +2019,7 @@ pub class TypeMethods : PyRuntime {
             if (sep == "") {
                 return this.raiseErr("ValueError", "empty separator");
             }
-            let k = if (name == "partition") { s.index_of(sep) } else { rfind(s, sep) };
+            let k = if (name == "partition") { findSub(s, sep) } else { rfind(s, sep) };
             if (k < 0) {
                 if (name == "partition") {
                     return this.mkTuple([sv, Value.VStr(s_ = ""), Value.VStr(s_ = "")]);
@@ -1916,8 +2074,8 @@ pub class TypeMethods : PyRuntime {
                 try {
                     mapped = Some(this.getItem(args[0], Value.VInt(i_ = codeOf(c))));
                 } catch (PyExc as e) {
-                    if (!this.excIs(e.pyval, "LookupError")) {
-                        throw PyExc(e.pyval, e.tb);
+                    if (!this.excIs(excValue(e), "LookupError")) {
+                        throw PyExc(excValue(e), e.tb);
                     }
                 }
                 match mapped {
@@ -1947,11 +2105,11 @@ pub class TypeMethods : PyRuntime {
         }
         for (c in cs) {
             let ok = match name {
-                "isdigit" => isDigitChar(c),
-                "isnumeric" => isDigitChar(c),
-                "isdecimal" => isDigitChar(c),
+                "isdigit" => udb.isDigit(codeOf(c)),
+                "isnumeric" => udb.isNumeric(codeOf(c)),
+                "isdecimal" => udb.isDecimal(codeOf(c)),
                 "isalpha" => isAlphaChar(c),
-                "isalnum" => isAlphaChar(c) or isDigitChar(c),
+                "isalnum" => udb.isAlnum(codeOf(c)),
                 "isspace" => isSpaceChar(c),
                 "isascii" => codeOf(c) < 128,
                 _ => isPrintableCode(codeOf(c)),
@@ -2144,9 +2302,6 @@ pub class TypeMethods : PyRuntime {
         }
         if (k < cs.len() and cs[k] == ":") {
             spec = cs.slice(k + 1).join("");
-            if (spec.contains("{")) {
-                spec = this.formatWith(spec, args, kwargs, mapping, edits: counter);
-            }
         }
         # Split the reference into its first name and the accessor chain.
         let rcs = ref.chars();
@@ -2214,9 +2369,14 @@ pub class TypeMethods : PyRuntime {
         } else if (conv == "s") {
             v = Value.VStr(s_ = this.pyStr(v));
         } else if (conv == "a") {
-            v = Value.VStr(s_ = asciiRepr(this.pyRepr(v)));
+            v = Value.VStr(s_ = asciiEscape(this.pyRepr(v)));
         } else if (conv != "") {
             this.raiseErr("ValueError", i"Unknown conversion specifier {$ conv $}");
+        }
+        # The spec's own fields come after the field, as in CPython: in
+        # '{:^{}}' the value is argument 0 and the width argument 1.
+        if (spec.contains("{")) {
+            spec = this.formatWith(spec, args, kwargs, mapping, edits: counter);
         }
         return this.formatValue(v, spec);
     }
@@ -2522,7 +2682,7 @@ pub class TypeMethods : PyRuntime {
         try {
             return this.toList(item);
         } catch (PyExc as e) {
-            if (this.excIs(e.pyval, "TypeError")) {
+            if (this.excIs(excValue(e), "TypeError")) {
                 this.typeError("object is not iterable");
             }
             throw e;
@@ -2562,7 +2722,17 @@ pub class TypeMethods : PyRuntime {
                     if (!done) {
                         match this.getAttrOpt(src, "keys") {
                             Some(kf) => {
-                                for (k in this.toList(this.callValue(kf, [], {}))) {
+                                let ks = this.callValue(kf, [], {});
+                                var kit = Value.VNone;
+                                try {
+                                    kit = this.getIter(ks);
+                                } catch (PyExc as e) {
+                                    if (this.excIs(excValue(e), "TypeError")) {
+                                        this.typeError(i"{$ this.typeFullName(src) $}.keys() must return an iterable, not {$ this.typeName(ks) $}");
+                                    }
+                                    throw e;
+                                }
+                                for (k in this.toList(kit)) {
                                     this.dictSet(edits: d, k, this.getItem(src, k));
                                 }
                                 done = true;
@@ -2615,14 +2785,11 @@ pub class TypeMethods : PyRuntime {
                 None => { return if (args.len() > 1) { args[1] } else { Value.VNone }; },
             }
         }
-        if (name == "keys") {
-            return this.makeView("dict_keys", d);
-        }
-        if (name == "values") {
-            return this.makeView("dict_values", d);
-        }
-        if (name == "items") {
-            return this.makeView("dict_items", d);
+        if (name == "keys" or name == "values" or name == "items") {
+            if (args.len() > 0) {
+                return this.typeError(i"dict.{$ name $}() takes no arguments ({$ args.len() $} given)");
+            }
+            return this.makeView("dict_" + name, d);
         }
         return this.dictMethodC2(name, dd, sv, args, kwargs);
     }
@@ -2650,7 +2817,9 @@ pub class TypeMethods : PyRuntime {
                 return this.raiseKeyError(args[0]);
             }
             let v = d.vals[slot];
+            let pk = d.keys[slot];
             d.removeSlot(slot);
+            this.linkedPopped(d, pk);
             return v;
         }
         if (name == "popitem") {
@@ -2659,8 +2828,10 @@ pub class TypeMethods : PyRuntime {
                 return this.raiseErr("KeyError", "popitem(): dictionary is empty");
             }
             let slot = slots[slots.len() - 1];
-            let r = this.mkTuple([d.keys[slot], d.vals[slot]]);
+            let pk = d.keys[slot];
+            let r = this.mkTuple([pk, d.vals[slot]]);
             d.removeSlot(slot);
+            this.linkedPopped(d, pk);
             return r;
         }
         if (name == "update" or name == "__init__") {
@@ -2674,6 +2845,7 @@ pub class TypeMethods : PyRuntime {
         var d = dd;
         if (name == "clear") {
             d.clearAll();
+            this.linkedCleared(d);
             return Value.VNone;
         }
         if (name == "copy") {
@@ -2716,14 +2888,23 @@ pub class TypeMethods : PyRuntime {
                     items.push(this.mkTuple([d.keys[slot], d.vals[slot]]));
                 }
             }
+            var what = if (kind == "dict_keys") { "key" } else if (kind == "dict_values") { "value" } else { "item" };
             if (short == "__reversed__") {
                 items = reversedValues(items);
+                what = "reverse" + what;
             }
-            let tn = if (kind == "dict_keys") { "dict_keyiterator" } else if (kind == "dict_values") { "dict_valueiterator" } else { "dict_itemiterator" };
-            return this.seqIter(items, tn);
+            return this.tableIter(items, i"dict_{$ what $}iterator", d);
         }
         if (short == "__len__") {
             return Value.VInt(i_ = d.size);
+        }
+        if (short == "__hash__") {
+            # dict_values: object's hash (identity).
+            return Value.VInt(i_ = this.identity(sv) / 16);
+        }
+        if (kind == "dict_values" and short != "__contains__" and short != "__eq__" and short != "__repr__") {
+            # Set operators: a values view is not a set.
+            return Value.VNotImpl;
         }
         if (short == "__contains__") {
             let x = args[0];
@@ -2768,6 +2949,27 @@ pub class TypeMethods : PyRuntime {
                 _ => { return Value.VBool(b_ = false); },
             }
         }
+        if (short == "__lt__" or short == "__le__" or short == "__gt__" or short == "__ge__" or short == "isdisjoint") {
+            # Set comparisons with sets and other keys or items views.
+            let other = args[0];
+            var setLike = false;
+            match other {
+                VSet(_) => { setLike = true; },
+                VInst(oo) => { setLike = oo.cls.name == "dict_keys" or oo.cls.name == "dict_items"; },
+                _ => {},
+            }
+            let mine = this.setFromList(this.toList(sv), false);
+            if (short == "isdisjoint") {
+                let theirs = this.setFromList(this.toList(other), false);
+                return this.callBuiltinNamed("isdisjoint", BK_SET, mine, true, [theirs], {});
+            }
+            if (!setLike) {
+                return Value.VNotImpl;
+            }
+            let theirs = this.setFromList(this.toList(other), false);
+            let cmp = if (short == "__lt__") { CMP_LT } else if (short == "__le__") { CMP_LE } else if (short == "__gt__") { CMP_GT } else { CMP_GE };
+            return this.compareOp(cmp, mine, theirs);
+        }
         let opName = short.slice(2, short.len() - 2);
         let op = dunderOp(if (opName.startsWith("r")) { opName.slice(1) } else { opName });
         if (op != 0 and kind != "dict_values") {
@@ -2804,14 +3006,14 @@ pub class TypeMethods : PyRuntime {
         }
         if (name == "remove") {
             this.needArgs("set.remove", args, 1, 1);
-            if (!this.dictDel(edits: d, args[0])) {
+            if (!this.dictDel(edits: d, this.setProbe(args[0]))) {
                 return this.raiseKeyError(args[0]);
             }
             return Value.VNone;
         }
         if (name == "discard") {
             this.needArgs("set.discard", args, 1, 1);
-            this.dictDel(edits: d, args[0]);
+            this.dictDel(edits: d, this.setProbe(args[0]));
             return Value.VNone;
         }
         if (name == "pop") {
@@ -3101,7 +3303,7 @@ pub class TypeMethods : PyRuntime {
             }
         }
         let name = if (kind == GK_CWRAP) { "coroutine_wrapper" } else if (kind == GK_ASEND) { "async_generator_asend" } else if (kind == GK_ATHROW) { "async_generator_athrow" } else { "anext_awaitable" };
-        let g = PyGen(this.newId(), name);
+        let g = PyGen(this.newId(), name, this.noStack);
         g.setKind(kind, name);
         g.setStep(target, arg, isClose, inner);
         return Value.VGen(o_ = g);
@@ -3139,7 +3341,7 @@ pub class TypeMethods : PyRuntime {
     ## The coroutine is paused in an await (another await of it is an error).
     pub safe modifier func pausedInAwait(g: PyGen): bool {
         match g.code {
-            Some(c) => { return g.ip < c.ops.len() and c.ops[g.ip] == 44; },
+            Some(c) => { return g.ip < c.ops.len() and c.opAt(g.ip) == 44; },
             None => { return false; },
         }
     }
@@ -3289,6 +3491,76 @@ pub class TypeMethods : PyRuntime {
 
     pub safe modifier func genThrow(gv: Value, exc: Value): Value {
         return this.raiseErr("SystemError", "generators are not available here");
+    }
+
+    ## gen.throw(typ[, val[, tb]]) as CPython's _gen_throw: the deprecated
+    ## three-argument form makes the exception from typ and val, and tb
+    ## becomes its traceback.
+    pub safe modifier func genThrowArgs(gv: Value, args: list[Value]): Value {
+        this.needArgs("throw", args, 1, 3);
+        if (args.len() == 1) {
+            return this.genThrow(gv, args[0]);
+        }
+        let w = this.importNamed("warnings");
+        match this.getAttrOpt(w, "warn") {
+            Some(f) => {
+                this.callValue(f, [Value.VStr(s_ = "the (type, exc, tb) signature of throw() is deprecated, use the single-arg signature instead."),
+                    Value.VClass(o_ = this.types["DeprecationWarning"]), Value.VInt(i_ = 1)], {});
+            },
+            None => {},
+        }
+        let typ = args[0];
+        let val = args[1];
+        var tb = if (args.len() > 2) { args[2] } else { Value.VNone };
+        match tb {
+            VNone => {},
+            VInst(t) => {
+                if (t.cls.kind != BK_TRACEBACK) {
+                    return this.typeError("throw() third argument must be a traceback object");
+                }
+            },
+            _ => { return this.typeError("throw() third argument must be a traceback object"); },
+        }
+        var ev = Value.VNone;
+        match typ {
+            VClass(c) => {
+                if (!c.isExc) {
+                    return this.typeError(i"exceptions must be classes or instances deriving from BaseException, not type");
+                }
+                var isInst = false;
+                match val {
+                    VInst(vo) => { isInst = vo.cls.isExc and this.isSubclass(vo.cls, c); },
+                    _ => {},
+                }
+                if (isInst) {
+                    ev = val;
+                } else {
+                    match val {
+                        VNone => { ev = this.callValue(typ, [], {}); },
+                        VTuple(tu) => { ev = this.callValue(typ, tu.items, {}); },
+                        _ => { ev = this.callValue(typ, [val], {}); },
+                    }
+                }
+            },
+            VInst(o) => {
+                if (!o.cls.isExc) {
+                    return this.typeError(i"exceptions must be classes or instances deriving from BaseException, not {$ this.typeName(typ) $}");
+                }
+                match val {
+                    VNone => {},
+                    _ => { return this.typeError("instance exception may not have a separate value"); },
+                }
+                ev = typ;
+            },
+            _ => {
+                return this.typeError(i"exceptions must be classes or instances deriving from BaseException, not {$ this.typeName(typ) $}");
+            },
+        }
+        match tb {
+            VNone => {},
+            _ => { this.setAttr(ev, "__traceback__", tb); },
+        }
+        return this.genThrow(gv, ev);
     }
 
     pub safe modifier func genClose(gv: Value): void {

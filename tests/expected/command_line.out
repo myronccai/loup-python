@@ -1,0 +1,146 @@
+### -c import sys; print(sys.argv, repr(sys.path[0]), __name__) a -b -> 0
+  out: ['-c', 'a', '-b'] '' __main__
+### -c import sys; f = sys.flags; print(f.debug, f.inspect, f.interactive, f.optimize, f.dont_write_bytecode, f.no_user_site, f.no_site, f.ignore_environment, f.verbose, f.bytes_warning, f.quiet, f.isolated, f.dev_mode, f.utf8_mode, f.safe_path, f.int_max_str_digits, sys.dont_write_bytecode) -> 0
+  out: 0 0 0 0 0 0 0 0 0 0 0 0 False 1 False 4300 False
+### -I -c import sys; f = sys.flags; print(f.debug, f.inspect, f.interactive, f.optimize, f.dont_write_bytecode, f.no_user_site, f.no_site, f.ignore_environment, f.verbose, f.bytes_warning, f.quiet, f.isolated, f.dev_mode, f.utf8_mode, f.safe_path, f.int_max_str_digits, sys.dont_write_bytecode) -> 0
+  out: 0 0 0 0 0 1 0 1 0 0 0 1 False 1 True 4300 False
+### -E -s -S -B -q -b -d -c import sys; f = sys.flags; print(f.debug, f.inspect, f.interactive, f.optimize, f.dont_write_bytecode, f.no_user_site, f.no_site, f.ignore_environment, f.verbose, f.bytes_warning, f.quiet, f.isolated, f.dev_mode, f.utf8_mode, f.safe_path, f.int_max_str_digits, sys.dont_write_bytecode) -> 0
+  out: 1 0 0 0 1 1 1 1 0 1 1 0 False 1 False 4300 True
+### -bb -OO -c import sys; print(sys.flags.bytes_warning, sys.flags.optimize) -> 0
+  out: 2 2
+### -P -c import sys; print(sys.path[0] == '', sys.flags.safe_path) -> 0
+  out: False True
+### -Wd -W ignore::DeprecationWarning -c import sys; print(sys.warnoptions) -> 0
+  out: ['d', 'ignore::DeprecationWarning']
+### -X dev -X a=b -X utf8 -c import sys; print(sorted(sys._xoptions.items()), sys.flags.dev_mode) -> 0
+  out: [('a', 'b'), ('dev', True), ('utf8', True)] True
+### -X int_max_str_digits=640 -c import sys; print(sys.flags.int_max_str_digits) -> 0
+  out: 640
+### -W error -c import warnings ... -> 0
+  out: raised UserWarning
+  out: raised DeprecationWarning
+  out: ['error', 'default', 'ignore']
+### -W ignore::UserWarning -W always::DeprecationWarning -c import warnings ... -> 0
+  out: ['always', 'ignore', 'default']
+  err: <string>:4: DeprecationWarning: w
+### -c import warnings ... -> 0
+  out: raised DeprecationWarning
+  out: ['error', 'default', 'ignore']
+  err: <string>:4: UserWarning: w
+### -W bogus -W error:x:NoSuchWarning -W a:b:c:d:e:f -c pass -> 0
+  err: Invalid -W option ignored: invalid action: 'bogus'
+  err: Invalid -W option ignored: unknown warning category: 'NoSuchWarning'
+  err: Invalid -W option ignored: too many fields (max 5): 'a:b:c:d:e:f'
+### -c import sys; print(sys.orig_argv[1:]) x -> 0
+  out: ['-c', 'import sys; print(sys.orig_argv[1:])', 'x']
+### s.py x y -> 0
+  out: ['s.py', 'x', 'y'] __main__ None None <tmp>/s.py
+### -m s q -> 0
+  out: ['<tmp>/s.py', 'q'] __main__ s  True
+### -m pkg arg -> 0
+  out: pkg main __main__ pkg pkg.__main__ ['arg']
+### -m pkg.mod arg -> 0
+  out: mod __main__ pkg pkg.mod ['arg']
+### app -> 0
+  out: app main __main__ __main__ False
+### app.zip z -> 0
+  out: zip main __main__ ['z']
+### - one -> 0
+  out: stdin ['-', 'one'] __main__ <stdin>
+###  -> 0
+  out: no args __main__
+### -x skip.py -> 3
+### doc.py -> 0
+  out: Module doc. Function doc. True
+  out: AssertionError assertion ran
+  out: after assert
+### -O doc.py -> 0
+  out: Module doc. Function doc. False
+  out: after assert
+### -OO doc.py -> 0
+  out: None None False
+  out: after assert
+### exits.py message -> 1
+  err: message
+### exits.py int -> 7
+### -c import sys; print(sys.flags.optimize, sys.dont_write_bytecode, sys.warnoptions) -> 0
+  out: 2 True ['error', 'ignore::UserWarning']
+### -E -c import sys; print(sys.flags.optimize, sys.dont_write_bytecode, sys.warnoptions) -> 0
+  out: 0 False []
+### -c import sys; print(sys.path[1] == sys.argv[1]) <tmp>/extra -> 0
+  out: True
+### -I -c import sys; print(sys.path[0] != sys.argv[1]) <tmp>/extra -> 0
+  out: True
+### -c import sys; print(sys.path[0] != '', sys.flags.safe_path) -> 0
+  out: True True
+### -c import sys; print(sys.flags.inspect) -> 0
+  out: 1
+### -c -> 2
+  err: Argument expected for the -c option
+  err: usage: PYTHON [option] ... [-c cmd | -m mod | file | -] [arg] ...
+  err: Try `python -h' for more information.
+### -m -> 2
+  err: Argument expected for the -m option
+  err: usage: PYTHON [option] ... [-c cmd | -m mod | file | -] [arg] ...
+  err: Try `python -h' for more information.
+### -Z -> 2
+  err: Unknown option: -Z
+  err: usage: PYTHON [option] ... [-c cmd | -m mod | file | -] [arg] ...
+  err: Try `python -h' for more information.
+### --unknown -> 2
+  err: Unknown option: --unknown
+  err: usage: PYTHON [option] ... [-c cmd | -m mod | file | -] [arg] ...
+  err: Try `python -h' for more information.
+### -X -> 2
+  err: Argument expected for the -X option
+  err: usage: PYTHON [option] ... [-c cmd | -m mod | file | -] [arg] ...
+  err: Try `python -h' for more information.
+### nonexistent.py -> 2
+  err: PYTHON: can't open file '<tmp>/nonexistent.py': [Errno 2] No such file or directory
+### -m no_such_module_here -> 1
+  err: PYTHON: No module named no_such_module_here
+### -X int_max_str_digits=5 -c pass -> 1
+  err: Fatal Python error: config_init_int_max_str_digits: -X int_max_str_digits: invalid limit; must be >= 640 or 0 for unlimited.
+  err: Python runtime state: preinitialized
+  err: 
+### --version -> 0
+  out: Python 3.15.2
+### -c raise SystemExit(3) -> 3
+### -c raise KeyError('k') -> 1
+  err: Traceback (most recent call last):
+  err:   File "<string>", line 1, in <module>
+  err:     raise KeyError('k')
+  err: KeyError: 'k'
+### -i -c x = 5 -> 0
+  out: 10
+  out: hi
+  err: >>> >>> >>> 
+### -q -i -> 0
+  out: 3
+  out: 'abc'
+  out: 'abc'
+  out: 3
+  err: >>> ... ... >>> >>> >>> >>> ... >>> >>> 
+### -q -i -> 0
+  out: 4
+  err: >>> ... ...   File "<stdin>", line 3
+  err:     x = 3
+  err:     ^
+  err: SyntaxError: invalid syntax
+  err: >>> >>> >>> 
+### -q -i -> 0
+  out: 7
+  err: >>> >>> $ $ > > $ $ 
+### -q -i -> 4
+  err: >>> 
+### -q -i -c raise ValueError('v') -> 0
+  out: 2
+  err: Traceback (most recent call last):
+  err:   File "<string>", line 1, in <module>
+  err:     raise ValueError('v')
+  err: ValueError: v
+  err: >>> >>> 
+### -i -c pass -> 0
+  out: 1
+  err: >>> >>> 
+--- exit 0

@@ -1,0 +1,6 @@
+settrace True True None
+setprofile True True None
+main sees True
+all threads True None None
+all threads profile True None None
+--- exit 0

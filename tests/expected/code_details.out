@@ -1,0 +1,32 @@
+names ('len', 'os', 'path', 'sys', 'version')
+consts ['doc', ('code', 'g', 'f.<locals>.g')]
+nested code shared True
+types bytes bytes int
+stacksize True
+one (1,)
+ident (None,)
+assign (3,)
+pair ('a', ('a', 300))
+branches (1000, 2.5)
+with_doc ('doc',)
+only_doc ('doc',)
+empty (None,)
+<lambda> (None,)
+<lambda> (1,)
+method K.m ('mdoc',) ('super', 'm')
+uses ('len', 'real', 'b', 'q', 'c', 'os.path', 'path', 'sys', 'version')
+instructions [('LOAD_GLOBAL', 'len'), ('LOAD_ATTR', 'real'), ('LOAD_ATTR', 'b'), ('STORE_GLOBAL', 'q'), ('STORE_ATTR', 'c')]
+compiled ('x', 'real', 'y')
+eval ('x', 'y', 'z') <module>
+shared True True
+equal True True True False
+replaced h False True f
+replaced lazily ('a',) (None,) False
+copy.replace z
+unknown keyword -> TypeError: replace() got an unexpected keyword argument 'co_bogus'
+positional -> TypeError: replace() takes no positional arguments
+different False True
+varname a b x
+readonly -> AttributeError: readonly attribute
+repr <code object f at 
+--- exit 0

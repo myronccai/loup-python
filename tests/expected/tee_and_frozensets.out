@@ -1,0 +1,17 @@
+_tee itertools ['a', 'b', 'c'] ['a', 'b', 'c'] ['d', 'e', 'f']
+99 199 100
+4 101 101 101
+[102, 103, 104] 102
+[0, 1, 2, 3] ()
+TypeError 'str' object cannot be interpreted as an integer
+ValueError n cannot be negative
+RuntimeError cannot re-enter the tee iterator
+99 2000 [0, 1] 1900 1998
+True True False True True
+{frozenset()}
+KeyError ({7},)
+True False
+TypeError cannot use 'set' as a dict key (unhashable type: 'set')
+True
+39 True True True
+--- exit 0

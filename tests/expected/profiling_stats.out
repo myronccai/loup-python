@@ -1,0 +1,30 @@
+([0, 1, 1, 2, 3], 5)
+<built-in method builtins.len> ncalls=1 primitive=1 callers=['work:1']
+<built-in method builtins.print> ncalls=1 primitive=1 callers=[]
+<built-in method builtins.sorted> ncalls=1 primitive=1 callers=['work:1']
+<built-in method builtins.sum> ncalls=1 primitive=1 callers=[]
+<method 'append' of 'list' objects> ncalls=5 primitive=5 callers=['add:5']
+<method 'disable' of '_lsprof.Profiler' objects> ncalls=1 primitive=1 callers=[]
+__init__ ncalls=1 primitive=1 callers=['work:1']
+add ncalls=5 primitive=5 callers=['work:5']
+fib ncalls=19 primitive=5 callers=['fib:14', 'work:5']
+gen ncalls=5 primitive=5 callers=['<built-in method builtins.sum>:5']
+work ncalls=1 primitive=1 callers=[]
+  19/5 profiling_stats.py:10(fib)
+  5 profiling_stats.py:20(add)
+  5 profiling_stats.py:35(gen)
+  1 profiling_stats.py:17(__init__)
+  1 profiling_stats.py:24(work)
+8
+<built-in method builtins.exec> ncalls=1 primitive=1 callers=[]
+<method 'disable' of '_lsprof.Profiler' objects> ncalls=2 primitive=2 callers=[]
+fib ncalls=30 primitive=2 callers=['fib:28']
+['<built-in method builtins.len>', "<method 'append' of 'list' objects>", "<method 'disable' of '_lsprof.Profiler' objects>"]
+profiler_entry 6 float True
+[]
+ValueError tool 2 is already in use
+None
+<built-in method builtins.len> ncalls=1 primitive=1 callers=[]
+<method 'disable' of '_lsprof.Profiler' objects> ncalls=1 primitive=1 callers=[]
+fib ncalls=9 primitive=1 callers=['fib:8']
+--- exit 0

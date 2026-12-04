@@ -1,0 +1,43 @@
+eq 1 1
+eq 1 1
+int True False
+eq 3 3
+eq 3 3
+key True
+eq 3 3
+1 ['replaced']
+eq 1 1
+True
+True
+42
+None 1 [None] True
+ValueError Too many decimal digits in format string
+ValueError Too many decimal digits in format string
+RecursionError True
+['z'] [6]
+[['z']]
+released
+b'hello'
+101 5
+released
+b'abc' [120, 121]
+TypeError sys.intern() takes exactly one argument (0 given)
+TypeError intern() argument must be str, not bytes
+TypeError sys.intern() takes exactly one argument (2 given)
+AttributeError readonly attribute
+1
+True
+True g
+f {'x': 41} True True
+[('<module>', '<string>'), ('h', '<string>')]
+[('<module>', 153), ('Bad', 154)]
+exit handling True
+ValueError('from exit') KeyError(1)
+aexit handling True
+after await True
+IndexError(2) None True
+aexit handling True
+after await True
+RuntimeError('in aexit') KeyError(2) True
+after None
+--- exit 0

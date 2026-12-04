@@ -1,0 +1,30 @@
+traceback True
+[('show_basic', 39), ('outer', 34), ('middle', 30), ('inner', 26)]
+True True
+True
+True True
+inner True
+True
+(None, None, None) None
+again [('show_reraise', 74), ('again', 62), ('fail', 58)]
+explicit [('show_reraise', 74), ('explicit', 70), ('explicit', 68), ('fail', 58)]
+KeyError True KeyError
+None False ZeroDivisionError
+None True ZeroDivisionError
+finally
+context in finally: None
+None True True
+True
+TypeError expected traceback object, got 'int'
+ValueError traceback loop detected
+TypeError can't delete tb_next attribute
+TypeError traceback() argument 'tb_frame' must be frame, not None
+True
+show_construct 3
+TypeError __traceback__ must be a traceback or None
+TypeError __traceback__ may not be deleted
+gen caught [('gen', 155), ('show_throw', 165)]
+2
+TypeError throw() third argument must be a traceback object
+[('level', ['level', 'n']), ('level', ['level', 'n']), ('level', ['level', 'n']), ('level', ['level', 'local_marker', 'n'])]
+--- exit 0

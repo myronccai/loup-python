@@ -171,7 +171,8 @@ class _StarState:
         """
             The part of what is left that kind matches (None when none), which
             is then no longer left. A naked exception that matches is wrapped
-            in a group of one.
+            in a group of one, whose traceback the interpreter starts at the
+            except* clause.
         """
         _check_star_type(kind)
         rest = self.rest
@@ -181,7 +182,6 @@ class _StarState:
             if not isinstance(rest, kind):
                 return None
             wrapped = BaseExceptionGroup("", (rest,))
-            wrapped.__traceback__ = rest.__traceback__
             self.rest = None
             self.matches.append(wrapped)
             return wrapped

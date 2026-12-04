@@ -7,9 +7,16 @@
 from extapi import (ExtModule);
 from ext.loupext_demo import (register as register0);
 from ext.glue_loupext_api import (register as register1);
+from ext.unicodedata import (register as register2);
+from ext.binascii import (register as register3);
+from ext.randommod import (register as register4);
+from ext.sha2 import (register as register5);
+from ext.cmath import (register as register6);
+from ext.statisticsmod import (register as register7);
+from ext.json import (register as register8);
 
 pub func extensionNames(): list[string] {
-    return ["_loupext_demo", "_loupext_api"];
+    return ["_loupext_demo", "_loupext_api", "unicodedata", "binascii", "_random", "_sha2", "cmath", "_statistics", "_json"];
 }
 
 pub safe func registerExtension(name: string, m: ExtModule): void {
@@ -19,6 +26,34 @@ pub safe func registerExtension(name: string, m: ExtModule): void {
     }
     if (name == "_loupext_api") {
         register1(m);
+        return;
+    }
+    if (name == "unicodedata") {
+        register2(m);
+        return;
+    }
+    if (name == "binascii") {
+        register3(m);
+        return;
+    }
+    if (name == "_random") {
+        register4(m);
+        return;
+    }
+    if (name == "_sha2") {
+        register5(m);
+        return;
+    }
+    if (name == "cmath") {
+        register6(m);
+        return;
+    }
+    if (name == "_statistics") {
+        register7(m);
+        return;
+    }
+    if (name == "_json") {
+        register8(m);
         return;
     }
 }

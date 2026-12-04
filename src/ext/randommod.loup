@@ -1,0 +1,393 @@
+@mode(host.native)
+
+## `_random`: the Mersenne Twister core of `random`, ported from CPython
+## 3.15's Modules/_randommodule.c. `_random.Random` is a type that
+## CPython's random.py subclasses; its state is an MTState (mtrand.loup).
+## A subclass instance whose __init__ does not call this type's starts
+## from CPython's all-zero state (PyType_GenericNew), created on first use.
+
+from extapi import (ExtModule, ExtCall, ExtType);
+from values import (Value, ExtObject, BigInt);
+from mtrand import (MTState);
+from bigint import (bigFromInt, bigDivmod, bigToIntOpt, bigAbs, bigNorm);
+from strutil import (codeOf);
+from system.time import (realtimeNs, monotonicNs);
+
+const N: int = 624;
+## The most bits getrandbits makes: building an int from its words takes
+## time quadratic in its size here (minutes at this size, natively).
+const MAX_BITS: int = 16777216;
+
+## The Loup object behind a `_random.Random` instance.
+pub class RandomObj : ExtObject {
+    pub var st: MTState = MTState();
+
+    new() {
+        var zeros: list[int] = [];
+        var i = 0;
+        while (i < N) {
+            zeros.push(0);
+            i += 1;
+        }
+        let s = MTState();
+        safe {
+            s.setState(zeros, 0);
+        }
+        this.st = s;
+    }
+}
+
+## The generator state of the instance a method runs on, created (all
+## zero, as PyType_GenericNew leaves it) when the type's __init__ did not
+## run.
+safe func stateOf(c: ExtCall): MTState {
+    match c.selfv {
+        Value.VInst(o) => {
+            match o.ext {
+                Some(bx) => {
+                    let ro = bx.obj as RandomObj;
+                    return ro.st;
+                },
+                None => {},
+            }
+        },
+        _ => {},
+    }
+    let ro = RandomObj();
+    c.setObj(ro);
+    return ro.st;
+}
+
+## A METH_NOARGS / METH_O / clinic positional-only argument check: no
+## keyword arguments, and between `lo` and `hi` positional ones.
+safe func checkArgs(c: ExtCall, name: string, lo: int, hi: int): void {
+    let r = c.rt;
+    let kw = c.extraKwargs();
+    if (r.toList(kw).len() > 0) {
+        r.typeError(i"Random.{$ name $}() takes no keyword arguments");
+    }
+    let n = c.extra.len();
+    if (hi == 0 and n > 0) {
+        r.typeError(i"Random.{$ name $}() takes no arguments ({$ n $} given)");
+    }
+    if (lo == 1 and hi == 1 and n != 1) {
+        r.typeError(i"Random.{$ name $}() takes exactly one argument ({$ n $} given)");
+    }
+    if (n > hi) {
+        r.typeError(i"{$ name $} expected at most {$ hi $} argument, got {$ n $}");
+    }
+}
+
+## The two 32-bit words of a 64-bit pattern, read as unsigned (one word
+## when the high one is zero).
+safe func words64(x: int): list[int] {
+    let lo = x & 0xffffffff;
+    let hi = (x >> 32) & 0xffffffff;
+    if (hi == 0) {
+        return [lo];
+    }
+    return [lo, hi];
+}
+
+@overflowWrapping
+func negWrap(n: int): int {
+    return 0 - n;
+}
+
+## Little-endian 32-bit words of a big int's absolute value.
+safe func bigWords(b: BigInt): list[int] {
+    var out: list[int] = [];
+    var x = bigAbs(b);
+    let base = bigFromInt(4294967296);
+    while (x.sign != 0) {
+        let (q, rem) = bigDivmod(x, base);
+        out.push(bigToIntOpt(rem) ?? 0);
+        x = q;
+    }
+    if (out.len() == 0) {
+        out.push(0);
+    }
+    return out;
+}
+
+## The init_by_array key of an int (its absolute value), or None for a
+## value that is not an int.
+safe func intKey(v: Value): Option[list[int]] {
+    match v {
+        Value.VInt(n) => { return Some(words64(if (n < 0) { negWrap(n) } else { n })); },
+        Value.VBool(b) => { return Some([if (b) { 1 } else { 0 }]); },
+        Value.VBig(b) => { return Some(bigWords(b)); },
+        Value.VInst(o) => {
+            # An int subclass: int.__abs__, never the subclass's __abs__.
+            match o.native {
+                Value.VInt(_) => { return intKey(o.native); },
+                Value.VBig(_) => { return intKey(o.native); },
+                Value.VBool(_) => { return intKey(o.native); },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return None;
+}
+
+## random_seed_urandom, falling back to random_seed_time_pid.
+safe func seedFresh(c: ExtCall, st: MTState): void {
+    let r = c.rt;
+    let s = st;
+    let osmod = r.importNamed("_os");
+    match r.getAttrOpt(osmod, "urandom") {
+        Some(f) => {
+            match r.callValue(f, [Value.VInt(i_ = N * 4)], {}) {
+                Value.VBytes(data) => {
+                    var key: list[int] = [];
+                    var acc = 0;
+                    var k = 0;
+                    for (ch in data.chars()) {
+                        acc = acc | (codeOf(ch) << (8 * (k % 4)));
+                        k += 1;
+                        if (k % 4 == 0) {
+                            key.push(acc);
+                            acc = 0;
+                        }
+                    }
+                    if (key.len() == N) {
+                        s.initByArray(key);
+                        return;
+                    }
+                },
+                _ => {},
+            }
+        },
+        None => {},
+    }
+    let now = realtimeNs();
+    let mono = monotonicNs();
+    s.initByArray([now & 0xffffffff, (now >> 32) & 0xffffffff, 0, mono & 0xffffffff, (mono >> 32) & 0xffffffff]);
+}
+
+## random_seed: None seeds from the system, an int from its absolute
+## value, anything else from its hash (as an unsigned 64-bit number).
+safe func seedWith(c: ExtCall, st: MTState, a: Value): void {
+    let r = c.rt;
+    let s = st;
+    match a {
+        Value.VNone => {
+            seedFresh(c, st);
+            return;
+        },
+        _ => {},
+    }
+    match intKey(a) {
+        Some(key) => {
+            s.initByArray(key);
+            return;
+        },
+        None => {},
+    }
+    let h = r.hashInt(a);
+    s.initByArray(words64(h));
+}
+
+## PyLong_AsUnsignedLong of a state word, truncated to 32 bits.
+safe func stateWord(c: ExtCall, v: Value): int {
+    let r = c.rt;
+    match v {
+        Value.VInt(n) => {
+            if (n < 0) {
+                r.raiseErr("OverflowError", "can't convert negative value to unsigned int");
+            }
+            return n & 0xffffffff;
+        },
+        Value.VBool(b) => { return if (b) { 1 } else { 0 }; },
+        Value.VBig(b) => {
+            if (b.sign < 0) {
+                r.raiseErr("OverflowError", "can't convert negative value to unsigned int");
+            }
+            let ws = bigWords(b);
+            if (ws.len() > 2) {
+                r.raiseErr("OverflowError", "Python int too large to convert to C unsigned long");
+            }
+            return ws[0];
+        },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VInt(_) => { return stateWord(c, o.native); },
+                Value.VBig(_) => { return stateWord(c, o.native); },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    r.typeError("an integer is required");
+    return 0;
+}
+
+## getrandbits's uint64 argument.
+safe func bitsArg(c: ExtCall, v: Value): int {
+    let r = c.rt;
+    let k = r.intValueOf(v);
+    match k {
+        Value.VInt(n) => {
+            if (n < 0) {
+                r.raiseErr("ValueError", "Cannot convert negative int");
+            }
+            if (n > MAX_BITS) {
+                r.raiseErr("MemoryError", i"getrandbits() is limited to {$ MAX_BITS $} bits in loup-python");
+            }
+            return n;
+        },
+        Value.VBig(b) => {
+            if (b.sign < 0) {
+                r.raiseErr("ValueError", "Cannot convert negative int");
+            }
+            if (bigWords(b).len() > 2) {
+                r.raiseErr("OverflowError", "Python int too large for C uint64_t");
+            }
+            r.raiseErr("MemoryError", i"getrandbits() is limited to {$ MAX_BITS $} bits in loup-python");
+        },
+        _ => {},
+    }
+    return 0;
+}
+
+## getrandbits(k): k random bits, filled by 32-bit words from the least
+## significant end.
+safe func randBits(c: ExtCall, st: MTState, k: int): Value {
+    let r = c.rt;
+    let s = st;
+    if (k == 0) {
+        return Value.VInt(i_ = 0);
+    }
+    if (k <= 32) {
+        return Value.VInt(i_ = s.genrand() >> (32 - k));
+    }
+    let words = s.randWords(k);
+    if (k <= 62) {
+        return Value.VInt(i_ = words[0] | (words[1] << 32));
+    }
+    return r.bigValue(bigNorm(1, wordsToLimbs(words)));
+}
+
+## The base-10**9 limbs (BigInt's) of the number whose little-endian 32-bit
+## words are `words`: Horner's rule from the most significant word, in
+## place (quadratic, so getrandbits caps k at MAX_BITS).
+func wordsToLimbs(words: list[int]): list[int] {
+    var mag: list[int] = [];
+    var i = words.len() - 1;
+    while (i >= 0) {
+        var carry = words[i];
+        var j = 0;
+        let n = mag.len();
+        while (j < n) {
+            let t = mag[j] * 4294967296 + carry;
+            mag[j] = t % 1000000000;
+            carry = t / 1000000000;
+            j += 1;
+        }
+        while (carry > 0) {
+            mag.push(carry % 1000000000);
+            carry = carry / 1000000000;
+        }
+        i -= 1;
+    }
+    return mag;
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc("Module implements the Mersenne Twister random number generator.");
+    let t = mm.newType("Random", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        let r = c.rt;
+        var exact = false;
+        match c.selfv {
+            Value.VInst(o) => { exact = o.cls.name == "Random" and o.cls.module == "_random"; },
+            _ => {},
+        }
+        if (exact and r.toList(c.extraKwargs()).len() > 0) {
+            r.typeError("Random() takes no keyword arguments");
+        }
+        if (c.extra.len() > 1) {
+            r.typeError(i"Random expected at most 1 argument, got {$ c.extra.len() $}");
+        }
+        let ro = RandomObj();
+        seedWith(c, ro.st, if (c.extra.len() == 1) { c.extra[0] } else { Value.VNone });
+        return ro;
+    });
+    let tt = t;
+    tt.setDoc("Random() -> create a random number generator with its own internal state.");
+    tt.method("random", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        checkArgs(c, "random", 0, 0);
+        let s = stateOf(c);
+        return Value.VFloat(f_ = s.random());
+    });
+    tt.method("seed", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        checkArgs(c, "seed", 0, 1);
+        let s = stateOf(c);
+        seedWith(c, s, if (c.extra.len() == 1) { c.extra[0] } else { Value.VNone });
+        return Value.VNone;
+    });
+    tt.method("getstate", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        checkArgs(c, "getstate", 0, 0);
+        let r = c.rt;
+        let s = stateOf(c);
+        var xs: list[Value] = [];
+        for (w in s.mt) {
+            xs.push(Value.VInt(i_ = w));
+        }
+        xs.push(Value.VInt(i_ = s.mti));
+        return r.mkTuple(xs);
+    });
+    tt.method("setstate", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        checkArgs(c, "setstate", 1, 1);
+        let r = c.rt;
+        let s = stateOf(c);
+        let state = c.extra[0];
+        var items: list[Value] = [];
+        var isTuple = false;
+        match state {
+            Value.VTuple(tp) => {
+                items = tp.items;
+                isTuple = true;
+            },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VTuple(tp) => {
+                        items = tp.items;
+                        isTuple = true;
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        if (!isTuple) {
+            r.typeError("state vector must be a tuple");
+        }
+        if (items.len() != N + 1) {
+            r.raiseErr("ValueError", "state vector is the wrong size");
+        }
+        var words: list[int] = [];
+        var i = 0;
+        while (i < N) {
+            words.push(stateWord(c, items[i]));
+            i += 1;
+        }
+        var index = 0;
+        match r.intValueOf(items[N]) {
+            Value.VInt(n) => { index = n; },
+            _ => { r.raiseErr("OverflowError", "Python int too large to convert to C long"); },
+        }
+        if (index < 0 or index > N) {
+            r.raiseErr("ValueError", "invalid state");
+        }
+        s.setState(words, index);
+        return Value.VNone;
+    });
+    tt.method("getrandbits", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        checkArgs(c, "getrandbits", 1, 1);
+        let s = stateOf(c);
+        let k = bitsArg(c, c.extra[0]);
+        return randBits(c, s, k);
+    });
+}

@@ -83,9 +83,12 @@ HEADER = '''"""
     by position or by name, gives a missing optional field None, a missing
     list field [] and a missing expr_context Load(), and refuses missing
     required fields and unknown names; repr shows three levels, with a long
-    list as [first, ..., last]; __reduce__ and __replace__ work. compile()
-    cannot make these trees yet (loup-python's parser has its own tree), so
-    ast.parse raises.
+    list as [first, ..., last]; __reduce__ and __replace__ work. A subclass
+    with its own _field_types gets its defaults from them, and a node
+    class's __annotations__ are its _field_types (an __annotate__ makes
+    them on first read). compile() makes these trees with
+    src/astparse.loup (ast.parse) and compiles them with
+    lib/_astcompile.py.
 """
 
 '''
@@ -157,9 +160,9 @@ class AST:
     def __init__(self, *args: object, **kwargs: object) -> None:
         cls = type(self)
         fields = cls._fields
-        if cls._abstract:
+        if _is_abstract(cls=cls):
             import warnings
-            msg = f"Instantiating abstract AST node class ast.{cls.__name__} is deprecated. This will become an error in Python 3.20"
+            msg = f"Instantiating abstract AST node class {_type_name(cls=cls)} is deprecated. This will become an error in Python 3.20"
             warnings.warn(msg, DeprecationWarning, stacklevel=2)
         if len(args) > len(fields):
             msg = f"{cls.__name__} constructor takes at most {len(fields)} positional {_plural(n=len(fields), word='argument')}"
@@ -169,32 +172,15 @@ class AST:
         for key, value in kwargs.items():
             if key in fields:
                 if fields.index(key) < len(args):
-                    msg = f"ast.{cls.__name__} got multiple values for argument {key!r}"
+                    msg = f"{_type_name(cls=cls)} got multiple values for argument {key!r}"
                     raise TypeError(msg)
             elif key not in cls._attributes:
-                msg = f"ast.{cls.__name__}.__init__ got an unexpected keyword argument {key!r}"
+                msg = f"{_type_name(cls=cls)}.__init__ got an unexpected keyword argument {key!r}"
                 raise TypeError(msg)
             setattr(self, key, value)
-        kinds = cls._kinds
-        missing = []
-        for field in fields:
-            if field in self.__dict__:
-                continue
-            kind, type_name = kinds.get(field, ("one", "object"))
-            if kind == "list":
-                setattr(self, field, [])
-            elif kind == "opt":
-                # The class attribute (None) stands in, as in CPython.
-                continue
-            elif type_name == "expr_context":
-                setattr(self, field, Load())
-            else:
-                missing.append(field)
-        if len(missing) > 0:
-            count = len(missing)
-            msg = (f"ast.{cls.__name__}.__init__ missing {count} required positional "
-                   f"{_plural(n=count, word='argument')}: {_names_list(names=missing)}")
-            raise TypeError(msg)
+        unset = [field for field in fields if field not in self.__dict__]
+        if len(unset) > 0:
+            _fill_defaults(node=self, unset=unset)
         return
 
     def __repr__(self) -> str:
@@ -202,17 +188,26 @@ class AST:
         return result
 
     def __reduce__(self) -> tuple:
+        """
+            CPython's ast_type_reduce: a None argument for each leading field
+            the node has (child nodes would make deepcopy recurse deeply),
+            then the fields from the state.
+        """
         cls = type(self)
-        kinds = cls._kinds
-        required = [f for f in cls._fields if kinds.get(f, ("one", ""))[0] == "one"]
-        result = (cls, (None,) * len(required), dict(self.__dict__))
+        state = dict(self.__dict__)
+        positional = []
+        for field in cls._fields:
+            if field not in state:
+                break
+            positional.append(None)
+        result = (cls, tuple(positional), state)
         return result
 
     def __replace__(self, **kwargs: object) -> "AST":
         cls = type(self)
         for key in kwargs:
             if key not in cls._fields and key not in cls._attributes:
-                msg = f"ast.{cls.__name__}.__init__ got an unexpected keyword argument {key!r}"
+                msg = f"{_type_name(cls=cls)}.__init__ got an unexpected keyword argument {key!r}"
                 raise TypeError(msg)
         values = {}
         for name in cls._fields + cls._attributes:
@@ -221,6 +216,88 @@ class AST:
         values.update(kwargs)
         result = cls(**values)
         return result
+
+
+def _type_name(cls: type) -> str:
+    """
+        A class's name as CPython's %T gives it in the constructor's
+        messages: the module and qualified name, without builtins and
+        __main__ (ast.Name, MyNode).
+
+        :param cls: The class.
+
+        :returns: The name.
+    """
+    module = cls.__module__
+    if module in ("builtins", "__main__"):
+        result = cls.__qualname__
+        return result
+    result = module + "." + cls.__qualname__
+    return result
+
+
+def _fill_defaults(node: object, unset: list) -> None:
+    """
+        CPython's ast_type_init for the fields the call did not give: None
+        (the class attribute) for an optional field, [] for a list field,
+        Load() for an expr_context and a TypeError for the rest. A node
+        class's kinds come from the table; a subclass that defines its own
+        _field_types is read from those types, and one without any
+        _field_types leaves the fields unset, as before Python 3.13.
+
+        :param node: The node being constructed.
+        :param unset: Its fields that the call did not give, in order.
+        :raises: TypeError
+    """
+    cls = type(node)
+    owner = None
+    for klass in cls.__mro__:
+        if "_field_types" in klass.__dict__ or "_kinds" in klass.__dict__:
+            owner = klass
+            break
+    if owner is None or ("_kinds" in owner.__dict__ and len(owner.__dict__["_kinds"]) == 0
+                         and "_field_types" not in owner.__dict__):
+        return
+    missing = []
+    if "_kinds" in owner.__dict__:
+        kinds = owner.__dict__["_kinds"]
+        for field in unset:
+            if field not in kinds:
+                msg = f"Field {field!r} is missing from {_type_name(cls=cls)}._field_types"
+                raise TypeError(msg)
+            kind, type_name = kinds[field]
+            if kind == "list":
+                setattr(node, field, [])
+            elif kind == "opt":
+                # The class attribute (None) stands in, as in CPython.
+                continue
+            elif type_name == "expr_context":
+                setattr(node, field, Load())
+            else:
+                missing.append(field)
+    else:
+        field_types = owner.__dict__["_field_types"]
+        union_type = type(int | None)
+        alias_type = type(list[int])
+        for field in unset:
+            if field not in field_types:
+                msg = f"Field {field!r} is missing from {_type_name(cls=cls)}._field_types"
+                raise TypeError(msg)
+            field_type = field_types[field]
+            if isinstance(field_type, union_type):
+                continue
+            if isinstance(field_type, alias_type):
+                setattr(node, field, [])
+            elif field_type is expr_context:
+                setattr(node, field, Load())
+            else:
+                missing.append(field)
+    if len(missing) > 0:
+        count = len(missing)
+        msg = (f"{_type_name(cls=cls)}.__init__ missing {count} required positional "
+               f"{_plural(n=count, word='argument')}: {_names_list(names=missing)}")
+        raise TypeError(msg)
+    return
 
 
 AST.__module__ = "ast"
@@ -291,7 +368,27 @@ def _make_classes() -> None:
         if base is None or (len(kinds) == 0 and abstract):
             continue
         type.__setattr__(space[name], "_field_types", _LAZY_FIELD_TYPES)
+        if len(kinds) > 0:
+            type.__setattr__(space[name], "__annotate__", _annotate_for(cls=space[name]))
     return
+
+
+def _annotate_for(cls: type) -> object:
+    """
+        A node class's __annotate__: its annotations are its _field_types
+        (the same dict, as in CPython), made when first read.
+
+        :param cls: The node class.
+
+        :returns: The function.
+    """
+    def annotate(format: int) -> dict:
+        if format > 2:
+            raise NotImplementedError
+        result = cls._field_types
+        return result
+    annotate.__qualname__ = cls.__name__ + ".__annotate__"
+    return annotate
 
 
 class _LazyFieldTypes:

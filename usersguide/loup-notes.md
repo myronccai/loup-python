@@ -41,6 +41,8 @@ column was checked on 2026-11-27.
 | 22 | `loup run` prints `W_ANY_IN_AOT_MODE` for every `Any` in a native module | n/a | n/a | limit |
 | 23 | `loup run` cannot call `extern native` functions | n/a | n/a | limit |
 | 24 | Native: `Value` is never released anywhere in loup-python (the release pass rejects the type; loup#2097, #2098, #2099) | n/a | n/a | bug |
+| 31 | Native (1.35.0 from main, 2026-12-03): `E_OWN_UNKNOWN_TYPE` on a field read of a caught exception, and on `slice` of a list typed by destructuring | n/a | n/a | bug (worked around) |
+| 32 | Native: `Thread.spawn` threads have a 512 KiB stack, and a reachable `Thread.spawn` makes every count atomic | n/a | n/a | limit, cost (avoided) |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -378,7 +380,8 @@ Small probes reproduce three causes:
 3. **Object payloads:** `Interp.callFunction` ("payload r8: phi").
 
 The remaining rejections, as of 2026-11-27, are eleven string sites
-(`typeMethod`, `typeMethodSlow`, `scopedBuiltin`, `genRun`, `intCtor` ×2,
+(`typeMethod`, `typeMethodSlow`, `scopedBuiltin`, `genRun` (since merged
+into `vmExec`), `intCtor` ×2,
 `floatCtor`, `identity`, `hashInt`, `binopSlow`) and the one object site.
 
 **Filed** on 2026-11-27, one Loup issue per cause, each with a minimal
@@ -401,7 +404,8 @@ loup#1287 (fix on a branch, not in 1.35.0) covers the `scopedBuiltin` site
 - **In loup-python, without Loup changes:** merge the four runtime classes
   into one, or turn every method that receives a payload string into a
   free function. Both are large refactors, and the object-payload site and
-  other refusals (`store of an uncounted value` in `vmRun`) would remain.
+  other refusals (`store of an uncounted value` in `vmRun`, now `vmExec`)
+  would remain.
 
 The VM's value stack is already in a field (`VmStack`), so #18 will not
 apply once `Value` is released.
@@ -557,6 +561,149 @@ variadic arguments go in registers like fixed ones, and the plain
 declaration would do); `fcntl`, `ioctl`, `F_DUPFD_CLOEXEC` and
 `set_blocking` rely on it (`PosixNative.fcntlInt`, `controlBuffer`,
 `setBlocking`, `reportPipe`).
+
+## 31. Native: `E_OWN_UNKNOWN_TYPE` on a caught exception's fields
+
+Loup 1.35.0 as built from Loup's main branch on 2026-12-03 (commit
+2ec8f04e, installed in `~/.loup`) refuses to lower loup-python with 33
+internal compiler errors such as
+
+```text
+internal compiler error [E_OWN_UNKNOWN_TYPE]: ownership decision `retain` on
+register r24 of unknown type in `PyRuntime.hashKeyIn`, block 12 (r24 is
+defined by `getfield r24 r23 "pyval"`)
+```
+
+The 1.35.0 release of 2026-11-26 built the same code. Two shapes hit it:
+
+1. **A field of a caught exception**: `catch (PyExc as e) { ... e.pyval ... }`
+   (and `e.pos` of a caught `RegexSyntaxError`) in some functions of the
+   runtime class chain. A small program with the same shape, in one module
+   or two, builds; the failing functions are large methods of classes with
+   subclasses. Binding the field to a typed local (`let ev: Value =
+   e.pyval;`) does not help.
+2. **`slice` of a list whose type came from tuple destructuring or a
+   `match` expression**: `let (q, r) = f(); ... q.slice(0, n)` in
+   `magChunks`, and `let items = match v { ... }; items.slice(...)` in
+   `unpackTo`.
+
+Workarounds: a caught exception's fields are read through free functions
+(`excValue(e)` in runtime.loup for `PyExc.pyval`, `rxErrorPos(e)` in
+regex.loup), and such lists get an explicit type (`let ql: list[int] = q;`,
+`let items: list[Value] = match v { ... }`). Use `excValue(e)`, never
+`e.pyval`, in new code.
+
+The same build of Loup links against the macOS 27 SDK's `.tbd` files only
+with a newer linker: `ld: tapi error: malformed file ... unknown
+architecture arm64e.x1-macos`. Point `SDKROOT` at the 26.5 SDK and
+`LOUP_CLANG` at Homebrew's clang (see `tools/build_native.sh`).
+
+## 32. Native: `Thread.spawn` threads have a 512 KiB stack
+
+`Thread.spawn` (1.35.0) calls `pthread_create()` with default attributes,
+so its threads get the platform's default stack, 512 KiB on macOS:
+loup-python's tree walker overflows it (a segmentation fault, #29) at
+moderate Python recursion depths. Python threads are therefore made with
+`pthread_create()` directly (gil.loup), with a 16 MiB stack, running a
+module-level `safe func` whose address `addressOf()` gives.
+
+A program in which `Thread.spawn` is reachable at all pays for it: the
+emitter then makes every retain and release a seq_cst atomic (a program
+that spawns no thread gets plain counts), which made loup-python ~5%
+slower on call-heavy code (fib) even with no thread started. The runtime
+also makes its allocation registry and object census thread-safe only
+after `Thread.spawn` has run once (`__loup_runtime_threads_started`); a
+raw `pthread_create()` does not set it. loup-python has no
+`Thread.spawn`: as in CPython, the GIL keeps the counts, the allocator
+and the registries consistent, because only its holder runs Loup code
+that allocates, frees or counts, and the code that runs without it
+(gilAcquire's wait, the C call between `gilRelease()` and
+`gilReacquire()`, a lock's semaphore wait) handles only integers and C
+memory. stdin is read with `read()` calls rather than `readText()` once
+threads exist, since `readText()` allocates. Loup exceptions in a thread
+made this way are the thread's own (a thread-local flag), so the
+thread's entry function catches everything.
+
+## 33. Native: `E_OWN_UNKNOWN_TYPE` on an `Option` of an interface type
+
+With the same build of Loup as #31, binding the object of an
+`Option[Exception]` (an `Option` of an interface type) with `match` and
+`let` in `Interp.vmExec` stops loup-llvm with `E_OWN_UNKNOWN_TYPE` on the
+bound register:
+
+```loup
+var pending: Option[Exception] = None;
+...
+match pending {
+    Some(x) => { throw x; },      # internal compiler error natively
+    None => {},
+}
+```
+
+Workaround: keep the exception in a list field of the class
+(`Interp.vmPendExc: list[Exception]`, one element at most) and read it
+with `this.vmPendExc[0]`.
+
+## 34. Native: a local copied from a field does not keep its object alive
+
+With the same build of Loup, a local that takes an object from a field
+and outlives the field's next store can point at a freed object:
+
+1. **Copy, then replace the field:** `let vs = g.vs; g.clearFrame(empty);
+   ... vs.s.push(x);`, where `clearFrame` stores another object in `g.vs`.
+   The field's store releases the old object although `vs` still refers
+   to it; the later use reads freed memory (a `TypeError: sys` from a
+   string that was reused, or a crash).
+2. **Initialize from a field, then reassign:** `var vs = this.noStack;
+   if (...) { vs = this.vmStackPool.pop(); }`. The reassignment releases
+   the field's object, which the local never retained.
+
+`loup run` is correct. Workarounds: finish every use of the local before
+the field is stored again (`Interp.genDrop` pools the stack before it
+calls `clearFrame`), and give a value that comes from one of two places
+its own function that returns it (`Interp.vmTakeStack`).
+
+Related cost: lists are values, and each `[]` allocates a list header and
+marks it in the address registry (#19), so building a list per call (an
+argument list, a one-element list for a pending exception) is a visible
+share of a generator step. The VM reuses its frames (`VmStack.frames`
+with a count, `nf`) and generators' stacks (`Interp.vmStackPool`) for
+this reason.
+
+## 35. Native: `E_OWN_UNKNOWN_TYPE` on a slice assigned back to its list
+
+With loup 1.35.0, assigning a list's `slice()` straight back to the
+variable that holds the list stops loup-llvm with `E_OWN_UNKNOWN_TYPE` on
+the slice's register (`loup run` is correct):
+
+```loup
+var data = codesOf(text);          # list[int]
+data = data.slice(start, n - 2);   # internal compiler error natively
+```
+
+Workaround: bind the slice with its type first (`let trimmed: list[int] =
+data.slice(start, n - 2); data = trimmed;`), as `a2bAscii85` in
+src/ext/binascii.loup does.
+
+## 40. Native: a list taken from a tuple a `match` built crashes when iterated
+
+With the same build of Loup, `CodeNames.comp` in src/codeinfo.loup took a
+comprehension clause's parts as one tuple and iterated its list of `if`
+conditions:
+
+```loup
+let (target, iter, ifs) = match g {
+    CompFor.For(t, i, f) => (t, i, f),
+    CompFor.AsyncFor(t, i, f) => (t, i, f),
+};
+for (c in ifs) { this.expr(c); }   # segmentation fault natively
+```
+
+Reading `co_names` of a function with a filtered comprehension
+(`[g(k) for k in ns if g(k)]`, as in `abc.ABCMeta.__new__`) crashed the
+native build, and so did `hash()` of its code object (`trace`'s callers
+cache). Not reduced to a standalone program. Workaround: take each part
+with its own `match`, and iterate the list inside the arm that binds it.
 
 ## Other Loup facts this code depends on
 

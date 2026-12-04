@@ -1,0 +1,1150 @@
+@mode(host.native)
+
+## CPython's symbol table errors (Python/symtable.c). Its first pass visits
+## a module's blocks in source order and raises at once for a global or
+## nonlocal declaration of a parameter or of a name already used, assigned
+## or annotated, an annotation of a declared name, `import *` outside the
+## module level, and an assignment expression in a comprehension that
+## rebinds an iteration variable, sits in an iterable or in a class body;
+## its analysis then raises for a name both global and nonlocal and a
+## nonlocal declaration at module level, with no enclosing function that
+## binds the name, or of a type parameter. SymCheck walks the parser's tree
+## the same way after parsing. A SyntaxErr carries the line, and
+## sourceSyntaxError (astparse.loup) finds the node CPython reports.
+##
+## The parser's PEP 695 annotation scopes (FuncDef.annScope) are CPython's
+## type parameter blocks; their global and nonlocal statements are the
+## parser's own (where the def or class binds its name) and are not checked.
+
+from ast import (Expr, Arg, DictItem, CompFor, Param, Stmt, Handler, WithItem, Pattern, MatchCase,
+    ImportName, FuncDef, ClassDef, exprPos);
+from lexer import (SyntaxErr);
+from unparse import (unparseAnnotation);
+
+# A name's flags in a block (symtable.c's DEF_* and USE).
+const DEF_GLOBAL: int = 1;
+const DEF_LOCAL: int = 2;
+const DEF_PARAM: int = 4;
+const DEF_NONLOCAL: int = 8;
+const USE: int = 16;
+const DEF_IMPORT: int = 32;
+const DEF_ANNOT: int = 64;
+const DEF_COMP_ITER: int = 128;
+## DEF_LOCAL | DEF_PARAM | DEF_IMPORT.
+const DEF_BOUND: int = 38;
+
+# Block kinds.
+const SB_MODULE: int = 0;
+const SB_FUNC: int = 1;
+const SB_CLASS: int = 2;
+const SB_TYPEPARAMS: int = 3;
+
+## One block: a module, function, lambda, comprehension, class or
+## annotation scope, with the flags of each name in the order the names
+## were first seen.
+pub class SymBlock {
+    pub let kind: int;
+    pub let parent: int;
+    pub let isComp: bool;
+    pub var names: list[string] = [];
+    pub var flags: dict[string, int] = {};
+    ## The line of each name's first global or nonlocal declaration.
+    pub var directives: dict[string, int] = {};
+    pub var children: list[int] = [];
+    ## The type parameters an annotation scope makes.
+    pub var typeParams: set[string] = {};
+    ## Visiting a comprehension's iteration target.
+    pub var compIterTarget: bool = false;
+    ## Visiting a comprehension's iterable (nesting depth).
+    pub var compIterExpr: int = 0;
+
+    new(kind: int, parent: int, isComp: bool) {
+        this.kind = kind;
+        this.parent = parent;
+        this.isComp = isComp;
+    }
+
+    pub func flagsOf(name: string): int {
+        return this.flags.get(name) ?? 0;
+    }
+
+    pub func setFlags(name: string, v: int): void {
+        if (!this.flags.contains_key(name)) {
+            this.names.push(name);
+        }
+        this.flags[name] = v;
+    }
+
+    pub func recordDirective(name: string, line: int): void {
+        if (!this.directives.contains_key(name)) {
+            this.directives[name] = line;
+        }
+    }
+
+    pub func directiveOf(name: string): int {
+        return this.directives.get(name) ?? 0;
+    }
+
+    pub func addChild(b: int): void {
+        this.children.push(b);
+    }
+
+    pub func addTypeParam(name: string): void {
+        this.typeParams.add(name);
+    }
+
+    pub modifier func setIterTarget(on: bool): void {
+        this.compIterTarget = on;
+    }
+
+    pub modifier func addIterExpr(d: int): void {
+        this.compIterExpr = this.compIterExpr + d;
+    }
+}
+
+pub class SymCheck {
+    pub var blocks: list[SymBlock] = [];
+    ## The block being visited.
+    pub var cur: int = 0;
+    ## The line of the statement being visited.
+    pub var stmtLine: int = 0;
+    ## The first error CPython's compiler (not its symbol table) reports,
+    ## in its order: raised once the symbol table's checks pass.
+    pub var lateMsg: string = "";
+    pub var lateLine: int = 0;
+    ## Whether the statement being visited is one of the module's own.
+    pub var atTop: bool = false;
+
+    ## Checks a module's statements, throwing SyntaxErr for the first error
+    ## CPython's symtable would raise, else for the first its compiler
+    ## would.
+    pub modifier func module(body: list[Stmt]): void {
+        this.blocks.push(SymBlock(SB_MODULE, -1, false));
+        this.cur = 0;
+        for (s in body) {
+            this.atTop = true;
+            this.stmt(s);
+        }
+        var none: set[string] = {};
+        this.analyze(0, none, false, none);
+        if (this.lateMsg != "") {
+            throw SyntaxErr(this.lateMsg, this.lateLine);
+        }
+    }
+
+    ## A compiler error, kept when it is the first.
+    modifier func late(msg: string, line: int): void {
+        if (this.lateMsg == "") {
+            this.lateMsg = msg;
+            this.lateLine = line;
+        }
+    }
+
+    ## The compiler visits an assignment's value (a loop's iterable) before
+    ## its targets: after the targets were visited with the error state
+    ## saved as (msg, line), and the value since, the value's error wins.
+    modifier func valueFirst(had: bool, msg: string, line: int): void {
+        if (!had and this.lateMsg == "") {
+            this.lateMsg = msg;
+            this.lateLine = line;
+        }
+    }
+
+    ## Enters a new block inside the current one; returns the current one,
+    ## which the caller restores.
+    modifier func enter(kind: int, isComp: bool): int {
+        let saved = this.cur;
+        let b = this.blocks.len();
+        this.blocks.push(SymBlock(kind, saved, isComp));
+        let p = this.blocks[saved];
+        p.addChild(b);
+        this.cur = b;
+        return saved;
+    }
+
+    modifier func addDef(name: string, flag: int, line: int): void {
+        this.addDefIn(this.cur, name, flag, line);
+    }
+
+    ## symtable_add_def_helper: adds flag to name in block b.
+    modifier func addDefIn(b: int, name: string, flag: int, line: int): void {
+        if (name == "__debug__" and (flag & (DEF_LOCAL | DEF_PARAM | DEF_IMPORT)) != 0) {
+            # (The compiler's forbidden_name.)
+            throw SyntaxErr("cannot assign to __debug__", line);
+        }
+        let blk = this.blocks[b];
+        var v = blk.flagsOf(name) | flag;
+        if (blk.compIterTarget and (flag & DEF_LOCAL) != 0) {
+            # (Only the names the target binds: `c` in `for c[d] in ...` is
+            # a use, gh-87447.)
+            if ((v & (DEF_GLOBAL | DEF_NONLOCAL)) != 0) {
+                throw SyntaxErr(i"comprehension inner loop cannot rebind assignment expression target '{$ name $}'", line);
+            }
+            v = v | DEF_COMP_ITER;
+        }
+        blk.setFlags(name, v);
+        if ((flag & DEF_GLOBAL) != 0 and b != 0) {
+            # A global name is also global in the module's table.
+            let m = this.blocks[0];
+            m.setFlags(name, m.flagsOf(name) | DEF_GLOBAL);
+        }
+    }
+
+    pub modifier func stmts(body: list[Stmt]): void {
+        for (s in body) {
+            this.stmt(s);
+        }
+    }
+
+    pub modifier func stmt(s: Stmt): void {
+        let sl = stmtLineOf(s);
+        if (sl > 0) {
+            this.stmtLine = sl;
+        }
+        let top = this.atTop;
+        this.atTop = false;
+        match s {
+            Stmt.ExprS(e, _) => { this.expr(e); },
+            Stmt.Assign(targets, value, _) => {
+                let had = this.lateMsg != "";
+                for (t in targets) {
+                    this.target(t);
+                }
+                let tm = this.lateMsg;
+                let tl = this.lateLine;
+                if (!had) {
+                    this.lateMsg = "";
+                }
+                this.expr(value);
+                this.valueFirst(had, tm, tl);
+                if (this.blocks[this.cur].kind == SB_TYPEPARAMS) {
+                    this.noteTypeParam(targets, value);
+                }
+            },
+            Stmt.AugAssign(target, _, value, _) => {
+                this.target(target);
+                this.expr(value);
+            },
+            Stmt.AnnAssign(target, _, value, line) => {
+                match target {
+                    Expr.Name(n, nl) => {
+                        let f = this.blocks[this.cur].flagsOf(n);
+                        if ((f & (DEF_GLOBAL | DEF_NONLOCAL)) != 0 and this.cur != 0) {
+                            let what = if ((f & DEF_GLOBAL) != 0) { "global" } else { "nonlocal" };
+                            throw SyntaxErr(i"annotated name '{$ n $}' can't be {$ what $}", line);
+                        }
+                        this.addDef(n, DEF_ANNOT | DEF_LOCAL, nl);
+                    },
+                    _ => { this.target(target); },
+                }
+                this.optExpr(value);
+            },
+            Stmt.If(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.While(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.For(target, iter, body, orelse, _) => {
+                this.forHead(target, iter);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.AsyncFor(target, iter, body, orelse, _) => {
+                this.forHead(target, iter);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.Return(value, _) => { this.optExpr(value); },
+            Stmt.FuncDefS(fd, decorators, line) => {
+                let bind = if (fd.bindName != "") { fd.bindName } else { fd.name };
+                this.addDef(bind, DEF_LOCAL, line);
+                this.paramDefaults(fd);
+                this.exprs(decorators);
+                this.funcBody(fd);
+            },
+            Stmt.ClassDefS(cd, decorators, line) => {
+                let bind = if (cd.bindName != "") { cd.bindName } else { cd.name };
+                this.addDef(bind, DEF_LOCAL, line);
+                this.exprs(decorators);
+                this.starElts(cd.bases);
+                this.args(cd.keywords);
+                let saved = this.enter(SB_CLASS, false);
+                this.stmts(cd.body);
+                this.cur = saved;
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.stmts(body);
+                var hi = 0;
+                for (h in handlers) {
+                    hi += 1;
+                    match h {
+                        Handler.H(typ, name, hbody, hl) => {
+                            match typ {
+                                Some(t) => {
+                                    # (except* marks its type with Starred.)
+                                    match t {
+                                        Expr.Starred(inner) => { this.expr(inner); },
+                                        _ => { this.expr(t); },
+                                    }
+                                },
+                                None => {
+                                    if (hi < handlers.len()) {
+                                        this.late("default 'except:' must be last", hl);
+                                    }
+                                },
+                            }
+                            if (name != "") {
+                                this.addDef(name, DEF_LOCAL, hl);
+                            }
+                            this.stmts(hbody);
+                        },
+                    }
+                }
+                this.stmts(orelse);
+                this.stmts(finalbody);
+            },
+            Stmt.Raise(exc, cause, _) => {
+                this.optExpr(exc);
+                this.optExpr(cause);
+            },
+            Stmt.Global(names, line) => {
+                for (n in names) {
+                    this.declare(n, true, line);
+                }
+            },
+            Stmt.Nonlocal(names, line) => {
+                for (n in names) {
+                    this.declare(n, false, line);
+                }
+            },
+            Stmt.Import(names, line) => {
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            var store = asname;
+                            if (store == "") {
+                                let dot = name.indexOf(".");
+                                store = if (dot >= 0) { name.slice(0, dot) } else { name };
+                            }
+                            this.addDef(store, DEF_IMPORT, line);
+                        },
+                    }
+                }
+            },
+            Stmt.ImportFrom(module, names, level, line) => {
+                if (module == "__future__" and level == 0 and !top) {
+                    this.late("from __future__ imports must occur at the beginning of the file", line);
+                }
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            if (name == "*") {
+                                if (this.cur != 0) {
+                                    throw SyntaxErr("import * only allowed at module level", line);
+                                }
+                            } else {
+                                let store = if (asname != "") { asname } else { name };
+                                this.addDef(store, DEF_IMPORT, line);
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.LazyImport(inner, _) => { this.stmt(inner); },
+            Stmt.Assert(test, msg, _) => {
+                this.expr(test);
+                this.optExpr(msg);
+            },
+            Stmt.Delete(targets, line) => {
+                for (t in targets) {
+                    this.checkDebugDel(t, line);
+                    this.target(t);
+                }
+            },
+            Stmt.With(items, body, _) => {
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.AsyncWith(items, body, _) => {
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.Match(subject, cases, _) => {
+                this.expr(subject);
+                # codegen_match: a trailing `case _` (of several) is not
+                # compiled as a pattern; an irrefutable pattern must be
+                # guarded or last.
+                let n = cases.len();
+                var hasDefault = false;
+                if (n > 1) {
+                    match cases[n - 1] {
+                        MatchCase.C(lp, _, _, _) => {
+                            match lp {
+                                Pattern.PWild => { hasDefault = true; },
+                                _ => {},
+                            }
+                        },
+                    }
+                }
+                var i = 0;
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(pat, guard, body, cl) => {
+                            this.pattern(pat, cl);
+                            if (!(hasDefault and i == n - 1)) {
+                                var stores: list[string] = [];
+                                let allow = guard != None or i == n - 1;
+                                this.patternCheck(pat, allow, cl, edits: stores);
+                            }
+                            this.optExpr(guard);
+                            this.stmts(body);
+                        },
+                    }
+                    i += 1;
+                }
+            },
+            Stmt.YieldStmt(inner, _) => { this.stmt(inner); },
+            _ => {},
+        }
+    }
+
+    ## A for loop's head: the target bound, the iterable compiled first.
+    modifier func forHead(target: Expr, iter: Expr): void {
+        let had = this.lateMsg != "";
+        this.target(target);
+        let tm = this.lateMsg;
+        let tl = this.lateLine;
+        if (!had) {
+            this.lateMsg = "";
+        }
+        this.expr(iter);
+        this.valueFirst(had, tm, tl);
+    }
+
+    ## codegen_pattern's errors: an irrefutable pattern where allow is
+    ## false (before the last case or alternative), a name bound twice,
+    ## alternatives that bind different names, a repeated mapping key.
+    ## stores collects the names bound, in the compiler's order.
+    modifier func patternCheck(p: Pattern, allow: bool, line: int, edits stores: list[string]): void {
+        match p {
+            Pattern.PWild => {
+                if (!allow) {
+                    this.late("wildcard makes remaining patterns unreachable", line);
+                }
+            },
+            Pattern.PCapture(n) => {
+                if (!allow) {
+                    this.late(i"name capture '{$ n $}' makes remaining patterns unreachable", line);
+                }
+                this.storeName(n, line, edits: stores);
+            },
+            Pattern.PSeq(items) => {
+                for (x in items) {
+                    this.patternCheck(x, true, line, edits: stores);
+                }
+            },
+            Pattern.PStar(n) => {
+                if (n != "") {
+                    this.storeName(n, line, edits: stores);
+                }
+            },
+            Pattern.PMap(keys, vals, rest) => {
+                this.mappingKeys(keys, line);
+                for (x in vals) {
+                    this.patternCheck(x, true, line, edits: stores);
+                }
+                if (rest != "") {
+                    this.storeName(rest, line, edits: stores);
+                }
+            },
+            Pattern.PClass(_, pargs, _, kwPats) => {
+                for (x in pargs) {
+                    this.patternCheck(x, true, line, edits: stores);
+                }
+                for (x in kwPats) {
+                    this.patternCheck(x, true, line, edits: stores);
+                }
+            },
+            Pattern.POr(alts) => {
+                var control: list[string] = [];
+                var i = 0;
+                for (x in alts) {
+                    var altStores: list[string] = [];
+                    this.patternCheck(x, allow and i == alts.len() - 1, line, edits: altStores);
+                    if (i == 0) {
+                        control = altStores;
+                    } else {
+                        var differ = altStores.len() != control.len();
+                        for (cn in control) {
+                            if (!altStores.contains(cn)) {
+                                differ = true;
+                            }
+                        }
+                        if (differ) {
+                            this.late("alternative patterns bind different names", line);
+                            return;
+                        }
+                    }
+                    i += 1;
+                }
+                for (cn in control) {
+                    this.storeName(cn, line, edits: stores);
+                }
+            },
+            Pattern.PAs(pat, n) => {
+                this.patternCheck(pat, allow, line, edits: stores);
+                if (n != "") {
+                    this.storeName(n, line, edits: stores);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    modifier func storeName(n: string, line: int, edits stores: list[string]): void {
+        if (stores.contains(n)) {
+            this.late(i"multiple assignments to name '{$ n $}' in pattern", line);
+        }
+        stores.push(n);
+    }
+
+    ## A mapping pattern's constant keys must differ (as values: 1 and 1.0
+    ## are the same key).
+    modifier func mappingKeys(keys: list[Expr], line: int): void {
+        var seen: set[string] = {};
+        for (k in keys) {
+            let norm = patternKeyOf(k);
+            if (norm != "") {
+                if (seen.contains(norm)) {
+                    this.late(i"mapping pattern checks duplicate key ({$ unparseAnnotation(k) $})", line);
+                    return;
+                }
+                seen.add(norm);
+            }
+        }
+    }
+
+    ## A global (isGlobal) or nonlocal declaration of name.
+    modifier func declare(name: string, isGlobal: bool, line: int): void {
+        let blk = this.blocks[this.cur];
+        if (blk.kind == SB_TYPEPARAMS) {
+            # The parser's own declaration of where a generic class binds.
+            this.addDef(name, if (isGlobal) { DEF_GLOBAL } else { DEF_NONLOCAL }, line);
+            blk.recordDirective(name, line);
+            return;
+        }
+        let f = blk.flagsOf(name);
+        let kw = if (isGlobal) { "global" } else { "nonlocal" };
+        if ((f & (DEF_PARAM | DEF_LOCAL | USE | DEF_ANNOT)) != 0) {
+            var msg = "";
+            if ((f & DEF_PARAM) != 0) {
+                msg = i"name '{$ name $}' is parameter and {$ kw $}";
+            } else if ((f & USE) != 0) {
+                msg = i"name '{$ name $}' is used prior to {$ kw $} declaration";
+            } else if ((f & DEF_ANNOT) != 0) {
+                msg = i"annotated name '{$ name $}' can't be {$ kw $}";
+            } else {
+                msg = i"name '{$ name $}' is assigned to before {$ kw $} declaration";
+            }
+            throw SyntaxErr(msg, line);
+        }
+        this.addDef(name, if (isGlobal) { DEF_GLOBAL } else { DEF_NONLOCAL }, line);
+        blk.recordDirective(name, line);
+    }
+
+    ## `del __debug__` or `del x.__debug__` (the compiler's forbidden_name).
+    modifier func checkDebugDel(t: Expr, line: int): void {
+        match t {
+            Expr.Name(n, l) => {
+                if (n == "__debug__") {
+                    throw SyntaxErr("cannot delete __debug__", l);
+                }
+            },
+            Expr.Attribute(_, an, l) => {
+                if (an == "__debug__") {
+                    throw SyntaxErr("cannot delete __debug__", l);
+                }
+            },
+            Expr.TupleLit(es) => {
+                for (x in es) {
+                    this.checkDebugDel(x, line);
+                }
+            },
+            Expr.ListLit(es) => {
+                for (x in es) {
+                    this.checkDebugDel(x, line);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    ## In an annotation scope, `T = _make_type_param("T", ...)` makes the
+    ## type parameter T (parser.typeParamStmts).
+    modifier func noteTypeParam(targets: list[Expr], value: Expr): void {
+        if (targets.len() != 1) {
+            return;
+        }
+        match targets[0] {
+            Expr.Name(n, _) => {
+                match value {
+                    Expr.Call(_, cargs, _) => {
+                        if (cargs.len() > 0) {
+                            match cargs[0] {
+                                Arg.Pos(a) => {
+                                    match a {
+                                        Expr.StrLit(sv) => {
+                                            if (sv == n) {
+                                                let blk = this.blocks[this.cur];
+                                                blk.addTypeParam(n);
+                                            }
+                                        },
+                                        _ => {},
+                                    }
+                                },
+                                _ => {},
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    }
+
+    modifier func withItems(items: list[WithItem]): void {
+        for (w in items) {
+            match w {
+                WithItem.W(ctx, target) => {
+                    this.expr(ctx);
+                    match target {
+                        Some(t) => { this.target(t); },
+                        None => {},
+                    }
+                },
+            }
+        }
+    }
+
+    modifier func pattern(p: Pattern, line: int): void {
+        match p {
+            Pattern.PCapture(n) => { this.addDef(n, DEF_LOCAL, line); },
+            Pattern.PLit(e, _) => { this.expr(e); },
+            Pattern.PSeq(items) => {
+                for (x in items) {
+                    this.pattern(x, line);
+                }
+            },
+            Pattern.PStar(n) => {
+                if (n != "") {
+                    this.addDef(n, DEF_LOCAL, line);
+                }
+            },
+            Pattern.PMap(keys, vals, rest) => {
+                this.exprs(keys);
+                for (x in vals) {
+                    this.pattern(x, line);
+                }
+                if (rest != "") {
+                    this.addDef(rest, DEF_LOCAL, line);
+                }
+            },
+            Pattern.PClass(cls, pargs, kwNames, kwPats) => {
+                # (The compiler's validate_kwd_attrs.)
+                var seenAttrs: set[string] = {};
+                for (kn in kwNames) {
+                    if (kn == "__debug__") {
+                        throw SyntaxErr("cannot assign to __debug__", line);
+                    }
+                    if (seenAttrs.contains(kn)) {
+                        throw SyntaxErr(i"attribute name repeated in class pattern: {$ kn $}", line);
+                    }
+                    seenAttrs.add(kn);
+                }
+                this.expr(cls);
+                for (x in pargs) {
+                    this.pattern(x, line);
+                }
+                for (x in kwPats) {
+                    this.pattern(x, line);
+                }
+            },
+            Pattern.POr(alts) => {
+                for (x in alts) {
+                    this.pattern(x, line);
+                }
+            },
+            Pattern.PAs(pat, n) => {
+                this.pattern(pat, line);
+                if (n != "") {
+                    this.addDef(n, DEF_LOCAL, line);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    ## A function's or lambda's defaults, which run in the enclosing block.
+    modifier func paramDefaults(fd: FuncDef): void {
+        for (p in fd.params) {
+            match p {
+                Param.P(_, dflt, _) => { this.optExpr(dflt); },
+            }
+        }
+    }
+
+    ## A function's, lambda's or annotation scope's own block.
+    modifier func funcBody(fd: FuncDef): void {
+        if (fd.annExprs.len() > 0) {
+            # The annotations, in an annotation scope of their own (PEP 649).
+            let outer = this.enter(SB_FUNC, false);
+            this.exprs(fd.annExprs);
+            this.cur = outer;
+        }
+        let kind = if (fd.annScope) { SB_TYPEPARAMS } else { SB_FUNC };
+        let saved = this.enter(kind, false);
+        for (p in fd.params) {
+            match p {
+                Param.P(name, _, _) => { this.addDef(name, DEF_PARAM, fd.line); },
+            }
+        }
+        this.stmts(fd.body);
+        this.cur = saved;
+    }
+
+    modifier func args(xs: list[Arg]): void {
+        # Keyword names (the compiler's validate_keywords and forbidden_name).
+        var seenKw: set[string] = {};
+        for (a in xs) {
+            match a {
+                Arg.Kw(kn, ke) => {
+                    if (kn == "__debug__") {
+                        throw SyntaxErr("cannot assign to __debug__", this.lineOf(ke));
+                    }
+                    if (seenKw.contains(kn)) {
+                        throw SyntaxErr(i"keyword argument repeated: {$ kn $}", this.lineOf(ke));
+                    }
+                    seenKw.add(kn);
+                },
+                _ => {},
+            }
+        }
+        for (a in xs) {
+            match a {
+                Arg.Pos(e) => { this.expr(e); },
+                Arg.Star(e) => { this.expr(e); },
+                Arg.Kw(_, e) => { this.expr(e); },
+                Arg.DStar(e) => { this.expr(e); },
+            }
+        }
+    }
+
+    modifier func exprs(xs: list[Expr]): void {
+        for (x in xs) {
+            this.expr(x);
+        }
+    }
+
+    modifier func optExpr(e: Option[Expr]): void {
+        match e {
+            Some(x) => { this.expr(x); },
+            None => {},
+        }
+    }
+
+    ## The line of an expression that records one, else the line of the
+    ## statement being visited.
+    func lineOf(e: Expr): int {
+        let p = exprPos(e);
+        return if (p > 0) { p } else { this.stmtLine };
+    }
+
+    ## An assignment, del or loop target.
+    modifier func target(e: Expr): void {
+        match e {
+            Expr.Name(n, l) => { this.addDef(n, DEF_LOCAL, l); },
+            Expr.Attribute(o, an, l) => {
+                if (an == "__debug__") {
+                    throw SyntaxErr("cannot assign to __debug__", l);
+                }
+                this.expr(o);
+            },
+            Expr.TupleLit(es) => { this.targetElts(es); },
+            Expr.ListLit(es) => { this.targetElts(es); },
+            Expr.Starred(v) => {
+                this.late("starred assignment target must be in a list or tuple", this.lineOf(v));
+                this.target(v);
+            },
+            _ => { this.expr(e); },
+        }
+    }
+
+    ## A tuple or list target's elements: one may be starred.
+    modifier func targetElts(es: list[Expr]): void {
+        var stars = 0;
+        for (x in es) {
+            match x {
+                Expr.Starred(_) => { stars += 1; },
+                _ => {},
+            }
+        }
+        if (stars > 1) {
+            this.late("multiple starred expressions in assignment", this.lineOf(es[0]));
+        }
+        if (stars > 0) {
+            # UNPACK_EX's argument holds the count before the star in 8
+            # bits (CPython's unpack_helper).
+            var i = 0;
+            while (i < es.len()) {
+                match es[i] {
+                    Expr.Starred(_) => { break; },
+                    _ => {},
+                }
+                i += 1;
+            }
+            if (i >= 256 or es.len() - i - 1 >= 8388607) {
+                this.late("too many expressions in star-unpacking assignment", this.lineOf(es[0]));
+            }
+        }
+        for (x in es) {
+            match x {
+                Expr.Starred(v) => { this.target(v); },
+                _ => { this.target(x); },
+            }
+        }
+    }
+
+    ## The elements of a display, a class's bases or a subscript's tuple,
+    ## where `*x` unpacks.
+    modifier func starElts(es: list[Expr]): void {
+        for (x in es) {
+            match x {
+                Expr.Starred(v) => { this.expr(v); },
+                _ => { this.expr(x); },
+            }
+        }
+    }
+
+    pub modifier func expr(e: Expr): void {
+        match e {
+            Expr.Name(n, l) => { this.addDef(n, USE, l); },
+            Expr.BinOp(_, a, b, _) => {
+                this.expr(a);
+                this.expr(b);
+            },
+            Expr.UnaryOp(_, a, _) => { this.expr(a); },
+            Expr.BoolOp(_, vs) => { this.exprs(vs); },
+            Expr.Compare(a, _, rs, _) => {
+                this.expr(a);
+                this.exprs(rs);
+            },
+            Expr.Call(callee, cargs, _) => {
+                this.expr(callee);
+                this.args(cargs);
+            },
+            Expr.Attribute(o, _, _) => { this.expr(o); },
+            Expr.Subscript(o, ix, _) => {
+                this.expr(o);
+                match ix {
+                    Expr.Starred(v) => { this.expr(v); },
+                    _ => { this.expr(ix); },
+                }
+            },
+            Expr.Slice(lo, hi, st) => {
+                this.optExpr(lo);
+                this.optExpr(hi);
+                this.optExpr(st);
+            },
+            Expr.ListLit(es) => { this.starElts(es); },
+            Expr.TupleLit(es) => { this.starElts(es); },
+            Expr.SetLit(es) => { this.starElts(es); },
+            Expr.DictLit(items) => {
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            this.expr(k);
+                            this.expr(v);
+                        },
+                        DictItem.Splat(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Starred(v) => {
+                this.late("can't use starred expression here", this.lineOf(v));
+                this.expr(v);
+            },
+            Expr.IfExp(t, b, o) => {
+                this.expr(t);
+                this.expr(b);
+                this.expr(o);
+            },
+            Expr.Lambda(fd) => {
+                this.paramDefaults(fd);
+                this.funcBody(fd);
+            },
+            Expr.Comp(_, elt, value, gens, _) => { this.comp(elt, value, gens); },
+            Expr.FString(parts) => { this.exprs(parts); },
+            Expr.Formatted(v, _, spec) => {
+                this.expr(v);
+                this.optExpr(spec);
+            },
+            Expr.NamedExpr(n, v, l) => { this.namedExpr(n, v, l); },
+            Expr.Yield(v, l) => {
+                this.yieldCheck(l);
+                this.optExpr(v);
+            },
+            Expr.YieldFrom(v, l) => {
+                this.yieldCheck(l);
+                this.expr(v);
+            },
+            Expr.Await(v, _) => { this.expr(v); },
+            _ => {},
+        }
+    }
+
+    ## `yield` in a module or class body (the compiler's error).
+    modifier func yieldCheck(line: int): void {
+        let k = this.blocks[this.cur].kind;
+        if (k == SB_MODULE or k == SB_CLASS) {
+            this.late("'yield' outside function", line);
+        }
+    }
+
+    ## symtable_handle_comprehension: the outermost iterable runs in the
+    ## enclosing block, the rest in the comprehension's.
+    modifier func comp(elt: Expr, value: Option[Expr], gens: list[CompFor]): void {
+        if (gens.len() == 0) {
+            return;
+        }
+        let (t0, it0, ifs0) = compParts(gens[0]);
+        let enc = this.blocks[this.cur];
+        safe { enc.addIterExpr(1); }
+        this.expr(it0);
+        safe { enc.addIterExpr(-1); }
+        let saved = this.enter(SB_FUNC, true);
+        let blk = this.blocks[this.cur];
+        safe { blk.setIterTarget(true); }
+        this.target(t0);
+        safe { blk.setIterTarget(false); }
+        this.exprs(ifs0);
+        var k = 1;
+        while (k < gens.len()) {
+            let (t, it, ifs) = compParts(gens[k]);
+            safe { blk.setIterTarget(true); }
+            this.target(t);
+            safe { blk.setIterTarget(false); }
+            safe { blk.addIterExpr(1); }
+            this.expr(it);
+            safe { blk.addIterExpr(-1); }
+            this.exprs(ifs);
+            k += 1;
+        }
+        this.optExpr(value);
+        match elt {
+            # PEP 798: [*a for ...].
+            Expr.Starred(v) => { this.expr(v); },
+            _ => { this.expr(elt); },
+        }
+        this.cur = saved;
+    }
+
+    ## symtable_handle_namedexpr.
+    modifier func namedExpr(name: string, value: Expr, line: int): void {
+        let blk = this.blocks[this.cur];
+        if (blk.compIterExpr > 0) {
+            throw SyntaxErr("assignment expression cannot be used in a comprehension iterable expression", line);
+        }
+        if (blk.isComp) {
+            this.extendNamedExpr(name, line);
+        }
+        this.expr(value);
+        this.addDef(name, DEF_LOCAL, line);
+    }
+
+    ## symtable_extend_namedexpr_scope: an assignment expression in a
+    ## comprehension binds its name in the nearest enclosing function (or
+    ## the module), checking each comprehension on the way.
+    modifier func extendNamedExpr(name: string, line: int): void {
+        var b = this.cur;
+        while (b >= 0) {
+            let s = this.blocks[b];
+            if (s.isComp) {
+                if ((s.flagsOf(name) & DEF_COMP_ITER) != 0) {
+                    throw SyntaxErr(i"assignment expression cannot rebind comprehension iteration variable '{$ name $}'", line);
+                }
+                b = s.parent;
+                continue;
+            }
+            let here = this.blocks[this.cur];
+            if (s.kind == SB_FUNC) {
+                let fl = if ((s.flagsOf(name) & DEF_GLOBAL) != 0) { DEF_GLOBAL } else { DEF_NONLOCAL };
+                this.addDef(name, fl, line);
+                here.recordDirective(name, line);
+                this.addDefIn(b, name, DEF_LOCAL, line);
+                return;
+            }
+            if (s.kind == SB_MODULE) {
+                this.addDef(name, DEF_GLOBAL, line);
+                here.recordDirective(name, line);
+                this.addDefIn(b, name, DEF_GLOBAL, line);
+                return;
+            }
+            if (s.kind == SB_CLASS) {
+                throw SyntaxErr("assignment expression within a comprehension cannot be used in a class body", line);
+            }
+            throw SyntaxErr("assignment expression within a comprehension cannot be used within the definition of a generic", line);
+        }
+    }
+
+    ## analyze_block: bound holds the names the enclosing functions bind
+    ## (hasBound is false for the module), typeParams the enclosing type
+    ## parameters.
+    modifier func analyze(b: int, bound: set[string], hasBound: bool, typeParams: set[string]): void {
+        let blk = this.blocks[b];
+        var local: set[string] = {};
+        var dropped: set[string] = {};
+        for (n in blk.names) {
+            let f = blk.flagsOf(n);
+            if ((f & DEF_GLOBAL) != 0) {
+                if ((f & DEF_NONLOCAL) != 0 and blk.kind != SB_TYPEPARAMS) {
+                    throw SyntaxErr(i"name '{$ n $}' is nonlocal and global", blk.directiveOf(n));
+                }
+                dropped.add(n);
+                continue;
+            }
+            if ((f & DEF_NONLOCAL) != 0) {
+                if (blk.kind != SB_TYPEPARAMS) {
+                    if (!hasBound) {
+                        throw SyntaxErr("nonlocal declaration not allowed at module level", blk.directiveOf(n));
+                    }
+                    if (!bound.contains(n)) {
+                        throw SyntaxErr(i"no binding for nonlocal '{$ n $}' found", blk.directiveOf(n));
+                    }
+                    if (typeParams.contains(n)) {
+                        throw SyntaxErr(i"nonlocal binding not allowed for type parameter '{$ n $}'", blk.directiveOf(n));
+                    }
+                }
+                continue;
+            }
+            if ((f & DEF_BOUND) != 0) {
+                local.add(n);
+            }
+        }
+        # What the children see: a class passes on what it was given (its
+        # own names are not visible to them); a function adds its locals,
+        # minus the names it declares global.
+        var newBound: set[string] = {};
+        if (blk.kind == SB_CLASS) {
+            for (n in bound) {
+                newBound.add(n);
+            }
+            newBound.add("__class__");
+            newBound.add("__classdict__");
+            newBound.add("__conditional_annotations__");
+        } else {
+            if (blk.kind != SB_MODULE) {
+                for (n in local) {
+                    newBound.add(n);
+                }
+            }
+            for (n in bound) {
+                if (!dropped.contains(n)) {
+                    newBound.add(n);
+                }
+            }
+        }
+        var newTypeParams: set[string] = {};
+        for (n in typeParams) {
+            newTypeParams.add(n);
+        }
+        if (blk.kind == SB_TYPEPARAMS) {
+            for (n in blk.typeParams) {
+                newTypeParams.add(n);
+            }
+        }
+        for (c in blk.children) {
+            this.analyze(c, newBound, true, newTypeParams);
+        }
+    }
+}
+
+## A comprehension clause's target, iterable and conditions.
+## A mapping pattern key as a value ("" for an attribute or other key the
+## compiler does not compare): equal numbers give the same text.
+func patternKeyOf(k: Expr): string {
+    match k {
+        Expr.IntLit(v) => { return "n" + v.to_string(); },
+        Expr.BigLit(d) => { return "n" + d; },
+        Expr.TrueLit => { return "n1"; },
+        Expr.FalseLit => { return "n0"; },
+        Expr.NoneLit => { return "None"; },
+        Expr.StrLit(sv) => { return "s" + sv; },
+        Expr.BytesLit(bv) => { return "b" + bv; },
+        Expr.FloatLit(_) => { return numberKey(unparseAnnotation(k)); },
+        Expr.ImagLit(_) => { return "j" + unparseAnnotation(k); },
+        Expr.UnaryOp(_, operand, _) => {
+            match operand {
+                Expr.IntLit(_) => { return "n" + unparseAnnotation(k); },
+                Expr.BigLit(_) => { return "n" + unparseAnnotation(k); },
+                Expr.FloatLit(_) => { return numberKey(unparseAnnotation(k)); },
+                _ => { return ""; },
+            }
+        },
+        _ => { return ""; },
+    }
+}
+
+## A float's repr as a key: 1.0 is the int 1.
+func numberKey(r: string): string {
+    if (r.endsWith(".0")) {
+        return "n" + r.slice(0, r.len() - 2);
+    }
+    return "f" + r;
+}
+
+func compParts(c: CompFor): (Expr, Expr, list[Expr]) {
+    match c {
+        CompFor.For(t, it, ifs) => { return (t, it, ifs); },
+        CompFor.AsyncFor(t, it, ifs) => { return (t, it, ifs); },
+    }
+}
+
+## The (packed) position a statement records.
+func stmtLineOf(st: Stmt): int {
+    let p = match st {
+        Stmt.ExprS(_, l) => l,
+        Stmt.Assign(_, _, l) => l,
+        Stmt.AugAssign(_, _, _, l) => l,
+        Stmt.AnnAssign(_, _, _, l) => l,
+        Stmt.If(_, _, _, l) => l,
+        Stmt.While(_, _, _, l) => l,
+        Stmt.For(_, _, _, _, l) => l,
+        Stmt.Break(l) => l,
+        Stmt.Continue(l) => l,
+        Stmt.Pass(l) => l,
+        Stmt.Return(_, l) => l,
+        Stmt.FuncDefS(_, _, l) => l,
+        Stmt.ClassDefS(_, _, l) => l,
+        Stmt.Try(_, _, _, _, l) => l,
+        Stmt.Raise(_, _, l) => l,
+        Stmt.Global(_, l) => l,
+        Stmt.Nonlocal(_, l) => l,
+        Stmt.Import(_, l) => l,
+        Stmt.ImportFrom(_, _, _, l) => l,
+        Stmt.LazyImport(_, l) => l,
+        Stmt.Assert(_, _, l) => l,
+        Stmt.Delete(_, l) => l,
+        Stmt.With(_, _, l) => l,
+        Stmt.AsyncFor(_, _, _, _, l) => l,
+        Stmt.AsyncWith(_, _, l) => l,
+        Stmt.Match(_, _, l) => l,
+        Stmt.YieldStmt(_, l) => l,
+    };
+    return p & 0xFFFFF;
+}

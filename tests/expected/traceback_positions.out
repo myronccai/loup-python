@@ -1,0 +1,478 @@
+===== binop
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 49, in binop
+    return a + b
+           ~~^~~
+TypeError: unsupported operand type(s) for +: 'int' and 'str'
+[('binop', 49, 49, 11, 16)]
+===== binop_nested
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 54, in binop_nested
+    return values["x"] * 2 + values["y"] * 3
+                             ~~~~~~^^^^^
+KeyError: 'y'
+[('binop_nested', 54, 54, 29, 40)]
+===== subscript
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 59, in subscript
+    return d["a"]["b"]
+           ~~~~~~^^^^^
+KeyError: 'b'
+[('subscript', 59, 59, 11, 22)]
+===== call_result
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 65, in call_result
+    return make()(1)
+           ~~~~~~^^^
+TypeError: 'NoneType' object is not callable
+[('call_result', 65, 65, 11, 20)]
+===== missing_attr
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 70, in missing_attr
+    return o.attr.missing
+           ^^^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'missing'
+[('missing_attr', 70, 70, 11, 25)]
+===== missing_method
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 75, in missing_method
+    return text.nomethod(1, 2)
+           ^^^^^^^^^^^^^
+AttributeError: 'str' object has no attribute 'nomethod'
+[('missing_method', 75, 75, 11, 24)]
+===== missing_method_kw
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 80, in missing_method_kw
+    return items.sorted(key=None)
+           ^^^^^^^^^^^^
+AttributeError: 'list' object has no attribute 'sorted'. Did you mean '.sort' instead of '.sorted'?
+[('missing_method_kw', 80, 80, 11, 23)]
+===== compare
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 86, in compare
+    return left < right
+           ^^^^^^^^^^^^
+TypeError: '<' not supported between instances of 'int' and 'str'
+[('compare', 86, 86, 11, 23)]
+===== unary
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 91, in unary
+    return -s
+           ^^
+TypeError: bad operand type for unary -: 'str'
+[('unary', 91, 91, 11, 13)]
+===== name_error
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 96, in name_error
+    return total + undefined_name_q
+                   ^^^^^^^^^^^^^^^^
+NameError: name 'undefined_name_q' is not defined
+[('name_error', 96, 96, 19, 35)]
+===== aug_assign
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 101, in aug_assign
+    counts["k"] += 1
+    ~~~~~~^^^^^
+KeyError: 'k'
+[('aug_assign', 101, 101, 4, 15)]
+===== aug_attr
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 107, in aug_attr
+    o.count += 1
+    ^^^^^^^
+AttributeError: 'Plain' object has no attribute 'count'
+[('aug_attr', 107, 107, 4, 11)]
+===== assert_fails
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 113, in assert_fails
+    assert x == 2
+           ^^^^^^
+AssertionError
+[('assert_fails', 113, 113, 11, 17)]
+===== assert_message
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 119, in assert_message
+    assert x > 5, "too small"
+           ^^^^^
+AssertionError: too small
+[('assert_message', 119, 119, 11, 16)]
+===== for_not_iterable
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 125, in for_not_iterable
+    for i in n:
+             ^
+TypeError: 'int' object is not iterable
+[('for_not_iterable', 125, 125, 13, 14)]
+===== multi_line
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 133, in multi_line
+    data["other"])
+    ~~~~^^^^^^^^^
+KeyError: 'other'
+[('multi_line', 133, 133, 12, 25)]
+===== call_args
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 139, in call_args
+    return inner(1,
+                 0)
+  File "HERE/traceback_positions.py", line 138, in inner
+    return a // b
+           ~~^^~~
+ZeroDivisionError: division by zero
+[('call_args', 139, 140, 11, 19), ('inner', 138, 138, 15, 21)]
+===== whole_line
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 144, in whole_line
+    1 / 0
+    ~~^~~
+ZeroDivisionError: division by zero
+[('whole_line', 144, 144, 4, 9)]
+===== raise_stmt
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 149, in raise_stmt
+    raise ValueError("plain raise")
+ValueError: plain raise
+[('raise_stmt', 149, 149, 4, 35)]
+===== non_ascii
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 154, in non_ascii
+    return word + 1
+           ~~~~~^~~
+TypeError: can only concatenate str (not "int") to str
+[('non_ascii', 154, 154, 11, 19)]
+===== lambda_call
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 159, in lambda_call
+    return f()
+  File "HERE/traceback_positions.py", line 158, in <lambda>
+    f = lambda: 1 / 0
+                ~~^~~
+ZeroDivisionError: division by zero
+[('lambda_call', 159, 159, 11, 14), ('<lambda>', 158, 158, 16, 21)]
+===== comprehension
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 163, in comprehension
+    return [1 / x for x in [0]]
+            ~~^~~
+ZeroDivisionError: division by zero
+[('comprehension', 163, 163, 12, 17)]
+===== generator_expression
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 169, in generator_expression
+    return consume(1 / x for x in [0])
+  File "HERE/traceback_positions.py", line 168, in consume
+    return [x for x in items]
+                       ^^^^^
+  File "HERE/traceback_positions.py", line 169, in <genexpr>
+    return consume(1 / x for x in [0])
+                   ~~^~~
+ZeroDivisionError: division by zero
+[('generator_expression', 169, 169, 11, 38), ('consume', 168, 168, 27, 32), ('<genexpr>', 169, 169, 19, 24)]
+===== generator_body
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 176, in generator_body
+    return list(gen())
+  File "HERE/traceback_positions.py", line 175, in gen
+    yield {}["missing"]
+          ~~^^^^^^^^^^^
+KeyError: 'missing'
+[('generator_body', 176, 176, 11, 22), ('gen', 175, 175, 14, 27)]
+===== chained_call
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 180, in chained_call
+    return int("1").bit_length().nope
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'int' object has no attribute 'nope'
+[('chained_call', 180, 180, 11, 37)]
+===== deep
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 188, in deep
+    return level(2)
+  File "HERE/traceback_positions.py", line 187, in level
+    return level(n - 1) + 1
+           ~~~~~^^^^^^^
+  File "HERE/traceback_positions.py", line 187, in level
+    return level(n - 1) + 1
+           ~~~~~^^^^^^^
+  File "HERE/traceback_positions.py", line 186, in level
+    return 1 // n
+           ~~^^~~
+ZeroDivisionError: division by zero
+[('deep', 188, 188, 11, 19), ('level', 187, 187, 15, 27), ('level', 187, 187, 15, 27), ('level', 186, 186, 19, 25)]
+===== with_exit
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 198, in with_exit
+    with Manager():
+         ~~~~~~~^^
+  File "HERE/traceback_positions.py", line 197, in __exit__
+    raise KeyError("exit")
+KeyError: 'exit'
+[('with_exit', 198, 198, 9, 18), ('__exit__', 197, 197, 12, 34)]
+===== delete_missing
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 205, in delete_missing
+    del d["k"]
+        ~^^^^^
+KeyError: 'k'
+[('delete_missing', 205, 205, 8, 14)]
+===== store_attr
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 214, in store_attr
+    t.x = 5
+    ^^^
+  File "HERE/traceback_positions.py", line 212, in __setattr__
+    raise AttributeError(f"{name} is read-only")
+AttributeError: x is read-only
+[('store_attr', 214, 214, 4, 7), ('__setattr__', 212, 212, 12, 56)]
+===== unpack
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 219, in unpack
+    a, b = (1, 2, 3)
+    ^^^^
+ValueError: too many values to unpack (expected 2, got 3)
+[('unpack', 219, 219, 4, 8)]
+===== assert_parenthesized
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 226, in assert_parenthesized
+    a > 2
+AssertionError
+[('assert_parenthesized', 226, 226, 8, 13)]
+===== assert_multi_line
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 234, in assert_multi_line
+    a < 2 and
+    a > 4
+AssertionError: both
+[('assert_multi_line', 234, 235, 8, 13)]
+===== assert_inner_parens
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 242, in assert_inner_parens
+    assert ((a) > (2))
+            ^^^^^^^^^
+AssertionError
+[('assert_inner_parens', 242, 242, 12, 21)]
+===== assert_parens_apart
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 248, in assert_parens_apart
+    assert (a) > (2)
+           ^^^^^^^^^
+AssertionError
+[('assert_parens_apart', 248, 248, 11, 20)]
+===== bad_except_type
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 254, in bad_except_type
+    1 / 0
+    ~~^~~
+ZeroDivisionError: division by zero
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 255, in bad_except_type
+    except 5:
+        pass
+TypeError: catching classes that do not inherit from BaseException is not allowed
+[('bad_except_type', 255, 256, 4, 12)]
+===== star_naked
+  + Exception Group Traceback (most recent call last):
+  |   File "HERE/traceback_positions.py", line 24, in show
+  |     fn()
+  |     ~~^^
+  |   File "HERE/traceback_positions.py", line 263, in star_naked
+  |     except* Exception:
+  |         raise
+  | ExceptionGroup:  (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | Traceback (most recent call last):
+    |   File "HERE/traceback_positions.py", line 262, in star_naked
+    |     raise Exception(42)
+    | Exception: 42
+    +------------------------------------
+[('star_naked', 263, 264, 4, 13)]
+===== star_naked_later
+  + Exception Group Traceback (most recent call last):
+  |   File "HERE/traceback_positions.py", line 24, in show
+  |     fn()
+  |     ~~^^
+  |   File "HERE/traceback_positions.py", line 273, in star_naked_later
+  |     except* ValueError as e:
+  |         x = e
+  |         raise
+  | ExceptionGroup:  (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | Traceback (most recent call last):
+    |   File "HERE/traceback_positions.py", line 270, in star_naked_later
+    |     raise ValueError(1)
+    | ValueError: 1
+    +------------------------------------
+[('star_naked_later', 273, 275, 4, 13)]
+===== star_naked_new
+  + Exception Group Traceback (most recent call last):
+  |   File "HERE/traceback_positions.py", line 282, in star_naked_new
+  |     except* ValueError:
+  |         raise KeyError(2)
+  | ExceptionGroup:  (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | Traceback (most recent call last):
+    |   File "HERE/traceback_positions.py", line 281, in star_naked_new
+    |     raise ValueError(1)
+    | ValueError: 1
+    +------------------------------------
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 283, in star_naked_new
+    raise KeyError(2)
+KeyError: 2
+[('star_naked_new', 283, 283, 8, 25)]
+===== star_group
+  + Exception Group Traceback (most recent call last):
+  |   File "HERE/traceback_positions.py", line 24, in show
+  |     fn()
+  |     ~~^^
+  |   File "HERE/traceback_positions.py", line 289, in star_group
+  |     raise ExceptionGroup("g", [ValueError(1), TypeError(2)])
+  | ExceptionGroup: g (2 sub-exceptions)
+  +-+---------------- 1 ----------------
+    | ValueError: 1
+    +---------------- 2 ----------------
+    | TypeError: 2
+    +------------------------------------
+[('star_group', 289, 289, 8, 64)]
+===== through_contextmanager
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 308, in through_contextmanager
+    raise_stmt()
+    ~~~~~~~~~~^^
+  File "HERE/traceback_positions.py", line 149, in raise_stmt
+    raise ValueError("plain raise")
+ValueError: plain raise
+[('through_contextmanager', 308, 308, 12, 24), ('raise_stmt', 149, 149, 4, 35)]
+===== through_async_contextmanager
+Traceback (most recent call last):
+  File "HERE/traceback_positions.py", line 24, in show
+    fn()
+    ~~^^
+  File "HERE/traceback_positions.py", line 320, in through_async_contextmanager
+    coro.send(None)
+    ~~~~~~~~~^^^^^^
+  File "HERE/traceback_positions.py", line 314, in async_body
+    raise_stmt()
+    ~~~~~~~~~~^^
+  File "HERE/traceback_positions.py", line 149, in raise_stmt
+    raise ValueError("plain raise")
+ValueError: plain raise
+[('through_async_contextmanager', 320, 320, 4, 19), ('async_body', 314, 314, 8, 20), ('raise_stmt', 149, 149, 4, 35)]
+--- exit 0

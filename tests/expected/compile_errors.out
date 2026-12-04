@@ -1,0 +1,209 @@
+'def f(a):\n    global a\n'
+   compile: SyntaxError: name 'a' is parameter and global (2, 5, 2, 13)
+   ast.parse: ok
+'def f():\n    x = 1\n    global x\n'
+   compile: SyntaxError: name 'x' is assigned to before global declaration (3, 5, 3, 13)
+   ast.parse: ok
+'def f():\n    print(x)\n    nonlocal x\n'
+   compile: SyntaxError: name 'x' is used prior to nonlocal declaration (3, 5, 3, 15)
+   ast.parse: ok
+'def f():\n    x: int\n    global x\n'
+   compile: SyntaxError: annotated name 'x' can't be global (3, 5, 3, 13)
+   ast.parse: ok
+'nonlocal x\n'
+   compile: SyntaxError: nonlocal declaration not allowed at module level (1, 1, 1, 11)
+   ast.parse: ok
+'def f():\n    nonlocal x\n'
+   compile: SyntaxError: no binding for nonlocal 'x' found (2, 5, 2, 15)
+   ast.parse: ok
+'def f():\n    global x\n    nonlocal x\n'
+   compile: SyntaxError: name 'x' is nonlocal and global (2, 5, 2, 13)
+   ast.parse: ok
+'def f():\n    from os import *\n'
+   compile: SyntaxError: import * only allowed at module level (2, 20, 2, 21)
+   ast.parse: ok
+'class C[T]:\n    nonlocal T\n'
+   compile: SyntaxError: nonlocal binding not allowed for type parameter 'T' (2, 5, 2, 15)
+   ast.parse: ok
+'[i := 0 for i in range(3)]\n'
+   compile: SyntaxError: assignment expression cannot rebind comprehension iteration variable 'i' (1, 2, 1, 3)
+   ast.parse: ok
+'[x for x in (y := range(3))]\n'
+   compile: SyntaxError: assignment expression cannot be used in a comprehension iterable expression (1, 14, 1, 27)
+   ast.parse: ok
+'class C:\n    [(y := 1) for x in range(3)]\n'
+   compile: SyntaxError: assignment expression within a comprehension cannot be used in a class body (2, 7, 2, 8)
+   ast.parse: ok
+'[[(j := 0) for i in range(3)] for j in range(3)]\n'
+   compile: SyntaxError: assignment expression cannot rebind comprehension iteration variable 'j' (1, 4, 1, 5)
+   ast.parse: ok
+'def f[T: (y := 1)](): pass\n'
+   compile: SyntaxError: named expression cannot be used within a TypeVar bound (1, 11, 1, 17)
+   ast.parse: ok
+'type A = (yield 1)\n'
+   compile: SyntaxError: yield expression cannot be used within a type alias (1, 11, 1, 18)
+   ast.parse: ok
+'class C[T](base := object): pass\n'
+   compile: SyntaxError: named expression cannot be used within the definition of a generic (1, 12, 1, 26)
+   ast.parse: ok
+'__debug__ = 1\n'
+   compile: SyntaxError: cannot assign to __debug__ (1, 1, 1, 10)
+   ast.parse: ok
+'del __debug__\n'
+   compile: SyntaxError: cannot delete __debug__ (1, 5, 1, 14)
+   ast.parse: ok
+'def f(__debug__): pass\n'
+   compile: SyntaxError: cannot assign to __debug__ (1, 7, 1, 16)
+   ast.parse: ok
+'obj.__debug__ = 1\n'
+   compile: SyntaxError: cannot assign to __debug__ (1, 1, 1, 14)
+   ast.parse: ok
+'f(__debug__=1)\n'
+   compile: SyntaxError: cannot assign to __debug__ (1, 3, 1, 14)
+   ast.parse: ok
+'import os as __debug__\n'
+   compile: SyntaxError: cannot assign to __debug__ (1, 8, 1, 23)
+   ast.parse: ok
+'f(a=1, a=2)\n'
+   compile: SyntaxError: keyword argument repeated: a (1, 8, 1, 11)
+   ast.parse: ok
+'match x:\n    case Foo(y=1, x=2, y=3): pass\n'
+   compile: SyntaxError: attribute name repeated in class pattern: y (2, 26, 2, 27)
+   ast.parse: ok
+'match x:\n    case Foo(a, __debug__=1): pass\n'
+   compile: SyntaxError: cannot assign to __debug__ (2, 27, 2, 28)
+   ast.parse: ok
+'f(x=1, 2)\n'
+   compile: SyntaxError: positional argument follows keyword argument (1, 9, 1, 10)
+'f(**k, *a)\n'
+   compile: SyntaxError: iterable argument unpacking follows keyword argument unpacking (1, 6, 1, 10)
+'f(a for a in b, c)\n'
+   compile: SyntaxError: Generator expression must be parenthesized (1, 3, 1, 15)
+'f(c, a for a in b)\n'
+   compile: SyntaxError: Generator expression must be parenthesized (1, 6, 1, 18)
+'f(a for a in b c)\n'
+   compile: SyntaxError: invalid syntax (1, 16, 1, 17)
+'del f()\n'
+   compile: SyntaxError: cannot delete function call (1, 5, 1, 8)
+'del (a, b + 1)\n'
+   compile: SyntaxError: cannot delete expression (1, 9, 1, 14)
+'x := 1\n'
+   compile: SyntaxError: invalid syntax (1, 3, 1, 5)
+'def f(a, /, b, /): pass\n'
+   compile: SyntaxError: / may appear only once (1, 16, 1, 17)
+'def f(*, **k): pass\n'
+   compile: SyntaxError: named parameters must follow bare * (1, 7, 1, 8)
+'def f(a=1, d=, c): pass\n'
+   compile: SyntaxError: expected default value expression (1, 13, 1, 14)
+'a, b += 1\n'
+   compile: SyntaxError: 'tuple' is an illegal expression for augmented assignment (1, 1, 1, 5)
+'(a, b): int = 1\n'
+   compile: SyntaxError: only single target (not tuple) can be annotated (1, 1, 1, 7)
+'3 + not 3\n'
+   compile: SyntaxError: 'not' after an operator must be parenthesized (1, 5, 1, 10)
+"ub''\n"
+   compile: SyntaxError: 'u' and 'b' prefixes are incompatible (1, 1, 1, 3)
+'with a, b,: pass\n'
+   compile: SyntaxError: the last 'with' item has a trailing comma (1, 10, 1, 11)
+'case 1: pass\n'
+   compile: SyntaxError: case statement must be inside match statement (1, 1, 1, 8)
+'match x\n    case 1: pass\n'
+   compile: SyntaxError: expected ':' (1, 8, 1, 9)
+'if a: pass\nelse: pass\nelif b: pass\n'
+   compile: SyntaxError: 'elif' block follows an 'else' block (3, 1, 3, 5)
+'[x for x if y]\n'
+   compile: SyntaxError: 'in' expected after for-loop variables (1, 10, 1, 12)
+'[x, y for x, y in z]\n'
+   compile: SyntaxError: did you forget parentheses around the comprehension target? (1, 2, 1, 6)
+'try: pass\nexcept E as a.b: pass\n'
+   compile: SyntaxError: cannot use except statement with attribute (2, 13, 2, 16)
+'try: pass\nexcept* E as (a, b): pass\n'
+   compile: SyntaxError: cannot use except* statement with tuple (2, 14, 2, 20)
+'A[*]\n'
+   compile: SyntaxError: Invalid star expression (1, 4, 1, 5)
+'(*)\n'
+   compile: SyntaxError: Invalid star expression (1, 3, 1, 4)
+"match x:\n    case {**rest, 'k': 1}: pass\n"
+   compile: SyntaxError: double star pattern must be the last (right-most) subpattern in the mapping pattern (2, 13, 2, 17)
+'match x:\n    case {**_}: pass\n'
+   compile: SyntaxError: invalid syntax (2, 13, 2, 14)
+"x = 'a' b 'c'\n"
+   compile: SyntaxError: invalid syntax. Is this intended to be part of the string? (1, 9, 1, 10)
+'[*a if b else c]\n'
+   compile: SyntaxError: invalid starred expression. Did you forget to wrap the conditional expression in parentheses? (1, 2, 1, 16)
+'x = pass if 1 else 2\n'
+   compile: SyntaxError: expected expression before 'if', but statement is given (1, 5, 1, 9)
+'with (a as b:\n    pass\n'
+   compile: SyntaxError: invalid syntax (1, 13, 1, 14)
+'with (a, b:\n    pass\n'
+   compile: SyntaxError: invalid syntax (1, 11, 1, 12)
+'with (a as b) as c:\n    pass\n'
+   compile: SyntaxError: invalid syntax (1, 15, 1, 17)
+'with (yield as x):\n    pass\n'
+   compile: SyntaxError: invalid syntax (1, 13, 1, 15)
+'with (a as b c):\n    pass\n'
+   compile: SyntaxError: invalid syntax. Perhaps you forgot a comma? (1, 12, 1, 15)
+'yield 1\n'
+   compile: SyntaxError: 'yield' outside function (1, 1, 1, 8)
+   ast.parse: ok
+'class C:\n    x = yield\n'
+   compile: SyntaxError: 'yield' outside function (2, 9, 2, 14)
+   ast.parse: ok
+'*a = 1\n'
+   compile: SyntaxError: starred assignment target must be in a list or tuple (1, 1, 1, 3)
+   ast.parse: ok
+'a, *b, *c = d\n'
+   compile: SyntaxError: multiple starred expressions in assignment (1, 1, 1, 10)
+   ast.parse: ok
+'for a, *b, *c in d: pass\n'
+   compile: SyntaxError: multiple starred expressions in assignment (1, 5, 1, 14)
+   ast.parse: ok
+'with a as *b: pass\n'
+   compile: SyntaxError: starred assignment target must be in a list or tuple (1, 11, 1, 13)
+   ast.parse: ok
+'x = *a\n'
+   compile: SyntaxError: can't use starred expression here (1, 5, 1, 7)
+   ast.parse: ok
+'try: pass\nexcept: pass\nexcept E: pass\n'
+   compile: SyntaxError: default 'except:' must be last (2, 1, 2, 13)
+   ast.parse: ok
+'def f():\n    from __future__ import annotations\n'
+   compile: SyntaxError: from __future__ imports must occur at the beginning of the file (2, 5, 2, 39)
+   ast.parse: ok
+'match x:\n    case _: pass\n    case 1: pass\n'
+   compile: SyntaxError: wildcard makes remaining patterns unreachable (2, 10, 2, 11)
+   ast.parse: ok
+'match x:\n    case 1 | a | 2: pass\n'
+   compile: SyntaxError: name capture 'a' makes remaining patterns unreachable (2, 14, 2, 15)
+   ast.parse: ok
+'match x:\n    case [a, *a]: pass\n'
+   compile: SyntaxError: multiple assignments to name 'a' in pattern (2, 14, 2, 16)
+   ast.parse: ok
+'match x:\n    case (a as b) as b: pass\n'
+   compile: SyntaxError: multiple assignments to name 'b' in pattern (2, 10, 2, 23)
+   ast.parse: ok
+'match x:\n    case [a] | [b]: pass\n'
+   compile: SyntaxError: alternative patterns bind different names (2, 10, 2, 19)
+   ast.parse: ok
+'match x:\n    case {1: _, 1.0: _}: pass\n'
+   compile: SyntaxError: mapping pattern checks duplicate key (1.0) (2, 10, 2, 24)
+   ast.parse: ok
+'x = yield\n*a = 1\n'
+   compile: SyntaxError: 'yield' outside function (1, 5, 1, 10)
+   ast.parse: ok
+'*a = *b\n'
+   compile: SyntaxError: can't use starred expression here (1, 6, 1, 8)
+   ast.parse: ok
+Starred(value=IfExp(test=Name(id='b'), body=Name(id='a'), orelse=Name(id='c')))
+TypeError code object requires a closure of exactly length 1
+TypeError closure can only be used when source is a code object
+TypeError cannot use a closure with this code object
+__main__ types
+bytes SyntaxError bytes.py
+PosixPath SyntaxError p.py
+bytearray TypeError expected str, bytes or os.PathLike object, not bytearray
+'x = "\\d"' [('"\\d" is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\\\d"? A raw string is also an option.', 1)]
+'x is 1' [('"is" with \'int\' literal. Did you mean "=="?', 1)]
+'assert (a, b)' [('assertion is always true, perhaps remove parentheses?', 1)]
+'1()' [("'int' object is not callable; perhaps you missed a comma?", 1)]
+--- exit 0

@@ -1,0 +1,62 @@
+got None
+1 2
+[1, 2, 3, 'x', 'y'] {1, 2, 3} {1: 3, 4: 5}
+[1, 2, 3] [1, 2] [1, 'x', 2, 'x']
+0 [3, 4]
+[1, 2]
+{1, 2}
+[1, 2]
+TypeError 'list' object is not a mapping
+TypeError 'list' object is not a mapping
+TypeError Value after ** must be a mapping, not list
+TypeError Value after * must be an iterable, not int
+TypeError 'int' object is not iterable
+TypeError 'int' object is not iterable
+TypeError 'int' object is not a mapping
+TypeError 'int' object is not a mapping
+TypeError Value after ** must be a mapping, not int
+{'k': 7} {'k': 7}
+[0, 0, 1, 1] [0, 0, 1, 1]
+{0, 1} {0: 0, 1: 1}
+[1, 2] [1, 2]
+[1]
+{**a for a in b} {1: 2}
+[*a for a in b] [1, 2]
+(*a for a in b) 
+f((*a for a in b)) 
+SyntaxError cannot use a starred expression in a dictionary key 2
+SyntaxError cannot use dict unpacking in list comprehension 2
+SyntaxError cannot use dict unpacking in generator expression 2
+SyntaxError Generator expression must be parenthesized 6
+SyntaxError invalid starred expression. Did you forget to wrap the conditional expression in parentheses? 2
+{'a': 1, 'empty': 0, 'b': 2}
+{**x if x else y for x in z}
+'[x if x else *y for x in z]' cannot unpack only part of a conditional expression (1, 14, 1, 15)
+'[x if x else *y for x in z]' cannot unpack only part of a conditional expression (1, 14, 1, 15)
+'(x if x else *y)' cannot unpack only part of a conditional expression (1, 14, 1, 15)
+'(x if x else *y)' cannot unpack only part of a conditional expression (1, 14, 1, 15)
+'f(x if x else *y)' cannot unpack only part of a conditional expression (1, 15, 1, 16)
+'f(x if x else *y)' cannot unpack only part of a conditional expression (1, 15, 1, 16)
+'x if x else *y' cannot unpack only part of a conditional expression (1, 13, 1, 14)
+'x if x else *y' cannot unpack only part of a conditional expression (1, 13, 1, 14)
+'{x if x else **y}' cannot use dict unpacking on only part of a conditional expression (1, 14, 1, 16)
+'{x if x else **y}' cannot use dict unpacking on only part of a conditional expression (1, 14, 1, 16)
+'{1: x if x else **y}' cannot use dict unpacking on only part of a conditional expression (1, 17, 1, 19)
+'{1: x if x else **y}' cannot use dict unpacking on only part of a conditional expression (1, 17, 1, 19)
+'{**x if x else y}' invalid double starred expression. Did you forget to wrap the conditional expression in parentheses? (1, 2, 1, 17)
+'{**x if x else y}' invalid double starred expression. Did you forget to wrap the conditional expression in parentheses? (1, 2, 1, 17)
+'{**x if x}' expected 'else' after 'if' expression (1, 4, 1, 10)
+'{**x if x}' expected 'else' after 'if' expression (1, 4, 1, 10)
+'{a: 1, **x if x else y}' invalid syntax (1, 12, 1, 14)
+'{a: 1, **x if x else y}' invalid syntax (1, 12, 1, 14)
+'{**a for a in {1: 2}.items(): b}' cannot use dict unpacking here (1, 2, 1, 4)
+'{**a for a in {1: 2}.items(): b}' cannot use dict unpacking here (1, 2, 1, 4)
+'{**a for a in b, c}' cannot use dict unpacking here (1, 2, 1, 4)
+'{**a for a in b, c}' cannot use dict unpacking here (1, 2, 1, 4)
+'{**a: b}' cannot use dict unpacking in a dictionary key (1, 2, 1, 5)
+'{**a: b}' cannot use dict unpacking in a dictionary key (1, 2, 1, 5)
+'a = x if x else *y' cannot unpack only part of a conditional expression (1, 17, 1, 18)
+'a = x if x else *y' cannot unpack only part of a conditional expression (1, 17, 1, 18)
+'x = 1 if 2 else pass' expected expression after 'else', but statement is given (1, 17, 1, 21)
+'x = 1 if 2 else pass' expected expression after 'else', but statement is given (1, 17, 1, 21)
+--- exit 0

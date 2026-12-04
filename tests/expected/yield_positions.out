@@ -1,0 +1,63 @@
+chained ['a', 'b', 'c', ('return', (True, True))]
+match-pair ['subject', ('guard', 1), ('return', ('pair', 1, 2))]
+match-map ['subject', 'limit', ('return', ('map', 9))]
+match-other ['subject', 'limit', ('return', 'other')]
+del ['key', 'start', 'stop', ('return', ({'a': 1, 'c': 3}, [10, 40]))]
+decorator
+default
+kwdefault
+base
+meta
+lambda default
+nested ('via yield', (1, 2), 'Base0', 'type', 42)
+  sent into except*: None
+['before', ('value', ['v']), ('type', ['t']), 'finally', 'after']
+  sent into except*: hello
+before ('value', ['v']) ('type', ['t'])
+finally after
+star done
+star_unhandled 1
+star_unhandled handled KeyError
+left over: (OSError('o'),)
+KeyError('inner')
+outside: None
+KeyError('inner')
+base first iterable ([0, 3, 6, 9], [0, 6], {'t0': 3})
+[(yield) for x in y] -> 'yield' inside list comprehension
+{(yield) for x in y} -> 'yield' inside set comprehension
+{x: (yield) for x in y} -> 'yield' inside dict comprehension
+((yield) for x in y) -> 'yield' inside generator expression
+[x for x in y if (yield from z)] -> 'yield' inside list comprehension
+compiles: [x for x in (yield)]
+compiles: [lambda: (yield) for x in y]
+[{(yield) for a in b} for x in y] -> 'yield' inside set comprehension
+first iterable evaluated at once
+condition evaluated lazily
+  finally ran
+closed False False
+  finally ran
+throw re-raised thrown
+[True, 'generator already executing']
+PEP 479: generator raised StopIteration | cause: StopIteration('inside')
+sub1 ('sub got', 'x') ('sub caught', "'k'")
+('outer got', 'sub result')
+[259, (261, 'where'), '<module>']
+(True, ('pair', 1, 2), {'j': 2}, [0, 1, 4, 9], [0, 2, 4], {0: 0, 1: 10, 2: 20}, [0, 1, 2], [[], [0], [0, 1]], [0, 1, 2], 1)
+first
+('got', 'sent')
+('caught', "'ag'")
+  agen2 finally
+exhausted after aclose
+legacy-step
+('legacy', 'resumed')
+379 closing {}
+382 ['x']
+7
+None None
+framed framed
+None
+caught KeyError('bad')
+lambda default ['default', 'kwdefault', ('return', ((1, 2), 2))]
+legacy-step
+lambda await default ('legacy', 'lambda resumed')
+--- exit 0

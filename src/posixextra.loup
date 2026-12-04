@@ -1,0 +1,1237 @@
+@mode(host.native)
+
+## The C library calls behind loup-python's pwd, grp, termios, mmap,
+## syslog and the rest of posix (posix_spawn, wait4, waitid, statvfs, the
+## *at() calls for dir_fd, ...), reached from Python through one native,
+## _os.ccall(name, *args) (Builtins.osCall). Each call takes its arguments
+## as ints and byte strings (in two lists, each in order) and gives back a
+## CallResult: errno (0 on success; -1 where noted), ints and byte strings,
+## which the Python side (lib/pwd.py, lib/termios.py, ...) unpacks and turns
+## into CPython's results and errors. The C structures are read and written
+## through PosixNative's scratch file (usersguide/loup-notes.md #26), with
+## Darwin's layouts (arm64).
+
+from posixnative import (PosixNative, le16, le32, les32, le64, le64Bytes, pushU32, statFields);
+from gil import (gilRelease, gilReacquire);
+
+@symbol("getpwnam") extern native "c" func cGetpwnam(name: string): int;
+@symbol("getpwuid") extern native "c" func cGetpwuid(uid: int32): int;
+@symbol("setpwent") extern native "c" func cSetpwent(): void;
+@symbol("getpwent") extern native "c" func cGetpwent(): int;
+@symbol("endpwent") extern native "c" func cEndpwent(): void;
+@symbol("getgrnam") extern native "c" func cGetgrnam(name: string): int;
+@symbol("getgrgid") extern native "c" func cGetgrgid(gid: int32): int;
+@symbol("setgrent") extern native "c" func cSetgrent(): void;
+@symbol("getgrent") extern native "c" func cGetgrent(): int;
+@symbol("endgrent") extern native "c" func cEndgrent(): void;
+@symbol("tcgetattr") extern native "c" func cTcgetattr(fd: int32, t: int): int32;
+@symbol("tcsetattr") extern native "c" func cTcsetattr(fd: int32, when: int32, t: int): int32;
+@symbol("tcsendbreak") extern native "c" func cTcsendbreak(fd: int32, duration: int32): int32;
+@symbol("tcdrain") extern native "c" func cTcdrain(fd: int32): int32;
+@symbol("tcflush") extern native "c" func cTcflush(fd: int32, queue: int32): int32;
+@symbol("tcflow") extern native "c" func cTcflow(fd: int32, action: int32): int32;
+@symbol("openpty") extern native "c" func cOpenpty(master: int, slave: int, name: int, t: int, w: int): int32;
+@symbol("login_tty") extern native "c" func cLoginTty(fd: int32): int32;
+@symbol("ttyname") extern native "c" func cTtyname(fd: int32): int;
+@symbol("posix_openpt") extern native "c" func cPosixOpenpt(flags: int32): int32;
+@symbol("grantpt") extern native "c" func cGrantpt(fd: int32): int32;
+@symbol("unlockpt") extern native "c" func cUnlockpt(fd: int32): int32;
+@symbol("ptsname") extern native "c" func cPtsname(fd: int32): int;
+@symbol("mmap") extern native "c" func cMmap(addr: int, n: int, prot: int32, flags: int32, fd: int32, off: int): int;
+@symbol("munmap") extern native "c" func cMunmap(addr: int, n: int): int32;
+@symbol("msync") extern native "c" func cMsync(addr: int, n: int, flags: int32): int32;
+@symbol("madvise") extern native "c" func cMadvise(addr: int, n: int, advice: int32): int32;
+@symbol("memmove") extern native "c" func cMemmove(dst: int, src: int, n: int): int;
+@symbol("openlog") extern native "c" func cOpenlog(ident: int, option: int32, facility: int32): void;
+# syslog() is variadic: the message goes as the ninth argument, which
+# Darwin arm64 passes on the stack where va_arg reads it
+# (usersguide/loup-notes.md #30), after the "%s" format.
+@symbol("syslog") extern native "c" func cSyslog(priority: int32, fmt: string, u2: int, u3: int, u4: int, u5: int,
+    u6: int, u7: int, msg: int): void;
+@symbol("closelog") extern native "c" func cCloselog(): void;
+@symbol("setlogmask") extern native "c" func cSetlogmask(mask: int32): int32;
+@symbol("alarm") extern native "c" func cAlarm(secs: int32): int32;
+@symbol("pause") extern native "c" func cPause(): int32;
+@symbol("setitimer") extern native "c" func cSetitimer(which: int32, value: int, old: int): int32;
+@symbol("getitimer") extern native "c" func cGetitimer(which: int32, value: int): int32;
+@symbol("siginterrupt") extern native "c" func cSiginterrupt(sig: int32, flag: int32): int32;
+@symbol("sigpending") extern native "c" func cSigpendingSet(set: int): int32;
+@symbol("sigwait") extern native "c" func cSigwait(set: int, sig: int): int32;
+@symbol("wait4") extern native "c" func cWait4(pid: int32, status: int, options: int32, ru: int): int32;
+@symbol("waitid") extern native "c" func cWaitid(idtype: int32, id: int32, info: int, options: int32): int32;
+@symbol("nice") extern native "c" func cNice(incr: int32): int32;
+@symbol("getpriority") extern native "c" func cGetpriority(which: int32, who: int32): int32;
+@symbol("setpriority") extern native "c" func cSetpriority(which: int32, who: int32, prio: int32): int32;
+@symbol("sendfile") extern native "c" func cSendfile(fd: int32, s: int32, off: int, len: int, hdtr: int, flags: int32): int32;
+@symbol("chflags") extern native "c" func cChflags(path: string, flags: int32): int32;
+@symbol("lchflags") extern native "c" func cLchflags(path: string, flags: int32): int32;
+@symbol("fchownat") extern native "c" func cFchownat(dirFd: int32, path: string, uid: int32, gid: int32, flag: int32): int32;
+@symbol("fchown") extern native "c" func cFchown(fd: int32, uid: int32, gid: int32): int32;
+@symbol("lchown") extern native "c" func cLchown(path: string, uid: int32, gid: int32): int32;
+@symbol("statvfs") extern native "c" func cStatvfs(path: string, buf: int): int32;
+@symbol("fstatvfs") extern native "c" func cFstatvfs(fd: int32, buf: int): int32;
+@symbol("fstatat") extern native "c" func cFstatat(dirFd: int32, path: string, buf: int, flag: int32): int32;
+@symbol("faccessat") extern native "c" func cFaccessat(dirFd: int32, path: string, mode: int32, flag: int32): int32;
+@symbol("fchmodat") extern native "c" func cFchmodat(dirFd: int32, path: string, mode: int32, flag: int32): int32;
+@symbol("lchmod") extern native "c" func cLchmod(path: string, mode: int32): int32;
+@symbol("mkdirat") extern native "c" func cMkdirat(dirFd: int32, path: string, mode: int32): int32;
+@symbol("mkfifoat") extern native "c" func cMkfifoat(dirFd: int32, path: string, mode: int32): int32;
+@symbol("mknodat") extern native "c" func cMknodat(dirFd: int32, path: string, mode: int32, dev: int32): int32;
+# openat() is variadic: the mode goes as the ninth argument (see syslog).
+@symbol("openat") extern native "c" func cOpenat(dirFd: int32, path: string, flags: int32, u3: int, u4: int, u5: int,
+    u6: int, u7: int, mode: int): int32;
+@symbol("readlinkat") extern native "c" func cReadlinkat(dirFd: int32, path: string, buf: int, n: int): int;
+@symbol("renameat") extern native "c" func cRenameatX(srcDir: int32, src: string, dstDir: int32, dst: string): int32;
+@symbol("symlinkat") extern native "c" func cSymlinkat(target: string, dirFd: int32, path: string): int32;
+@symbol("unlinkat") extern native "c" func cUnlinkat(dirFd: int32, path: string, flag: int32): int32;
+@symbol("linkat") extern native "c" func cLinkat(srcDir: int32, src: string, dstDir: int32, dst: string, flag: int32): int32;
+@symbol("utimensat") extern native "c" func cUtimensatX(dirFd: int32, path: string, times: int, flags: int32): int32;
+@symbol("futimens") extern native "c" func cFutimens(fd: int32, times: int): int32;
+@symbol("fchdir") extern native "c" func cFchdir(fd: int32): int32;
+@symbol("pathconf") extern native "c" func cPathconf(path: string, name: int32): int;
+@symbol("fpathconf") extern native "c" func cFpathconf(fd: int32, name: int32): int;
+@symbol("getloadavg") extern native "c" func cGetloadavg(out: int, n: int32): int32;
+@symbol("posix_spawn") extern native "c" func cPosixSpawn(pid: int, path: int, actions: int, attr: int, argv: int, envp: int): int32;
+@symbol("posix_spawnp") extern native "c" func cPosixSpawnp(pid: int, path: int, actions: int, attr: int, argv: int, envp: int): int32;
+@symbol("posix_spawn_file_actions_init") extern native "c" func cSpawnActionsInit(fa: int): int32;
+@symbol("posix_spawn_file_actions_destroy") extern native "c" func cSpawnActionsDestroy(fa: int): int32;
+@symbol("posix_spawn_file_actions_addopen") extern native "c" func cSpawnAddOpen(fa: int, fd: int32, path: int, flags: int32, mode: int32): int32;
+@symbol("posix_spawn_file_actions_addclose") extern native "c" func cSpawnAddClose(fa: int, fd: int32): int32;
+@symbol("posix_spawn_file_actions_adddup2") extern native "c" func cSpawnAddDup2(fa: int, fd: int32, fd2: int32): int32;
+@symbol("posix_spawnattr_init") extern native "c" func cSpawnAttrInit(attr: int): int32;
+@symbol("posix_spawnattr_destroy") extern native "c" func cSpawnAttrDestroy(attr: int): int32;
+@symbol("posix_spawnattr_setflags") extern native "c" func cSpawnAttrSetFlags(attr: int, flags: int32): int32;
+@symbol("posix_spawnattr_setpgroup") extern native "c" func cSpawnAttrSetPgroup(attr: int, pgroup: int32): int32;
+@symbol("posix_spawnattr_setsigmask") extern native "c" func cSpawnAttrSetSigmask(attr: int, mask: int): int32;
+@symbol("posix_spawnattr_setsigdefault") extern native "c" func cSpawnAttrSetSigdefault(attr: int, mask: int): int32;
+@symbol("free") extern native "c" func cFreeX(p: int): void;
+@symbol("getgroups") extern native "c" func cGetgroups(n: int32, list: int): int32;
+@symbol("setgroups") extern native "c" func cSetgroups(n: int32, list: int): int32;
+@symbol("getgrouplist") extern native "c" func cGetgrouplist(user: string, base: int32, groups: int, n: int): int32;
+@symbol("initgroups") extern native "c" func cInitgroups(user: string, base: int32): int32;
+@symbol("setuid") extern native "c" func cSetuid(id: int32): int32;
+@symbol("setgid") extern native "c" func cSetgid(id: int32): int32;
+@symbol("seteuid") extern native "c" func cSeteuid(id: int32): int32;
+@symbol("setegid") extern native "c" func cSetegid(id: int32): int32;
+@symbol("setreuid") extern native "c" func cSetreuid(r: int32, e: int32): int32;
+@symbol("setregid") extern native "c" func cSetregid(r: int32, e: int32): int32;
+@symbol("sysconf") extern native "c" func cSysconf(name: int32): int;
+@symbol("confstr") extern native "c" func cConfstr(name: int32, buf: int, n: int): int;
+@symbol("sync") extern native "c" func cSync(): void;
+@symbol("getlogin") extern native "c" func cGetlogin(): int;
+@symbol("tcgetpgrp") extern native "c" func cTcgetpgrp(fd: int32): int32;
+@symbol("tcsetpgrp") extern native "c" func cTcsetpgrp(fd: int32, pgid: int32): int32;
+@symbol("sched_yield") extern native "c" func cSchedYield(): int32;
+@symbol("sched_get_priority_min") extern native "c" func cSchedPriorityMin(policy: int32): int32;
+@symbol("sched_get_priority_max") extern native "c" func cSchedPriorityMax(policy: int32): int32;
+@symbol("lockf") extern native "c" func cLockf(fd: int32, cmd: int32, size: int): int32;
+@symbol("chroot") extern native "c" func cChroot(path: string): int32;
+@symbol("abort") extern native "c" func cAbort(): void;
+
+## Darwin's AT_FDCWD.
+const AT_FDCWD: int = -2;
+## errno values this module returns itself.
+const EIO: int = 5;
+const ENOMEM: int = 12;
+const EINVAL: int = 22;
+const ENOSYS: int = 78;
+## posix_spawnattr_setflags() flags.
+const SPAWN_RESETIDS: int = 1;
+const SPAWN_SETPGROUP: int = 2;
+const SPAWN_SETSIGDEF: int = 4;
+const SPAWN_SETSIGMASK: int = 8;
+const SPAWN_SETSID: int = 1024;
+
+## What a call gives back: errno (0 for success), and its results.
+pub class CallResult {
+    pub var err: int = 0;
+    pub var ints: list[int] = [];
+    pub var blobs: list[bytes] = [];
+
+    new() {}
+}
+
+## An int argument as a C int: an unsigned 32-bit value (a uid_t, a
+## gid_t, a flag word) keeps its bits; a value that fits neither is -1
+## (an invalid descriptor or id), since `as int32` stops the program on
+## overflow.
+func c32(v: int): int32 {
+    if (v >= -2147483648 and v <= 2147483647) {
+        return v as int32;
+    }
+    if (v > 2147483647 and v <= 4294967295) {
+        return (v - 4294967296) as int32;
+    }
+    return -1 as int32;
+}
+
+## A result that is only errno.
+func failed(code: int): CallResult {
+    let r = CallResult();
+    safe {
+        r.err = code;
+    }
+    return r;
+}
+
+## The bytes of s, NUL-terminated, as a list of ints.
+func cstr(s: bytes): list[int] {
+    var out: list[int] = [];
+    var i = 0;
+    let n = s.length();
+    while (i < n) {
+        out.push(s[i]);
+        i += 1;
+    }
+    out.push(0);
+    return out;
+}
+
+## Appends v as 8 little-endian bytes.
+func push64(edits out: list[int], v: int): void {
+    for (x in le64Bytes(v)) {
+        out.push(x);
+    }
+}
+
+pub class PosixExtra {
+    ## A copy of openlog()'s ident in C memory (syslog keeps the pointer).
+    var logIdent: int = 0;
+
+    new() {}
+
+    ## Runs the call named name (see the module's notes). Unknown names and
+    ## a missing C library give ENOSYS.
+    pub safe modifier func call(pn: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var p = pn;
+        if (!p.available()) {
+            return failed(ENOSYS);
+        }
+        let head = name.slice(0, 2);
+        if (head == "pw" or head == "gr") {
+            return this.callUsers(edits: p, name, ints, blobs);
+        }
+        if (head == "tc" or head == "pt") {
+            return this.callTerminal(edits: p, name, ints, blobs);
+        }
+        if (head == "mm" or head == "sl") {
+            return this.callMemory(edits: p, name, ints, blobs);
+        }
+        if (head == "sg") {
+            return this.callSignal(edits: p, name, ints, blobs);
+        }
+        if (head == "sp") {
+            return this.spawn(edits: p, ints, blobs);
+        }
+        if (head == "at") {
+            return this.callAt(edits: p, name, ints, blobs);
+        }
+        return this.callPosix(edits: p, name, ints, blobs);
+    }
+
+    # ------------------------------------------------------------ pwd and grp
+
+    ## The text of the C string at ptr (empty for NULL).
+    safe func text(edits p: PosixNative, ptr: int): bytes {
+        if (ptr == 0) {
+            return bytesFromInts([]);
+        }
+        let n = cStrlenX(ptr);
+        return p.read(ptr, n);
+    }
+
+    ## Appends a struct passwd: pw_name, pw_passwd, pw_gecos, pw_dir and
+    ## pw_shell to blobs, pw_uid and pw_gid to ints.
+    safe func pushPasswd(edits p: PosixNative, at: int, edits r: CallResult): void {
+        let b = p.read(at, 72);
+        safe {
+            r.ints.push(le32(b, 16));
+            r.ints.push(le32(b, 20));
+            r.blobs.push(this.text(edits: p, le64(b, 0)));
+            r.blobs.push(this.text(edits: p, le64(b, 8)));
+            r.blobs.push(this.text(edits: p, le64(b, 40)));
+            r.blobs.push(this.text(edits: p, le64(b, 48)));
+            r.blobs.push(this.text(edits: p, le64(b, 56)));
+        }
+    }
+
+    ## Appends a struct group: gr_gid and the member count to ints, gr_name,
+    ## gr_passwd and each member to blobs.
+    safe func pushGroup(edits p: PosixNative, at: int, edits r: CallResult): void {
+        let b = p.read(at, 32);
+        var members: list[bytes] = [];
+        var m = le64(b, 24);
+        if (m != 0) {
+            while (true) {
+                let ptr = le64(p.read(m, 8), 0);
+                if (ptr == 0) {
+                    break;
+                }
+                members.push(this.text(edits: p, ptr));
+                m += 8;
+            }
+        }
+        safe {
+            r.ints.push(le32(b, 16));
+            r.ints.push(members.len());
+            r.blobs.push(this.text(edits: p, le64(b, 0)));
+            r.blobs.push(this.text(edits: p, le64(b, 8)));
+            for (x in members) {
+                r.blobs.push(x);
+            }
+        }
+    }
+
+    ## pwgetnam(name), pwgetuid(uid), pwall(), grgetnam(name),
+    ## grgetgid(gid), grall(): the entries, or errno -1 when there is none.
+    safe modifier func callUsers(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        if (name == "pwgetnam" or name == "pwgetuid") {
+            let at = if (name == "pwgetnam") { cGetpwnam(blobs[0].decode()) } else { cGetpwuid(c32(ints[0])) };
+            if (at == 0) {
+                return failed(-1);
+            }
+            this.pushPasswd(edits: p, at, edits: r);
+            return r;
+        }
+        if (name == "pwall") {
+            cSetpwent();
+            while (true) {
+                let at = cGetpwent();
+                if (at == 0) {
+                    break;
+                }
+                this.pushPasswd(edits: p, at, edits: r);
+            }
+            cEndpwent();
+            return r;
+        }
+        if (name == "grgetnam" or name == "grgetgid") {
+            let at = if (name == "grgetnam") { cGetgrnam(blobs[0].decode()) } else { cGetgrgid(c32(ints[0])) };
+            if (at == 0) {
+                return failed(-1);
+            }
+            this.pushGroup(edits: p, at, edits: r);
+            return r;
+        }
+        if (name == "grall") {
+            cSetgrent();
+            while (true) {
+                let at = cGetgrent();
+                if (at == 0) {
+                    break;
+                }
+                this.pushGroup(edits: p, at, edits: r);
+            }
+            cEndgrent();
+            return r;
+        }
+        return failed(ENOSYS);
+    }
+
+    # ------------------------------------------------------------ terminals
+
+    ## tcgetattr(fd): iflag, oflag, cflag, lflag, ispeed, ospeed and the
+    ## c_cc bytes (Darwin's struct termios: four 8-byte flags, 20 c_cc
+    ## bytes at 32, the speeds at 56 and 64). tcsetattr(fd, when, iflag,
+    ## oflag, cflag, lflag, ispeed, ospeed; cc). tcsendbreak(fd, duration),
+    ## tcdrain(fd), tcflush(fd, queue), tcflow(fd, action). ptopen() (the
+    ## master and slave of a new pseudo-terminal, both close-on-exec),
+    ## ptlogin(fd) (login_tty), ptttyname(fd), ptopenpt(flags),
+    ## ptgrant(fd), ptunlock(fd), ptsname(fd).
+    safe modifier func callTerminal(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        let buf = p.bufFor(128);
+        if (name == "tcgetattr") {
+            if ((cTcgetattr(c32(ints[0]), buf) as int) < 0) {
+                return failed(p.errno());
+            }
+            let b = p.read(buf, 72);
+            safe {
+                r.ints = [le64(b, 0), le64(b, 8), le64(b, 16), le64(b, 24), le64(b, 56), le64(b, 64)];
+                r.blobs = [b.slice(32, 52)];
+            }
+            return r;
+        }
+        if (name == "tcsetattr") {
+            # As CPython: the current settings first, for fields Python does
+            # not set.
+            if ((cTcgetattr(c32(ints[0]), buf) as int) < 0) {
+                return failed(p.errno());
+            }
+            let old = p.read(buf, 72);
+            var data: list[int] = [];
+            var k = 2;
+            while (k < 6) {
+                push64(edits: data, ints[k]);
+                k += 1;
+            }
+            let cc = blobs[0];
+            var i = 0;
+            while (i < 20) {
+                data.push(if (i < cc.length()) { cc[i] } else { old[32 + i] });
+                i += 1;
+            }
+            while (i < 24) {
+                data.push(old[32 + i]);
+                i += 1;
+            }
+            push64(edits: data, ints[6]);
+            push64(edits: data, ints[7]);
+            if (!p.poke(buf, bytesFromInts(data))) {
+                return failed(EIO);
+            }
+            if ((cTcsetattr(c32(ints[0]), c32(ints[1]), buf) as int) < 0) {
+                return failed(p.errno());
+            }
+            return r;
+        }
+        if (name == "ptopen") {
+            if ((cOpenpty(buf, buf + 4, 0, 0, 0) as int) < 0) {
+                return failed(p.errno());
+            }
+            let b = p.read(buf, 8);
+            let m = les32(b, 0);
+            let s = les32(b, 4);
+            let c1 = p.setInheritable(m, false);
+            let c2 = p.setInheritable(s, false);
+            safe {
+                r.ints = [m, s];
+            }
+            return r;
+        }
+        if (name == "ptttyname" or name == "ptsname") {
+            let at = if (name == "ptsname") { cPtsname(c32(ints[0])) } else { cTtyname(c32(ints[0])) };
+            if (at == 0) {
+                return failed(p.errno());
+            }
+            safe {
+                r.blobs = [this.text(edits: p, at)];
+            }
+            return r;
+        }
+        var rc = 0;
+        let fd = c32(ints[0]);
+        if (name == "tcsendbreak") {
+            rc = cTcsendbreak(fd, c32(ints[1])) as int;
+        } else if (name == "tcdrain") {
+            rc = cTcdrain(fd) as int;
+        } else if (name == "tcflush") {
+            rc = cTcflush(fd, c32(ints[1])) as int;
+        } else if (name == "tcflow") {
+            rc = cTcflow(fd, c32(ints[1])) as int;
+        } else if (name == "ptlogin") {
+            rc = cLoginTty(fd) as int;
+        } else if (name == "ptopenpt") {
+            rc = cPosixOpenpt(fd) as int;
+        } else if (name == "ptgrant") {
+            rc = cGrantpt(fd) as int;
+        } else if (name == "ptunlock") {
+            rc = cUnlockpt(fd) as int;
+        } else {
+            return failed(ENOSYS);
+        }
+        if (rc < 0) {
+            return failed(p.errno());
+        }
+        safe {
+            r.ints = [rc];
+        }
+        return r;
+    }
+
+    # ------------------------------------------------------------ mmap and syslog
+
+    ## mmmap(length, prot, flags, fd, offset): the address. mmunmap(addr,
+    ## length), mmsync(addr, length, flags), mmadvise(addr, length,
+    ## advice), mmread(addr, n): the bytes, mmwrite(addr; data),
+    ## mmmove(dst, src, n). slopen(option, facility, has ident; ident),
+    ## sllog(priority; message), slclose(), slmask(mask): the old mask.
+    safe modifier func callMemory(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        if (name == "mmread") {
+            safe {
+                r.blobs = [p.read(ints[0], ints[1])];
+            }
+            return r;
+        }
+        if (name == "mmwrite") {
+            if (!p.poke(ints[0], blobs[0])) {
+                return failed(EIO);
+            }
+            return r;
+        }
+        if (name == "mmmove") {
+            let x = cMemmove(ints[0], ints[1], ints[2]);
+            return r;
+        }
+        if (name == "mmmap") {
+            let at = cMmap(0, ints[0], c32(ints[1]), c32(ints[2]), c32(ints[3]), ints[4]);
+            if (at == -1) {
+                return failed(p.errno());
+            }
+            safe {
+                r.ints = [at];
+            }
+            return r;
+        }
+        var rc = 0;
+        if (name == "mmunmap") {
+            rc = cMunmap(ints[0], ints[1]) as int;
+        } else if (name == "mmsync") {
+            rc = cMsync(ints[0], ints[1], c32(ints[2])) as int;
+        } else if (name == "mmadvise") {
+            rc = cMadvise(ints[0], ints[1], c32(ints[2])) as int;
+        } else if (name == "slopen") {
+            var ident = 0;
+            if (ints[2] != 0) {
+                let (block, ptrs) = p.charArray([blobs[0]]);
+                if (block == 0) {
+                    return failed(ENOMEM);
+                }
+                ident = ptrs[0];
+                cOpenlog(ident, c32(ints[0]), c32(ints[1]));
+                # syslog keeps the pointer: the old copy goes only now.
+                p.release(this.logIdent);
+                this.logIdent = block;
+            } else {
+                cOpenlog(0, c32(ints[0]), c32(ints[1]));
+            }
+            return r;
+        } else if (name == "sllog") {
+            let (block, ptrs) = p.charArray([blobs[0]]);
+            if (block == 0) {
+                return failed(ENOMEM);
+            }
+            cSyslog(c32(ints[0]), "%s", 0, 0, 0, 0, 0, 0, ptrs[0]);
+            p.release(block);
+            return r;
+        } else if (name == "slclose") {
+            cCloselog();
+            p.release(this.logIdent);
+            this.logIdent = 0;
+            return r;
+        } else if (name == "slmask") {
+            safe {
+                r.ints = [cSetlogmask(c32(ints[0])) as int];
+            }
+            return r;
+        } else {
+            return failed(ENOSYS);
+        }
+        if (rc < 0) {
+            return failed(p.errno());
+        }
+        return r;
+    }
+
+    # ------------------------------------------------------------ signals
+
+    ## sgalarm(seconds): the seconds left of the previous alarm.
+    ## sgpause(). sgsetitimer(which, sec, usec, interval sec, interval
+    ## usec) and sggetitimer(which): the old timer, as the same four
+    ## numbers. sginterrupt(sig, flag). sgpending(): the pending signals'
+    ## bits. sgwait(bits): the signal sigwait() took.
+    safe modifier func callSignal(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        let buf = p.bufFor(128);
+        if (name == "sgalarm") {
+            safe {
+                r.ints = [(cAlarm(c32(ints[0])) as int) & 4294967295];
+            }
+            return r;
+        }
+        if (name == "sgpause") {
+            let held = gilRelease();
+            let x = cPause();
+            gilReacquire(held);
+            return r;
+        }
+        if (name == "sgsetitimer" or name == "sggetitimer") {
+            var rc = 0;
+            if (name == "sgsetitimer") {
+                # struct itimerval: it_interval, then it_value (each a
+                # struct timeval: tv_sec 8 bytes, tv_usec 4 and padding).
+                var data: list[int] = [];
+                push64(edits: data, ints[3]);
+                push64(edits: data, ints[4]);
+                push64(edits: data, ints[1]);
+                push64(edits: data, ints[2]);
+                if (!p.poke(buf, bytesFromInts(data))) {
+                    return failed(EIO);
+                }
+                rc = cSetitimer(c32(ints[0]), buf, buf + 32) as int;
+            } else {
+                rc = cGetitimer(c32(ints[0]), buf + 32) as int;
+            }
+            if (rc < 0) {
+                return failed(p.errno());
+            }
+            let b = p.read(buf + 32, 32);
+            safe {
+                r.ints = [le64(b, 16), les32(b, 24), le64(b, 0), les32(b, 8)];
+            }
+            return r;
+        }
+        if (name == "sginterrupt") {
+            if ((cSiginterrupt(c32(ints[0]), c32(ints[1])) as int) < 0) {
+                return failed(p.errno());
+            }
+            return r;
+        }
+        if (name == "sgpending") {
+            if ((cSigpendingSet(buf) as int) < 0) {
+                return failed(p.errno());
+            }
+            safe {
+                r.ints = [le32(p.read(buf, 4), 0)];
+            }
+            return r;
+        }
+        if (name == "sgwait") {
+            var data: list[int] = [];
+            pushU32(edits: data, ints[0]);
+            let wb = p.callBuf(16);
+            if (!p.poke(wb, bytesFromInts(data))) {
+                p.callDone(wb);
+                return failed(EIO);
+            }
+            let held = gilRelease();
+            let rc = cSigwait(wb, wb + 4) as int;
+            gilReacquire(held);
+            if (rc != 0) {
+                p.callDone(wb);
+                return failed(rc);
+            }
+            let got = les32(p.read(wb + 4, 4), 0);
+            p.callDone(wb);
+            safe {
+                r.ints = [got];
+            }
+            return r;
+        }
+        return failed(ENOSYS);
+    }
+
+    # ------------------------------------------------------------ posix
+
+    ## wait4(pid, options): pid, status and the struct rusage (two
+    ## timevals, then 14 longs) as getrusage gives it. waitid(idtype, id,
+    ## options): the return value, si_pid, si_uid, si_signo, si_status and
+    ## si_code. nice(incr), getpriority(which, who), setpriority(which,
+    ## who, prio). sendfile(fd, socket, offset, count, flags, header count,
+    ## trailer count; headers..., trailers...): the bytes sent (and errno,
+    ## which may be EAGAIN or EINTR after a partial send). statvfs(; path),
+    ## fstatvfs(fd): Darwin's struct statvfs's 11 fields. chflags(flags,
+    ## follow; path), fchown(fd, uid, gid), lchown(uid, gid; path),
+    ## fchdir(fd), pathconf(name; path), fpathconf(fd, name),
+    ## getloadavg().
+    safe modifier func callPosix(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        let buf = p.bufFor(256);
+        if (name == "wait4") {
+            let wb = p.callBuf(256);
+            let held = gilRelease();
+            let pid = cWait4(c32(ints[0]), wb, c32(ints[1]), wb + 8) as int;
+            gilReacquire(held);
+            if (pid < 0) {
+                let e = p.errno();
+                p.callDone(wb);
+                return failed(e);
+            }
+            let b = p.read(wb, 8 + 144);
+            p.callDone(wb);
+            var out = [pid, if (pid == 0) { 0 } else { les32(b, 0) }, le64(b, 8), les32(b, 16), le64(b, 24), les32(b, 32)];
+            var at = 40;
+            while (at < 152) {
+                out.push(le64(b, at));
+                at += 8;
+            }
+            safe {
+                r.ints = out;
+            }
+            return r;
+        }
+        if (name == "waitid") {
+            # siginfo_t: si_signo 0, si_errno 4, si_code 8, si_pid 12,
+            # si_uid 16, si_status 20 (104 bytes); zeroed first, so that a
+            # WNOHANG call that finds nothing reads si_pid 0.
+            var zero: list[int] = [];
+            var i = 0;
+            while (i < 104) {
+                zero.push(0);
+                i += 1;
+            }
+            let wb = p.callBuf(256);
+            if (!p.poke(wb, bytesFromInts(zero))) {
+                p.callDone(wb);
+                return failed(EIO);
+            }
+            let held = gilRelease();
+            let rc = cWaitid(c32(ints[0]), c32(ints[1]), wb, c32(ints[2])) as int;
+            gilReacquire(held);
+            if (rc < 0) {
+                let e = p.errno();
+                p.callDone(wb);
+                return failed(e);
+            }
+            let b = p.read(wb, 24);
+            p.callDone(wb);
+            safe {
+                r.ints = [rc, les32(b, 12), le32(b, 16), les32(b, 0), les32(b, 20), les32(b, 8)];
+            }
+            return r;
+        }
+        if (name == "nice") {
+            # nice() returns -1 both as a value and for an error: errno
+            # tells them apart (cleared first).
+            let z = p.poke(cErrorX(), bytesFromInts([0, 0, 0, 0]));
+            let v = cNice(c32(ints[0])) as int;
+            if (v == -1) {
+                let e = p.errno();
+                if (e != 0) {
+                    return failed(e);
+                }
+            }
+            safe {
+                r.ints = [v];
+            }
+            return r;
+        }
+        if (name == "getpriority") {
+            let z = p.poke(cErrorX(), bytesFromInts([0, 0, 0, 0]));
+            let v = cGetpriority(c32(ints[0]), c32(ints[1])) as int;
+            if (v == -1) {
+                let e = p.errno();
+                if (e != 0) {
+                    return failed(e);
+                }
+            }
+            safe {
+                r.ints = [v];
+            }
+            return r;
+        }
+        if (name == "sendfile") {
+            return this.sendFile(edits: p, ints, blobs);
+        }
+        if (name == "statvfs" or name == "fstatvfs") {
+            let rc = if (name == "statvfs") { cStatvfs(blobs[0].decode(), buf) as int } else { cFstatvfs(c32(ints[0]), buf) as int };
+            if (rc < 0) {
+                return failed(p.errno());
+            }
+            # Darwin's struct statvfs: f_bsize 0, f_frsize 8 (longs),
+            # f_blocks 16, f_bfree 20, f_bavail 24, f_files 28, f_ffree 32,
+            # f_favail 36 (32-bit), f_fsid 40, f_flag 48, f_namemax 56.
+            let b = p.read(buf, 64);
+            safe {
+                r.ints = [le64(b, 0), le64(b, 8), le32(b, 16), le32(b, 20), le32(b, 24), le32(b, 28), le32(b, 32),
+                    le32(b, 36), le64(b, 48), le64(b, 56), le64(b, 40)];
+            }
+            return r;
+        }
+        if (name == "pathconf" or name == "fpathconf") {
+            let z = p.poke(cErrorX(), bytesFromInts([0, 0, 0, 0]));
+            let v = if (name == "pathconf") { cPathconf(blobs[0].decode(), c32(ints[0])) } else { cFpathconf(c32(ints[0]), c32(ints[1])) };
+            if (v == -1) {
+                let e = p.errno();
+                if (e != 0) {
+                    return failed(e);
+                }
+            }
+            safe {
+                r.ints = [v];
+            }
+            return r;
+        }
+        if (name == "getloadavg") {
+            let n = cGetloadavg(buf, 3 as int32) as int;
+            if (n != 3) {
+                return failed(-1);
+            }
+            safe {
+                r.blobs = [p.read(buf, 24)];
+            }
+            return r;
+        }
+        if (name == "getgroups") {
+            # getgroups(0, NULL) gives the count (Darwin may have more than
+            # NGROUPS_MAX), then the gid_t (32-bit) array.
+            let n = cGetgroups(0 as int32, 0) as int;
+            if (n < 0) {
+                return failed(p.errno());
+            }
+            let gbuf = p.bufFor(4 * n + 4);
+            let got = cGetgroups(n as int32, gbuf) as int;
+            if (got < 0) {
+                return failed(p.errno());
+            }
+            let b = p.read(gbuf, 4 * got);
+            var out: list[int] = [];
+            var i = 0;
+            while (i < got) {
+                out.push(le32(b, 4 * i));
+                i += 1;
+            }
+            safe {
+                r.ints = out;
+            }
+            return r;
+        }
+        if (name == "setgroups") {
+            var data: list[int] = [];
+            for (g in ints) {
+                pushU32(edits: data, g);
+            }
+            let gbuf = p.bufFor(data.len() + 4);
+            if (!p.poke(gbuf, bytesFromInts(data))) {
+                return failed(EIO);
+            }
+            if ((cSetgroups(ints.len() as int32, gbuf) as int) < 0) {
+                return failed(p.errno());
+            }
+            return r;
+        }
+        if (name == "getgrouplist") {
+            # getgrouplist(user, basegid, groups, &ngroups) with Darwin's int
+            # groups; -1 when the array is too small: try a larger one.
+            var room = 64;
+            while (room <= 65536) {
+                let gbuf = p.bufFor(4 * room + 8);
+                let countAt = gbuf + 4 * room;
+                var cnt: list[int] = [];
+                pushU32(edits: cnt, room);
+                if (!p.poke(countAt, bytesFromInts(cnt))) {
+                    return failed(EIO);
+                }
+                let rc = cGetgrouplist(blobs[0].decode(), c32(ints[0]), gbuf, countAt) as int;
+                if (rc >= 0) {
+                    let n = les32(p.read(countAt, 4), 0);
+                    let b = p.read(gbuf, 4 * n);
+                    var out: list[int] = [];
+                    var i = 0;
+                    while (i < n) {
+                        out.push(le32(b, 4 * i));
+                        i += 1;
+                    }
+                    safe {
+                        r.ints = out;
+                    }
+                    return r;
+                }
+                room = room * 4;
+            }
+            return failed(EINVAL);
+        }
+        if (name == "sysconf" or name == "pgrpget" or name == "schedmin" or name == "schedmax") {
+            # -1 is both a value and an error: errno (cleared first) tells.
+            let z = p.poke(cErrorX(), bytesFromInts([0, 0, 0, 0]));
+            var v = 0;
+            if (name == "sysconf") {
+                v = cSysconf(c32(ints[0]));
+            } else if (name == "pgrpget") {
+                v = cTcgetpgrp(c32(ints[0])) as int;
+            } else if (name == "schedmin") {
+                v = cSchedPriorityMin(c32(ints[0])) as int;
+            } else {
+                v = cSchedPriorityMax(c32(ints[0])) as int;
+            }
+            if (v == -1) {
+                let e = p.errno();
+                if (e != 0 or name != "sysconf") {
+                    return failed(e);
+                }
+            }
+            safe {
+                r.ints = [v];
+            }
+            return r;
+        }
+        if (name == "confstr") {
+            # confstr() returns the size the value needs (0: no value, with
+            # errno 0, or an error).
+            let z = p.poke(cErrorX(), bytesFromInts([0, 0, 0, 0]));
+            let need = cConfstr(c32(ints[0]), 0, 0);
+            if (need == 0) {
+                let e = p.errno();
+                if (e != 0) {
+                    return failed(e);
+                }
+                safe {
+                    r.ints = [0];
+                }
+                return r;
+            }
+            let cbuf = p.bufFor(need + 1);
+            let got = cConfstr(c32(ints[0]), cbuf, need + 1);
+            safe {
+                r.ints = [1];
+                r.blobs = [p.read(cbuf, got - 1)];
+            }
+            return r;
+        }
+        if (name == "getlogin") {
+            let z = p.poke(cErrorX(), bytesFromInts([0, 0, 0, 0]));
+            let ptr = cGetlogin();
+            if (ptr == 0) {
+                let e = p.errno();
+                return failed(if (e == 0) { -1 } else { e });
+            }
+            safe {
+                r.blobs = [this.text(edits: p, ptr)];
+            }
+            return r;
+        }
+        if (name == "sync") {
+            cSync();
+            return r;
+        }
+        if (name == "abort") {
+            cAbort();
+            return r;
+        }
+        var rc = 0;
+        if (name == "setuid") {
+            rc = cSetuid(c32(ints[0])) as int;
+        } else if (name == "setgid") {
+            rc = cSetgid(c32(ints[0])) as int;
+        } else if (name == "seteuid") {
+            rc = cSeteuid(c32(ints[0])) as int;
+        } else if (name == "setegid") {
+            rc = cSetegid(c32(ints[0])) as int;
+        } else if (name == "setreuid") {
+            rc = cSetreuid(c32(ints[0]), c32(ints[1])) as int;
+        } else if (name == "setregid") {
+            rc = cSetregid(c32(ints[0]), c32(ints[1])) as int;
+        } else if (name == "initgroups") {
+            rc = cInitgroups(blobs[0].decode(), c32(ints[0])) as int;
+        } else if (name == "pgrpset") {
+            rc = cTcsetpgrp(c32(ints[0]), c32(ints[1])) as int;
+        } else if (name == "schedyield") {
+            rc = cSchedYield() as int;
+        } else if (name == "lockf") {
+            rc = cLockf(c32(ints[0]), c32(ints[1]), ints[2]) as int;
+        } else if (name == "chroot") {
+            rc = cChroot(blobs[0].decode()) as int;
+        } else if (name == "chflags") {
+            rc = if (ints[1] != 0) { cChflags(blobs[0].decode(), c32(ints[0])) as int } else { cLchflags(blobs[0].decode(), c32(ints[0])) as int };
+        } else if (name == "fchown") {
+            rc = cFchown(c32(ints[0]), c32(ints[1]), c32(ints[2])) as int;
+        } else if (name == "lchown") {
+            rc = cLchown(blobs[0].decode(), c32(ints[0]), c32(ints[1])) as int;
+        } else if (name == "fchdir") {
+            rc = cFchdir(c32(ints[0])) as int;
+        } else if (name == "setpriority") {
+            rc = cSetpriority(c32(ints[0]), c32(ints[1]), c32(ints[2])) as int;
+        } else {
+            return failed(ENOSYS);
+        }
+        if (rc < 0) {
+            return failed(p.errno());
+        }
+        return r;
+    }
+
+    ## sendfile(): Darwin's sendfile(fd, s, offset, &len, hdtr, flags),
+    ## with the headers and trailers as struct iovec arrays.
+    safe modifier func sendFile(edits p: PosixNative, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        let nh = ints[5];
+        let nt = ints[6];
+        var total = 0;
+        for (b in blobs) {
+            total += b.length();
+        }
+        # len (8), struct sf_hdtr (32), the iovecs (16 each), the data.
+        let iovAt = 40;
+        let dataAt = iovAt + 16 * (nh + nt);
+        let block = cMallocX(dataAt + total + 8);
+        if (block == 0) {
+            return failed(ENOMEM);
+        }
+        var head: list[int] = [];
+        push64(edits: head, ints[3]);
+        push64(edits: head, if (nh > 0) { block + iovAt } else { 0 });
+        pushU32(edits: head, nh);
+        pushU32(edits: head, 0);
+        push64(edits: head, if (nt > 0) { block + iovAt + 16 * nh } else { 0 });
+        pushU32(edits: head, nt);
+        pushU32(edits: head, 0);
+        var at = dataAt;
+        for (b in blobs) {
+            push64(edits: head, block + at);
+            push64(edits: head, b.length());
+            at += b.length();
+        }
+        for (b in blobs) {
+            var i = 0;
+            while (i < b.length()) {
+                head.push(b[i]);
+                i += 1;
+            }
+        }
+        if (!p.poke(block, bytesFromInts(head))) {
+            cFreeX(block);
+            return failed(EIO);
+        }
+        let hdtr = if (nh + nt > 0) { block + 8 } else { 0 };
+        let rc = cSendfile(c32(ints[1]), c32(ints[0]), ints[2], block, hdtr, c32(ints[4])) as int;
+        let e = if (rc < 0) { p.errno() } else { 0 };
+        let sent = le64(p.read(block, 8), 0);
+        cFreeX(block);
+        safe {
+            r.err = e;
+            r.ints = [sent];
+        }
+        return r;
+    }
+
+    # ------------------------------------------------------------ dir_fd
+
+    ## The *at() calls, each with its directory descriptor first (AT_FDCWD
+    ## for none) and the path(s) in blobs: atstat(dirfd, follow), access
+    ## (dirfd, mode, flags), atchmod(dirfd, mode, follow), atlchmod(mode),
+    ## atchown(dirfd, uid, gid, follow), atmkdir(dirfd, mode),
+    ## atmkfifo(dirfd, mode), atmknod(dirfd, mode, device), atopen(dirfd,
+    ## flags, mode), atreadlink(dirfd), atrename(src dirfd, dst dirfd),
+    ## atsymlink(dirfd; target, path), atunlink(dirfd, flags),
+    ## atlink(src dirfd, dst dirfd, follow), atutime(dirfd, follow, now,
+    ## then the four time fields; with no path, futimens() of the
+    ## descriptor).
+    safe modifier func callAt(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        let buf = p.bufFor(1100);
+        let dirFd = c32(ints[0]);
+        let path = if (blobs.len() > 0) { blobs[0].decode() } else { "" };
+        if (name == "atstat") {
+            let flag = if (ints[1] != 0) { 0 } else { AT_SYMLINK_NOFOLLOW_X };
+            if ((cFstatat(dirFd, path, buf, flag as int32) as int) < 0) {
+                return failed(p.errno());
+            }
+            safe {
+                r.ints = statFields(p.read(buf, 144));
+            }
+            return r;
+        }
+        if (name == "atreadlink") {
+            let n = cReadlinkat(dirFd, path, buf, 1024);
+            if (n < 0) {
+                return failed(p.errno());
+            }
+            safe {
+                r.blobs = [p.read(buf, n)];
+            }
+            return r;
+        }
+        if (name == "atopen") {
+            let fd = cOpenat(dirFd, path, c32(ints[1]), 0, 0, 0, 0, 0, ints[2]) as int;
+            if (fd < 0) {
+                return failed(p.errno());
+            }
+            safe {
+                r.ints = [fd];
+            }
+            return r;
+        }
+        var rc = 0;
+        let nofollow = if (ints.len() > 2 and ints[ints.len() - 1] == 0) { AT_SYMLINK_NOFOLLOW_X } else { 0 };
+        if (name == "ataccess") {
+            rc = cFaccessat(dirFd, path, c32(ints[1]), c32(ints[2])) as int;
+        } else if (name == "atchmod") {
+            rc = cFchmodat(dirFd, path, c32(ints[1]), nofollow as int32) as int;
+        } else if (name == "atlchmod") {
+            rc = cLchmod(path, c32(ints[1])) as int;
+        } else if (name == "atchown") {
+            rc = cFchownat(dirFd, path, c32(ints[1]), c32(ints[2]), nofollow as int32) as int;
+        } else if (name == "atmkdir") {
+            rc = cMkdirat(dirFd, path, c32(ints[1])) as int;
+        } else if (name == "atmkfifo") {
+            rc = cMkfifoat(dirFd, path, c32(ints[1])) as int;
+        } else if (name == "atmknod") {
+            rc = cMknodat(dirFd, path, c32(ints[1]), c32(ints[2])) as int;
+        } else if (name == "atrename") {
+            rc = cRenameatX(dirFd, path, c32(ints[1]), blobs[1].decode()) as int;
+        } else if (name == "atsymlink") {
+            rc = cSymlinkat(path, dirFd, blobs[1].decode()) as int;
+        } else if (name == "atunlink") {
+            rc = cUnlinkat(dirFd, path, c32(ints[1])) as int;
+        } else if (name == "atlink") {
+            let follow = if (ints[2] != 0) { AT_SYMLINK_FOLLOW_X } else { 0 };
+            rc = cLinkat(dirFd, path, c32(ints[1]), blobs[1].decode(), follow as int32) as int;
+        } else if (name == "atutime") {
+            var times = 0;
+            if (ints[2] == 0) {
+                var data: list[int] = [];
+                var k = 3;
+                while (k < 7) {
+                    push64(edits: data, ints[k]);
+                    k += 1;
+                }
+                if (!p.poke(buf, bytesFromInts(data))) {
+                    return failed(EIO);
+                }
+                times = buf;
+            }
+            let utFlag = if (ints[1] != 0) { 0 } else { AT_SYMLINK_NOFOLLOW_X };
+            if (blobs.len() == 0) {
+                rc = cFutimens(dirFd, times) as int;
+            } else {
+                rc = cUtimensatX(dirFd, path, times, utFlag as int32) as int;
+            }
+        } else {
+            return failed(ENOSYS);
+        }
+        if (rc < 0) {
+            return failed(p.errno());
+        }
+        return r;
+    }
+
+    # ------------------------------------------------------------ posix_spawn
+
+    ## posix_spawn(): ints are use_path (posix_spawnp), the process group
+    ## (-1 for none), resetids, setsid, the signal mask's bits (-1 for
+    ## none), setsigdef's bits (-1 for none), the number of arguments, the
+    ## number of environment entries, the number of file actions, then
+    ## each file action: 0 open (fd, flags, mode), 1 close (fd), 2 dup2
+    ## (fd, fd2); blobs are the path, the arguments, the environment
+    ## entries, and each open action's path. The child's pid, or errno.
+    safe modifier func spawn(edits p: PosixNative, ints: list[int], blobs: list[bytes]): CallResult {
+        var r = CallResult();
+        let nargs = ints[6];
+        let nenv = ints[7];
+        let nacts = ints[8];
+        var args: list[bytes] = [];
+        var i = 0;
+        while (i < nargs) {
+            args.push(blobs[1 + i]);
+            i += 1;
+        }
+        var env: list[bytes] = [];
+        i = 0;
+        while (i < nenv) {
+            env.push(blobs[1 + nargs + i]);
+            i += 1;
+        }
+        var openPaths: list[bytes] = [];
+        i = 1 + nargs + nenv;
+        while (i < blobs.len()) {
+            openPaths.push(blobs[i]);
+            i += 1;
+        }
+        let (pathBlock, pathPtrs) = p.charArray([blobs[0]]);
+        let (argBlock, argPtrs) = p.charArray(args);
+        let (envBlock, envPtrs) = p.charArray(env);
+        let (openBlock, openPtrs) = p.charArray(openPaths);
+        # The pid, the file actions, the attributes and two signal sets.
+        let mem = cMallocX(64);
+        if (pathBlock == 0 or argBlock == 0 or envBlock == 0 or openBlock == 0 or mem == 0) {
+            p.release(pathBlock);
+            p.release(argBlock);
+            p.release(envBlock);
+            p.release(openBlock);
+            p.release(mem);
+            return failed(ENOMEM);
+        }
+        let fa = mem + 8;
+        let attr = mem + 16;
+        let maskAt = mem + 24;
+        let defAt = mem + 28;
+        var data: list[int] = [];
+        var z = 0;
+        while (z < 24) {
+            data.push(0);
+            z += 1;
+        }
+        pushU32(edits: data, if (ints[4] < 0) { 0 } else { ints[4] });
+        pushU32(edits: data, if (ints[5] < 0) { 0 } else { ints[5] });
+        var e = if (p.poke(mem, bytesFromInts(data))) { 0 } else { EIO };
+        var haveFa = false;
+        var haveAttr = false;
+        if (e == 0) {
+            e = cSpawnActionsInit(fa) as int;
+            haveFa = e == 0;
+        }
+        var at = 9;
+        var k = 0;
+        var nOpen = 0;
+        while (e == 0 and k < nacts) {
+            let kind = ints[at];
+            if (kind == 0) {
+                e = cSpawnAddOpen(fa, c32(ints[at + 1]), openPtrs[nOpen], c32(ints[at + 2]), c32(ints[at + 3])) as int;
+                nOpen += 1;
+                at += 4;
+            } else if (kind == 1) {
+                e = cSpawnAddClose(fa, c32(ints[at + 1])) as int;
+                at += 2;
+            } else {
+                e = cSpawnAddDup2(fa, c32(ints[at + 1]), c32(ints[at + 2])) as int;
+                at += 3;
+            }
+            k += 1;
+        }
+        if (e == 0) {
+            e = cSpawnAttrInit(attr) as int;
+            haveAttr = e == 0;
+        }
+        var flags = 0;
+        if (e == 0 and ints[1] >= 0) {
+            flags = flags | SPAWN_SETPGROUP;
+            e = cSpawnAttrSetPgroup(attr, c32(ints[1])) as int;
+        }
+        if (ints[2] != 0) {
+            flags = flags | SPAWN_RESETIDS;
+        }
+        if (ints[3] != 0) {
+            flags = flags | SPAWN_SETSID;
+        }
+        if (e == 0 and ints[4] >= 0) {
+            flags = flags | SPAWN_SETSIGMASK;
+            e = cSpawnAttrSetSigmask(attr, maskAt) as int;
+        }
+        if (e == 0 and ints[5] >= 0) {
+            flags = flags | SPAWN_SETSIGDEF;
+            e = cSpawnAttrSetSigdefault(attr, defAt) as int;
+        }
+        if (e == 0) {
+            e = cSpawnAttrSetFlags(attr, flags as int32) as int;
+        }
+        if (e == 0) {
+            let envp = if (nenv < 0) { cNSGetEnvironX() } else { envBlock };
+            let envArg = if (nenv < 0) { le64(p.read(envp, 8), 0) } else { envp };
+            e = if (ints[0] != 0) {
+                cPosixSpawnp(mem, pathPtrs[0], fa, attr, argBlock, envArg) as int
+            } else {
+                cPosixSpawn(mem, pathPtrs[0], fa, attr, argBlock, envArg) as int
+            };
+        }
+        let pid = if (e == 0) { les32(p.read(mem, 4), 0) } else { 0 };
+        if (haveFa) {
+            let d1 = cSpawnActionsDestroy(fa);
+        }
+        if (haveAttr) {
+            let d2 = cSpawnAttrDestroy(attr);
+        }
+        p.release(pathBlock);
+        p.release(argBlock);
+        p.release(envBlock);
+        p.release(openBlock);
+        cFreeX(mem);
+        if (e != 0) {
+            return failed(e);
+        }
+        safe {
+            r.ints = [pid];
+        }
+        return r;
+    }
+}
+
+@symbol("strlen") extern native "c" func cStrlenX(p: int): int;
+@symbol("malloc") extern native "c" func cMallocX(n: int): int;
+@symbol("__error") extern native "c" func cErrorX(): int;
+@symbol("_NSGetEnviron") extern native "c" func cNSGetEnvironX(): int;
+
+## Darwin's AT_SYMLINK_NOFOLLOW and AT_SYMLINK_FOLLOW.
+const AT_SYMLINK_NOFOLLOW_X: int = 32;
+const AT_SYMLINK_FOLLOW_X: int = 64;

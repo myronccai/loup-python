@@ -1,0 +1,485 @@
+@mode(host.native)
+
+## `_sha2`: SHA-224, SHA-256, SHA-384 and SHA-512 (FIPS 180-4), with the
+## interface of CPython 3.15's Modules/sha2module.c (which wraps HACL*).
+## CPython's random.py hashes str and bytes seeds with `_sha2.sha512`.
+## SHA-256 works on 32-bit words kept in Loup ints; SHA-512 on 64-bit
+## words with wrapping arithmetic and masked logical shifts.
+
+from extapi import (ExtModule, ExtCall, ExtType);
+from values import (Value, ExtObject);
+from bytesutil import (intsFromLatin1, latin1FromInts);
+
+const M32: int = 0xffffffff;
+
+func k512(): list[int] {
+    return [
+        4794697086780616226, 8158064640168781261, -5349999486874862801, -1606136188198331460,
+        4131703408338449720, 6480981068601479193, -7908458776815382629, -6116909921290321640,
+        -2880145864133508542, 1334009975649890238, 2608012711638119052, 6128411473006802146,
+        8268148722764581231, -9160688886553864527, -7215885187991268811, -4495734319001033068,
+        -1973867731355612462, -1171420211273849373, 1135362057144423861, 2597628984639134821,
+        3308224258029322869, 5365058923640841347, 6679025012923562964, 8573033837759648693,
+        -7476448914759557205, -6327057829258317296, -5763719355590565569, -4658551843659510044,
+        -4116276920077217854, -3051310485924567259, 489312712824947311, 1452737877330783856,
+        2861767655752347644, 3322285676063803686, 5560940570517711597, 5996557281743188959,
+        7280758554555802590, 8532644243296465576, -9096487096722542874, -7894198246740708037,
+        -6719396339535248540, -6333637450476146687, -4446306890439682159, -4076793802049405392,
+        -3345356375505022440, -2983346525034927856, -860691631967231958, 1182934255886127544,
+        1847814050463011016, 2177327727835720531, 2830643537854262169, 3796741975233480872,
+        4115178125766777443, 5681478168544905931, 6601373596472566643, 7507060721942968483,
+        8399075790359081724, 8693463985226723168, -8878714635349349518, -8302665154208450068,
+        -8016688836872298968, -6606660893046293015, -4685533653050689259, -4147400797238176981,
+        -3880063495543823972, -3348786107499101689, -1523767162380948706, -757361751448694408,
+        500013540394364858, 748580250866718886, 1242879168328830382, 1977374033974150939,
+        2944078676154940804, 3659926193048069267, 4368137639120453308, 4836135668995329356,
+        5532061633213252278, 6448918945643986474, 6902733635092675308, 7801388544844847127,
+    ];
+}
+
+func h512(): list[int] {
+    return [
+        7640891576956012808, -4942790177534073029, 4354685564936845355, -6534734903238641935,
+        5840696475078001361, -7276294671716946913, 2270897969802886507, 6620516959819538809,
+    ];
+}
+
+func h384(): list[int] {
+    return [
+        -3766243637369397544, 7105036623409894663, -7973340178411365097, 1526699215303891257,
+        7436329637833083697, -8163818279084223215, -2662702644619276377, 5167115440072839076,
+    ];
+}
+
+func k256(): list[int] {
+    return [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+}
+
+func h256(): list[int] {
+    return [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+}
+
+func h224(): list[int] {
+    return [
+        0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
+        0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
+    ];
+}
+
+## The round constants and initial values, shared by every hash object.
+pub class ShaTables {
+    pub let k256: list[int];
+    pub let k512: list[int];
+    pub let h224: list[int];
+    pub let h256: list[int];
+    pub let h384: list[int];
+    pub let h512: list[int];
+
+    new() {
+        this.k256 = k256();
+        this.k512 = k512();
+        this.h224 = h224();
+        this.h256 = h256();
+        this.h384 = h384();
+        this.h512 = h512();
+    }
+}
+
+func rotr32(x: int, n: int): int {
+    return ((x >> n) | (x << (32 - n))) & M32;
+}
+
+## Logical right shift of a 64-bit pattern (1 <= n <= 63).
+func lsr64(x: int, n: int): int {
+    return (x >> n) & (0x7fffffffffffffff >> (n - 1));
+}
+
+@overflowWrapping
+func rotr64(x: int, n: int): int {
+    return lsr64(x, n) | (x << (64 - n));
+}
+
+## One SHA-256 block of `data` at `off`.
+func compress256(h: list[int], data: list[int], off: int, k: list[int]): list[int] {
+    var w: list[int] = [];
+    var t = 0;
+    while (t < 16) {
+        let p = off + t * 4;
+        w.push((data[p] << 24) | (data[p + 1] << 16) | (data[p + 2] << 8) | data[p + 3]);
+        t += 1;
+    }
+    while (t < 64) {
+        let x = w[t - 15];
+        let y = w[t - 2];
+        let s0 = rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
+        let s1 = rotr32(y, 17) ^ rotr32(y, 19) ^ (y >> 10);
+        w.push((w[t - 16] + s0 + w[t - 7] + s1) & M32);
+        t += 1;
+    }
+    var a = h[0];
+    var b = h[1];
+    var c = h[2];
+    var d = h[3];
+    var e = h[4];
+    var f = h[5];
+    var g = h[6];
+    var hh = h[7];
+    t = 0;
+    while (t < 64) {
+        let bs1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        let ch = (e & f) ^ ((e ^ M32) & g);
+        let t1 = (hh + bs1 + ch + k[t] + w[t]) & M32;
+        let bs0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = (bs0 + maj) & M32;
+        hh = g;
+        g = f;
+        f = e;
+        e = (d + t1) & M32;
+        d = c;
+        c = b;
+        b = a;
+        a = (t1 + t2) & M32;
+        t += 1;
+    }
+    return [(h[0] + a) & M32, (h[1] + b) & M32, (h[2] + c) & M32, (h[3] + d) & M32,
+        (h[4] + e) & M32, (h[5] + f) & M32, (h[6] + g) & M32, (h[7] + hh) & M32];
+}
+
+## One SHA-512 block of `data` at `off`.
+@overflowWrapping
+func compress512(h: list[int], data: list[int], off: int, k: list[int]): list[int] {
+    var w: list[int] = [];
+    var t = 0;
+    while (t < 16) {
+        let p = off + t * 8;
+        var v = 0;
+        var i = 0;
+        while (i < 8) {
+            v = (v << 8) | data[p + i];
+            i += 1;
+        }
+        w.push(v);
+        t += 1;
+    }
+    while (t < 80) {
+        let x = w[t - 15];
+        let y = w[t - 2];
+        let s0 = rotr64(x, 1) ^ rotr64(x, 8) ^ lsr64(x, 7);
+        let s1 = rotr64(y, 19) ^ rotr64(y, 61) ^ lsr64(y, 6);
+        w.push(w[t - 16] + s0 + w[t - 7] + s1);
+        t += 1;
+    }
+    var a = h[0];
+    var b = h[1];
+    var c = h[2];
+    var d = h[3];
+    var e = h[4];
+    var f = h[5];
+    var g = h[6];
+    var hh = h[7];
+    t = 0;
+    while (t < 80) {
+        let bs1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+        let ch = (e & f) ^ ((e ^ -1) & g);
+        let t1 = hh + bs1 + ch + k[t] + w[t];
+        let bs0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = bs0 + maj;
+        hh = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+        t += 1;
+    }
+    return [h[0] + a, h[1] + b, h[2] + c, h[3] + d, h[4] + e, h[5] + f, h[6] + g, h[7] + hh];
+}
+
+## The Loup object behind a SHA-2 hash object.
+pub class Sha2Obj : ExtObject {
+    ## 224, 256, 384 or 512.
+    pub let bits: int;
+    pub let tabs: ShaTables;
+    pub var h: list[int] = [];
+    ## The bytes of an incomplete block.
+    pub var pending: list[int] = [];
+    ## The number of bytes hashed so far.
+    pub var total: int = 0;
+
+    new(bits: int, tabs: ShaTables) {
+        this.bits = bits;
+        this.tabs = tabs;
+        this.h = if (bits == 224) { tabs.h224 } else if (bits == 256) { tabs.h256 } else if (bits == 384) { tabs.h384 } else { tabs.h512 };
+    }
+
+    pub func blockSize(): int {
+        return if (this.bits <= 256) { 64 } else { 128 };
+    }
+
+    pub func digestSize(): int {
+        return this.bits / 8;
+    }
+
+    pub func name(): string {
+        return "sha" + str(this.bits);
+    }
+
+    pub modifier func update(data: list[int]): void {
+        let bs = this.blockSize();
+        var buf = this.pending;
+        var start = 0;
+        if (buf.len() > 0) {
+            while (buf.len() < bs and start < data.len()) {
+                buf.push(data[start]);
+                start += 1;
+            }
+            if (buf.len() < bs) {
+                this.pending = buf;
+                this.total = this.total + data.len();
+                return;
+            }
+            this.h = this.compress(this.h, buf, 0);
+            buf = [];
+        }
+        var off = start;
+        while (off + bs <= data.len()) {
+            this.h = this.compress(this.h, data, off);
+            off += bs;
+        }
+        var rest: list[int] = [];
+        while (off < data.len()) {
+            rest.push(data[off]);
+            off += 1;
+        }
+        this.pending = rest;
+        this.total = this.total + data.len();
+    }
+
+    pub func compress(h: list[int], data: list[int], off: int): list[int] {
+        if (this.bits <= 256) {
+            return compress256(h, data, off, this.tabs.k256);
+        }
+        return compress512(h, data, off, this.tabs.k512);
+    }
+
+    ## The digest of the data so far (the object stays usable).
+    pub func digest(): list[int] {
+        let bs = this.blockSize();
+        let lenBytes = if (bs == 64) { 8 } else { 16 };
+        var tail = this.pending;
+        tail.push(0x80);
+        while ((tail.len() + lenBytes) % bs != 0) {
+            tail.push(0);
+        }
+        let bitLen = this.total * 8;
+        var i = lenBytes - 1;
+        while (i >= 0) {
+            tail.push(if (i >= 8) { 0 } else { (bitLen >> (8 * i)) & 0xff });
+            i -= 1;
+        }
+        var h = this.h;
+        var off = 0;
+        while (off < tail.len()) {
+            h = this.compress(h, tail, off);
+            off += bs;
+        }
+        let wordBytes = if (bs == 64) { 4 } else { 8 };
+        var out: list[int] = [];
+        for (word in h) {
+            var j = wordBytes - 1;
+            while (j >= 0) {
+                out.push((word >> (8 * j)) & 0xff);
+                j -= 1;
+            }
+        }
+        return out.slice(0, this.digestSize());
+    }
+
+    pub func copyObj(): Sha2Obj {
+        let o = Sha2Obj(this.bits, this.tabs);
+        safe {
+            o.setState(this.h, this.pending, this.total);
+        }
+        return o;
+    }
+
+    pub modifier func setState(h: list[int], pending: list[int], total: int): void {
+        this.h = h;
+        this.pending = pending;
+        this.total = total;
+    }
+}
+
+## The bytes of a hash input: a str is refused (it must be encoded
+## first), anything else must support the buffer protocol.
+safe func dataOf(c: ExtCall, v: Value): list[int] {
+    let r = c.rt;
+    var isStr = false;
+    match v {
+        Value.VStr(_) => { isStr = true; },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VStr(_) => { isStr = true; },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    if (isStr) {
+        r.typeError("Strings must be encoded before hashing");
+    }
+    match r.bytesLike(v) {
+        Some(s) => { return intsFromLatin1(s); },
+        None => {},
+    }
+    r.typeError("object supporting the buffer API required");
+    return [];
+}
+
+## The hash object a method runs on.
+safe func shaOf(c: ExtCall): Sha2Obj {
+    return c.obj() as Sha2Obj;
+}
+
+## sha224() and friends: data=b'', *, usedforsecurity=True, string=None.
+safe func newHash(c: ExtCall, tabs: ShaTables, bits: int): Value {
+    let r = c.rt;
+    let fname = "sha" + str(bits);
+    if (c.extra.len() > 1) {
+        r.typeError(i"{$ fname $}() takes at most 1 positional argument ({$ c.extra.len() $} given)");
+    }
+    var data = Value.VNone;
+    var hasData = false;
+    if (c.extra.len() == 1) {
+        data = c.extra[0];
+        hasData = true;
+    }
+    if (c.has(0)) {
+        if (hasData) {
+            r.typeError(i"argument for {$ fname $}() given by name ('data') and position (1)");
+        }
+        data = c.arg(0);
+        hasData = true;
+    }
+    if (c.has(2)) {
+        if (hasData) {
+            r.typeError("'data' and 'string' are mutually exclusive and support for 'string' keyword parameter is slated for removal in a future version.");
+        }
+        let warnings = r.importNamed("warnings");
+        match r.getAttrOpt(warnings, "warn") {
+            Some(warn) => {
+                r.callValue(warn, [Value.VStr(s_ = "the 'string' keyword parameter is deprecated since Python 3.15 and slated for removal in Python 3.19; use the 'data' keyword parameter or pass the data to hash as a positional argument instead"),
+                    r.builtinsDict["DeprecationWarning"]], {});
+            },
+            None => {},
+        }
+        data = c.arg(2);
+        hasData = !c.isNone(2);
+    }
+    let o = Sha2Obj(bits, tabs);
+    if (hasData) {
+        let bytes = dataOf(c, data);
+        let oo = o;
+        oo.update(bytes);
+    }
+    return c.wrap("_sha2.SHA" + str(bits) + "Type", o);
+}
+
+## A SHA2 hash type: not instantiable from Python; copy, digest,
+## hexdigest, update and the name, digest_size and block_size attributes.
+safe func addType(m: ExtModule, bits: int): void {
+    let mm = m;
+    let tname = "SHA" + str(bits) + "Type";
+    let t = mm.newType(tname, ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        let r = c.rt;
+        r.typeError(i"cannot create '_sha2.{$ tname $}' instances");
+        throw ValueError("unreachable");
+    });
+    let tt = t;
+    tt.method("copy", [], func(c: ExtCall): Value {
+        let o = shaOf(c);
+        return c.wrap("_sha2." + tname, o.copyObj());
+    });
+    tt.method("digest", [], func(c: ExtCall): Value {
+        let o = shaOf(c);
+        return Value.VBytes(b_ = latin1FromInts(o.digest()));
+    });
+    tt.method("hexdigest", [], func(c: ExtCall): Value {
+        let o = shaOf(c);
+        let digits = "0123456789abcdef";
+        var parts: list[string] = [];
+        for (b in o.digest()) {
+            parts.push(digits.slice(b >> 4, (b >> 4) + 1));
+            parts.push(digits.slice(b & 15, (b & 15) + 1));
+        }
+        return Value.VStr(s_ = parts.join(""));
+    });
+    tt.method("update", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        let r = c.rt;
+        if (r.toList(c.extraKwargs()).len() > 0) {
+            r.typeError(i"{$ tname $}.update() takes no keyword arguments");
+        }
+        if (c.extra.len() != 1) {
+            r.typeError(i"{$ tname $}.update() takes exactly one argument ({$ c.extra.len() $} given)");
+        }
+        let bytes = dataOf(c, c.extra[0]);
+        let o = shaOf(c);
+        o.update(bytes);
+        return Value.VNone;
+    });
+    tt.readonly("name", func(c: ExtCall): Value {
+        return Value.VStr(s_ = shaOf(c).name());
+    });
+    tt.readonly("digest_size", func(c: ExtCall): Value {
+        return Value.VInt(i_ = shaOf(c).digestSize());
+    });
+    tt.readonly("block_size", func(c: ExtCall): Value {
+        return Value.VInt(i_ = shaOf(c).blockSize());
+    });
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    let tabs = ShaTables();
+    mm.constant("_GIL_MINSIZE", Value.VInt(i_ = 2048));
+    for (bits in [224, 256, 384, 512]) {
+        addType(m, bits);
+    }
+    let spec = ["*args", "data=None", "usedforsecurity=True", "string=None"];
+    let f224 = mm.function("sha224", spec, func(c: ExtCall): Value {
+        return newHash(c, tabs, 224);
+    });
+    let f256 = mm.function("sha256", spec, func(c: ExtCall): Value {
+        return newHash(c, tabs, 256);
+    });
+    let f384 = mm.function("sha384", spec, func(c: ExtCall): Value {
+        return newHash(c, tabs, 384);
+    });
+    let f512 = mm.function("sha512", spec, func(c: ExtCall): Value {
+        return newHash(c, tabs, 512);
+    });
+}

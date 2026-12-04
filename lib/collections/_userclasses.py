@@ -303,6 +303,10 @@ class UserString(abc.Sequence):
         result = float(self.data)
         return result
 
+    def __complex__(self) -> complex:
+        result = complex(self.data)
+        return result
+
     def __hash__(self) -> int:
         result = hash(self.data)
         return result
@@ -419,6 +423,14 @@ class UserString(abc.Sequence):
         if isinstance(suffix, UserString):
             suffix = suffix.data
         result = self.__class__(self.data.removesuffix(suffix))
+        return result
+
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+        if encoding is None:
+            encoding = "utf-8"
+        if errors is None:
+            errors = "strict"
+        result = self.data.encode(encoding, errors)
         return result
 
     def endswith(self, suffix: object, start: int = 0, end: int = sys_maxsize) -> bool:

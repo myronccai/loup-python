@@ -1,0 +1,50 @@
+identity True True True
+binding seen 5
+store seen 9
+delete seen False
+update seen 1
+pop 1 False
+setdefault 3
+function store inside inside
+module object 1 2 True
+exec in module 10 10 True
+builtins dict True
+readonly __globals__ -> AttributeError: readonly attribute
+class-body global 13 False
+mappingproxy mappingproxy True True mappingproxy
+set item -> AttributeError: 'mappingproxy' object has no attribute '__setitem__'
+assign -> TypeError: 'mappingproxy' object does not support item assignment
+delete -> TypeError: 'mappingproxy' object does not support item deletion
+live True 2 3 ['a', 'b', 'm']
+views dict_keys dict_items dict
+mapping True False None
+hash -> TypeError: unhashable type: 'dict'
+new attribute -> AttributeError: 'mappingproxy' object has no attribute 'x' and no __dict__ for setting new attributes
+assign class __dict__ -> AttributeError: attribute '__dict__' of 'type' objects is not writable
+delete class __dict__ -> AttributeError: attribute '__dict__' of 'type' objects is not writable
+assign module __dict__ -> AttributeError: readonly attribute
+same method True True True
+type's mappingproxy mappingproxy True
+proxy {'q': 1, 'r': 2} mappingproxy({'q': 1, 'r': 2}) 1 2 ['r', 'q'] {'q': 1, 'r': 2, 's': 3}
+not a mapping -> TypeError: mappingproxy() argument must be a mapping, not list
+or-assign -> TypeError: '|=' is not supported by mappingproxy; use '|' instead
+matched 1
+free ('x', 'y') 2 cell
+contents [1, 2]
+after writer [10, 2]
+set contents 15
+no closure None True
+readonly __closure__ -> AttributeError: readonly attribute
+made 3 True
+empty -> ValueError: Cell is empty
+repr  empty>  int object
+compare True True True
+hash cell -> TypeError: unhashable type: 'cell'
+deleted -> ValueError: Cell is empty
+two arguments -> TypeError: cell expected at most 1 argument, got 2
+__class__ cell ('__class__',) True
+super cell ('__class__',) True True
+function descriptors getset_descriptor member_descriptor function.__globals__ True
+descriptor types True True
+finished lambda frame FrameLocalsProxy {}
+--- exit 0

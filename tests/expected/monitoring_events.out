@@ -1,0 +1,147 @@
+3 PY_RETURN start None
+3 CALL <module> calls MISSING
+3 PY_START calls 
+3 CALL calls Box 2
+3 PY_START __init__ 
+3 PY_RETURN __init__ None
+3 C_RETURN calls Box 2
+3 CALL calls Box.get <Box>
+3 PY_START get 
+3 PY_RETURN get 2
+3 CALL calls add 1
+3 PY_START add 
+3 PY_RETURN add 3
+3 CALL calls len [1, 2]
+3 C_RETURN calls len [1, 2]
+3 CALL calls int 'x'
+3 C_RAISE calls int 'x'
+3 PY_RETURN calls 5
+--
+3 PY_RETURN start None
+3 PY_START gens 
+3 PY_START gen 
+3 PY_YIELD gen 0
+3 PY_RESUME gen 
+3 PY_YIELD gen 1
+3 PY_THROW gen KeyError('k',)
+3 PY_START gen 
+3 PY_YIELD gen 0
+3 PY_RESUME gen 
+3 PY_YIELD gen 1
+3 PY_RESUME gen 
+3 PY_RETURN gen -1
+3 STOP_ITERATION gens StopIteration(-1,)
+3 PY_RETURN gens (0, 1, None, 1)
+--
+3 PY_RETURN start None
+3 PY_START excs 
+3 PY_START fails 
+3 RAISE fails ValueError('bad',)
+3 PY_UNWIND fails ValueError('bad',)
+3 RAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 PY_START fails 
+3 RAISE fails ValueError('bad',)
+3 PY_UNWIND fails ValueError('bad',)
+3 RAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 RERAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 RERAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 PY_START fails 
+3 RAISE fails ValueError('bad',)
+3 PY_UNWIND fails ValueError('bad',)
+3 RAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 RERAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 RERAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 PY_START fails 
+3 RAISE fails ValueError('bad',)
+3 PY_UNWIND fails ValueError('bad',)
+3 RAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 RERAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 RERAISE excs ValueError('bad',)
+3 EXCEPTION_HANDLED excs ValueError('bad',)
+3 PY_RETURN excs 'bad'
+--
+3 LINE <module> 182
+3 LINE lines 147
+3 LINE lines 148
+3 LINE lines 149
+3 LINE lines 152
+3 LINE lines 148
+3 LINE lines 149
+3 LINE lines 150
+3 LINE lines 148
+3 LINE lines 149
+3 LINE lines 152
+3 LINE lines 148
+3 LINE lines 153
+3 LINE lines 154
+3 LINE lines 153
+3 LINE lines 154
+3 LINE lines 153
+3 LINE lines 154
+3 LINE lines 153
+3 LINE lines 155
+3 LINE lines 156
+3 LINE lines 157
+3 LINE lines 158
+3 LINE lines 156
+3 LINE lines 157
+3 LINE lines 158
+3 LINE lines 159
+3 LINE <module> 183
+--
+3 BRANCH_LEFT lines
+3 BRANCH_RIGHT lines
+3 JUMP lines
+3 BRANCH_LEFT lines
+3 BRANCH_LEFT lines
+3 JUMP lines
+3 BRANCH_LEFT lines
+3 BRANCH_RIGHT lines
+3 JUMP lines
+3 BRANCH_RIGHT lines
+3 BRANCH_LEFT lines
+3 JUMP lines
+3 BRANCH_LEFT lines
+3 JUMP lines
+3 BRANCH_LEFT lines
+3 JUMP lines
+3 BRANCH_RIGHT lines
+3 BRANCH_LEFT lines
+3 JUMP lines
+3 BRANCH_RIGHT lines
+3 BRANCH_RIGHT ternary
+3 BRANCH_RIGHT ternary
+3 BRANCH_LEFT ternary
+3 BRANCH_LEFT ternary
+3 JUMP ternary
+3 BRANCH_LEFT ternary
+3 BRANCH_RIGHT ternary
+--
+1 PY_START start 
+1 PY_START recorder 
+1 PY_START recorder 
+4 PY_RETURN start None
+4 PY_START add 
+1 PY_START add 
+4 PY_RETURN add 3
+--
+['start', 'start']
+ValueError bad
+True
+caught from callback
+True
+3 LINE ternary 163
+3 LINE ternary 164
+3 LINE ternary 165
+3 LINE ternary 166
+[30]
+--- exit 0

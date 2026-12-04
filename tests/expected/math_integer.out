@@ -1,0 +1,114 @@
+True True
+math.integer This module provides access to integer related mathematical functions.
+['comb', 'factorial', 'gcd', 'isqrt', 'lcm', 'perm']
+True True
+True
+<built-in function gcd> math.integer isqrt isqrt
+math sqrt builtins len
+6 0 2 12 1 0 1152921504606846976
+1 2432902008176640000 265252859812191058636308480000000 1135
+[0, 1, 1, 2, 3, 4, 2147483648, 3037000499, 1000000000000000, 414478596444581735990496]
+True True 1
+[1, 10, 45, 120, 210, 252, 210, 120, 45, 10, 1, 0] 100891344545564193334812497256 696898287454081973172400900209902591410176 1180591620717411303424
+[1, 6, 30, 120, 360, 720, 720, 0] 120 120 1393796574908163946344801800419805182820352
+15 30 120 10000000000
+int int
+comb 2 !! ValueError n must be a non-negative integer
+comb 2 !! ValueError k must be a non-negative integer
+comb 2 !! OverflowError min(n - k, k) must not exceed 9223372036854775807
+perm 2 !! OverflowError k must not exceed 9223372036854775807
+perm 1 !! ValueError factorial() not defined for negative values
+perm 2 !! ValueError k must be a non-negative integer
+perm 0 !! TypeError perm expected at least 1 argument, got 0
+perm 3 !! TypeError perm expected at most 2 arguments, got 3
+comb 1 !! TypeError comb expected 2 arguments, got 1
+comb 0 !! TypeError comb expected 2 arguments, got 0
+factorial 1 !! OverflowError factorial() argument should not exceed 9223372036854775807
+factorial 1 !! ValueError factorial() not defined for negative values
+factorial 1 !! TypeError 'float' object cannot be interpreted as an integer
+factorial 1 !! TypeError 'str' object cannot be interpreted as an integer
+isqrt 1 !! ValueError isqrt() argument must be nonnegative
+isqrt 1 !! ValueError isqrt() argument must be nonnegative
+isqrt 1 !! TypeError 'float' object cannot be interpreted as an integer
+factorial 0 !! TypeError math.integer.factorial() takes exactly one argument (0 given)
+isqrt 2 !! TypeError math.integer.isqrt() takes exactly one argument (2 given)
+comb 2 !! TypeError 'float' object cannot be interpreted as an integer
+perm 2 -> 0
+comb 2 -> 0
+gcd 1 !! TypeError 'float' object cannot be interpreted as an integer
+lcm 2 !! TypeError 'str' object cannot be interpreted as an integer
+TypeError math.integer.comb() takes no keyword arguments
+-- math 3.15
+0.0 0.0 -0.0 -0.0
+1.0 1.0 3.0 2.0 nan
+True False False False True
+True False True False
+True False True True False
+10.0 5.551115123125783e-17 2.0
+fma (inf, 0, 1) ValueError invalid operation in fma
+fma (1e+308, 10, 0) OverflowError overflow in fma
+fma (inf, 1, -inf) ValueError invalid operation in fma
+fma ('x', 1, 1) TypeError must be real number, not str
+fma (nan, 1, 1) nan
+fma (inf, 2, 1) inf
+fmax TypeError fmax expected 2 arguments, got 1
+isnormal TypeError must be real number, not str
+signbit TypeError math.signbit() takes exactly one argument (0 given)
+fma TypeError fma expected 3 arguments, got 2
+fmax TypeError fmax expected 2 arguments, got 3
+fmin TypeError must be real number, not str
+fmax OverflowError int too large to convert to float
+['acos', 'acosh', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'cbrt', 'ceil', 'comb', 'copysign', 'cos', 'cosh', 'degrees', 'dist', 'e', 'erf', 'erfc', 'exp', 'exp2', 'expm1', 'fabs', 'factorial', 'floor', 'fma', 'fmax', 'fmin', 'fmod', 'frexp', 'fsum', 'gamma', 'gcd', 'hypot', 'inf', 'integer', 'isclose', 'isfinite', 'isinf', 'isnan', 'isnormal', 'isqrt', 'issubnormal', 'lcm', 'ldexp', 'lgamma', 'log', 'log10', 'log1p', 'log2', 'modf', 'nan', 'nextafter', 'perm', 'pi', 'pow', 'prod', 'radians', 'remainder', 'signbit', 'sin', 'sinh', 'sqrt', 'sumprod', 'tan', 'tanh', 'tau', 'trunc', 'ulp']
+-- argument conversion and special values
+sqrt ['2.8284271247461903', '2.8284271247461903', '2.8284271247461903', '2.8284271247461903', 'OverflowError', 'OverflowError', '-0.0', '1.0']
+exp ['2980.9579870417283', '2980.9579870417283', '2980.9579870417283', '2980.9579870417283', 'OverflowError', 'OverflowError', '1.0', '2.718281828459045']
+log ['2.0794415416798357', '2.0794415416798357', '2.0794415416798357', '2.0794415416798357', '921.0340371976182', '921.0340371976182', 'ValueError', '0.0']
+log2 ['3.0', '3.0', '3.0', '3.0', '1328.771237954945', '1328.771237954945', 'ValueError', '0.0']
+log10 ['0.9030899869919435', '0.9030899869919435', '0.9030899869919435', '0.9030899869919435', '400.0', '400.0', 'ValueError', '0.0']
+floor ['8', '8', '8', '8', 'OverflowError', '100000000000000000000000000000', '0', '1']
+ceil ['8', '8', '8', '8', 'OverflowError', '100000000000000000000000000000', '0', '1']
+trunc ['TypeError', 'TypeError', '8', '8', 'TypeError', '100000000000000000000000000000', '0', '1']
+isfinite ['True', 'True', 'True', 'True', 'OverflowError', 'OverflowError', 'True', 'True']
+frexp ['(0.5, 4)', '(0.5, 4)', '(0.5, 4)', '(0.5, 4)', 'OverflowError', 'OverflowError', '(-0.0, 0)', '(0.5, 1)']
+modf ['(0.0, 8.0)', '(0.0, 8.0)', '(0.0, 8.0)', '(0.0, 8.0)', 'OverflowError', 'OverflowError', '(-0.0, -0.0)', '(0.0, 1.0)']
+cbrt ['2.0', '2.0', '2.0', '2.0', 'OverflowError', 'OverflowError', '-0.0', '1.0']
+fabs ['8.0', '8.0', '8.0', '8.0', 'OverflowError', 'OverflowError', '0.0', '1.0']
+921.0340371976182 3000.0 500.0 399.99999999999994
+[1e-323, 5e-324, 0.0, 12.0, 1.348269851146737e+308] 1e-323 -0.0
+ldexp OverflowError math range error
+ldexp OverflowError math range error
+ldexp TypeError Expected an int as second argument to ldexp.
+ldexp TypeError Expected an int as second argument to ldexp.
+[-0.0, 0.0, 1.0000000000000002, 1.7976931348623157e+308]
+[0.0, 5e-324, 0.9999999999999998, 1.7976931348623155e+308, 2.0]
+[inf, -0.0, -0.0, inf, 0.0, inf, 1.0, 0.0]
+pow ValueError math domain error
+pow ValueError math domain error
+pow OverflowError math range error
+1.414e-320 13.0 4.132568813704135 9.711462299777516
+0x1.7e43c8800759cp+996 0x1.0000000000001p+63 4.951760157141521e+27 4.951760157141521e+27
+math.sqrt() takes no keyword arguments
+math.hypot() takes no keyword arguments
+math.integer.gcd() takes no keyword arguments
+-- int / int, correctly rounded (statistics and fractions rely on it)
+0x0.0000000000001p-1022 0x0.0000000000002p-1022 0x1.8000000000000p+1 0x1.aaaaaaaaaaaabp+1 0x0.0000000000010p-1022 0x1.0000000000000p+53 0x1.0000000000002p+52 -0x1.2492492492492p+57 -0x0.0p+0 0x0.0p+0 0x1.fffffffffffffp+1023 0x1.0000000000000p+0 -0x1.1bf427f0e4a4cp-97 0x0.0000000000001p-1022 0x0.0000000000002p-1022 0x0.0000000000001p-1022 
+OverflowError integer division result too large for a float
+OverflowError integer division result too large for a float
+ZeroDivisionError division by zero
+ZeroDivisionError division by zero
+1.4285714285714285e+29 5.873030948121444 3.3333333333333333e+24 -1.4285714285714285e+24
+-- sumprod as CPython's (int path, triple-length float path)
+1.0 18446744073709551619 11.5
+nan
+OverflowError int too large to convert to float
+OverflowError int too large to convert to float
+OverflowError int too large to convert to float
+OverflowError int too large to convert to float
+0.0
+ValueError Inputs are not the same length
+ValueError Inputs are not the same length
+TypeError 'int' object is not iterable
+-- ordered comparisons with a NaN are false
+False False False False False True False False False False False False False
+1 nan nan
+--- exit 0

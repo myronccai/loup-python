@@ -1,0 +1,78 @@
+'x = (1, 2' SyntaxError "'(' was never closed" 1 5 1 0 'x = (1, 2\n'
+'x = [1, 2)' SyntaxError "closing parenthesis ')' does not match opening parenthesis '['" 1 10 1 10 'x = [1, 2)'
+'x = 1)' SyntaxError "unmatched ')'" 1 6 1 6 'x = 1)'
+'if x\n    pass' SyntaxError "expected ':'" 1 5 1 6 'if x\n'
+'def f(:\n    pass' SyntaxError 'invalid syntax' 1 7 1 8 'def f(:\n'
+'class C\n    pass' SyntaxError "expected ':'" 1 8 1 9 'class C\n'
+'for x in y\n    pass' SyntaxError "expected ':'" 1 11 1 12 'for x in y\n'
+'while x\n    pass' SyntaxError "expected ':'" 1 8 1 9 'while x\n'
+'x = 1 +' SyntaxError 'invalid syntax' 1 8 1 9 'x = 1 +\n'
+'f(a b)' SyntaxError 'invalid syntax. Perhaps you forgot a comma?' 1 3 1 6 'f(a b)\n'
+"print 'x'" SyntaxError "Missing parentheses in call to 'print'. Did you mean print(...)?" 1 1 1 10 "print 'x'\n"
+'x = yield = 1' SyntaxError 'assignment to yield expression not possible' 1 5 1 10 'x = yield = 1\n'
+'f() = 1' SyntaxError "cannot assign to function call here. Maybe you meant '==' instead of '='?" 1 1 1 4 'f() = 1\n'
+'a + 1 = 2' SyntaxError "cannot assign to expression here. Maybe you meant '==' instead of '='?" 1 1 1 6 'a + 1 = 2\n'
+'del f()' SyntaxError 'cannot delete function call' 1 5 1 8 'del f()\n'
+'(a, b) += 1' SyntaxError "'tuple' is an illegal expression for augmented assignment" 1 1 1 7 '(a, b) += 1\n'
+'x := 1' SyntaxError 'invalid syntax' 1 3 1 5 'x := 1\n'
+'[x for x in]' SyntaxError 'invalid syntax' 1 12 1 13 '[x for x in]\n'
+'def f(x, x=1, y): pass' SyntaxError 'parameter without a default follows parameter with a default' 1 15 1 16 'def f(x, x=1, y): pass\n'
+'f(a=1, b)' SyntaxError 'positional argument follows keyword argument' 1 9 1 10 'f(a=1, b)\n'
+'f(**a, *b)' SyntaxError 'iterable argument unpacking follows keyword argument unpacking' 1 6 1 10 'f(**a, *b)\n'
+'lambda x=1, y: 1' SyntaxError 'parameter without a default follows parameter with a default' 1 13 1 14 'lambda x=1, y: 1\n'
+'import a.b as' SyntaxError 'invalid syntax' 1 14 1 15 'import a.b as\n'
+'from x import' SyntaxError "Expected one or more names after 'import'" 1 14 1 14 'from x import\n'
+'from . import *, a' SyntaxError 'invalid syntax' 1 16 1 17 'from . import *, a\n'
+'try:\n    pass' SyntaxError "expected 'except' or 'finally' block" 2 9 2 -1 '    pass\n'
+'try:\n    pass\nexcept:\n    pass\nexcept ValueError:\n    pass' OK
+'else: pass' SyntaxError 'invalid syntax' 1 1 1 5 'else: pass\n'
+'x = 1 if y' SyntaxError "expected 'else' after 'if' expression" 1 5 1 11 'x = 1 if y\n'
+'a b c' SyntaxError 'invalid syntax' 1 3 1 4 'a b c\n'
+'1 = x' SyntaxError "cannot assign to literal here. Maybe you meant '==' instead of '='?" 1 1 1 2 '1 = x\n'
+'True = 1' SyntaxError 'cannot assign to True' 1 1 1 5 'True = 1\n'
+'None += 1' SyntaxError "'None' is an illegal expression for augmented assignment" 1 1 1 5 'None += 1\n'
+"f'{x'" SyntaxError "f-string: expecting '}'" 1 5 1 5 "f'{x'"
+"f'{}'" SyntaxError "f-string: valid expression required before '}'" 1 4 1 5 "f'{}'\n"
+"f'{x!z}'" SyntaxError "f-string: invalid conversion character 'z': expected 's', 'r', or 'a'" 1 6 1 7 "f'{x!z}'\n"
+"t'{x:'" SyntaxError "t-string: expecting '}', or format specs" 1 6 1 7 "t'{x:'\n"
+"'abc" SyntaxError 'unterminated string literal (detected at line 1)' 1 1 1 1 "'abc"
+"'''abc" SyntaxError 'unterminated triple-quoted string literal (detected at line 1)' 1 1 1 1 "'''abc"
+'x = 0b2' SyntaxError "invalid digit '2' in binary literal" 1 7 1 7 'x = 0b2'
+'x = 1__0' SyntaxError 'invalid decimal literal' 1 6 1 6 'x = 1__0'
+'x = 09' SyntaxError 'leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers' 1 5 1 6 'x = 09'
+'x = $' SyntaxError 'invalid syntax' 1 5 1 6 'x = $\n'
+'x = 1 \\ 2' SyntaxError 'unexpected character after line continuation character' 1 8 1 0 'x = 1 \\ 2\n'
+'if x:\npass' IndentationError "expected an indented block after 'if' statement on line 1" 2 1 2 5 'pass\n'
+'if x:\n    pass\n  pass' IndentationError 'unindent does not match any outer indentation level' 3 7 3 -1 '  pass\n'
+'  x = 1' IndentationError 'unexpected indent' 1 2 1 -1 '  x = 1\n'
+'def f():\n\treturn 1\n        return 2' TabError 'inconsistent use of tabs and spaces in indentation' 3 1 3 0 '        return 2\n'
+'x = {a: 1, b}' SyntaxError "':' expected after dictionary key" 1 12 1 0 'x = {a: 1, b}\n'
+'match x:\n    case 1 + 1: pass' SyntaxError 'imaginary number required in complex literal' 2 14 2 15 '    case 1 + 1: pass\n'
+'match x:\n    case {**a, **b}: pass' SyntaxError 'invalid syntax' 2 16 2 18 '    case {**a, **b}: pass\n'
+'raise from x' SyntaxError "did you forget an expression between 'raise' and 'from'?" 1 1 1 11 'raise from x\n'
+'def f[](): pass' SyntaxError 'Type parameter list cannot be empty' 1 7 1 7 'def f[](): pass\n'
+'async x = 1' SyntaxError 'invalid syntax' 1 7 1 8 'async x = 1\n'
+'x = é€' SyntaxError "invalid character '€' (U+20AC)" 1 6 1 6 'x = é€'
+'x = 1 = 2' SyntaxError 'cannot assign to literal' 1 5 1 6 'x = 1 = 2\n'
+'with a as 1: pass' SyntaxError 'cannot assign to literal' 1 11 1 12 'with a as 1: pass\n'
+'nonlocal = 1' SyntaxError 'invalid syntax' 1 10 1 11 'nonlocal = 1\n'
+'from __future__ import braces' SyntaxError 'not a chance' 1 24 1 30 None
+'lazy from __future__ import annotations' SyntaxError 'lazy from __future__ import is not allowed' 1 1 1 5 'lazy from __future__ import annotations\n'
+'return 1' SyntaxError "'return' outside function" 1 1 1 9 None
+'break' SyntaxError "'break' outside loop" 1 1 1 6 None
+'def f():\n    continue' SyntaxError "'continue' not properly in loop" 2 5 2 13 None
+'await x' SyntaxError "'await' outside function" 1 1 1 8 None
+'def f(a, a): pass' SyntaxError "duplicate parameter 'a' in function definition" 1 10 1 11 None
+'x = 1\nfrom __future__ import annotations' SyntaxError 'from __future__ imports must occur at the beginning of the file' 2 1 2 35 None
+'def f():\n    lazy import x' SyntaxError 'lazy import not allowed inside functions' 2 5 2 18 None
+'x = (1,\n' SyntaxError "'(' was never closed" 1 5 1 0 'x = (1,\n'
+'\tif x:\n        pass' IndentationError 'unexpected indent' 1 1 1 -1 '\tif x:\n'
+b"x = '\xff'\n" "Non-UTF-8 code starting with '\\xff' on line 1, but no encoding declared; see https://peps.python.org/pep-0263/ for details" 1 6 1 6 "x = '�'"
+b"# coding: latin-1\nx = '\xff'\n" OK Module(body=[Assign(targets=[Name(id='x', ctx=Store())], value=Constant(value='ÿ'))])
+b'\xef\xbb\xbf# coding: latin-1\n' 'encoding problem: iso-8859-1 with BOM' 1 0 1 17 '# coding: latin-1'
+b'# coding: nope\n' 'unknown encoding: nope' 0 -1 None None None
+exec "'(' was never closed" <string> 1 5 'x = ('
+eval 'invalid syntax' <string> 1 4 5 '1 +* 2'
+digits 'Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit - Consider hexadecimal for huge integer literals to avoid decimal conversion limits.' 1 0 1 0 4306
+ValueError: identifier field can't represent 'None' constant
+--- exit 0

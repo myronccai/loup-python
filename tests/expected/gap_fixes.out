@@ -1,0 +1,56 @@
+True False
+TypeError comparing strings with non-ASCII characters is not supported
+TypeError a bytes-like object is required, not 'str'
+TypeError unsupported operand types(s) or combination of types: 'int' and 'int'
+True
+2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628
+True 16
+None documented None None True
+Subject: hi
+TypeError descriptor 'upper' for 'str' objects doesn't apply to a 'int' object
+TypeError descriptor '__eq__' requires a 'str' object but received a 'int'
+TypeError descriptor 'append' for 'list' objects doesn't apply to a 'str' object
+ok 2
+TypeError descriptor '__getitem__' for 'list' objects doesn't apply to a 'int' object
+TypeError descriptor 'get' for 'dict' objects doesn't apply to a 'dict_items' object
+ok A
+ok {1: None, 2: None}
+ok list[int]
+ok {97: 98}
+TypeError descriptor '__eq__' requires a 'str' object but received a 'WrongSlot'
+RecursionError
+True 1 True True True
+-1 0 5000 False 5000
+-1 0 500000 False 500000
+3000 6041 2
+b'a' 1j
+0 abc [1] d
+MemoryError 
+OverflowError repeated string is too long
+MemoryError 
+TypeError __setitem__ expected 2 arguments, got 0
+TypeError expected 1 argument, got 0
+TypeError expected 0 arguments, got 1
+0x80 None 3 3 f
+9
+[1, 3]
+None 6
+SyntaxError multiple statements found while compiling a single statement 1 6
+[5]
+2
+NameError name 'abs' is not defined
+TypeError 'NoneType' object is not subscriptable
+13
+[4, 9] (1.7319121124709868e-16+2.8284271247461903j) 2
+ValueError map() argument 2 is shorter than argument 1
+TypeError iter(v, w): v must be callable
+TypeError NoneType takes no arguments
+TypeError NotImplemented should not be used in a boolean context
+TypeError sum() can't sum bytes [use b''.join(seq) instead]
+ValueError chr() arg not in range(0x110000)
+TypeError 'int' object is not iterable
+NotImplemented NotImplemented 2
+'typed' 'prompt> '
+binary é
+BufferedWriter BufferedReader
+--- exit 0

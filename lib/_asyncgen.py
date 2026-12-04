@@ -4,7 +4,7 @@
     hook the first time an async generator is stepped (__anext__, asend,
     athrow or aclose), as CPython does. The finalizer hook is kept but never
     called: loup-python does not finalize objects (specs/python-subset.md,
-    deviation 45).
+    deviation 34).
 """
 
 import _loup

@@ -1,0 +1,881 @@
+@mode(host.native)
+
+## Python threads: the native module _loupthread behind lib/_thread.py
+## (CPython's Modules/_threadmodule.c), the switch of the interpreter's
+## per-thread fields when the GIL changes hands, locks, thread-local data
+## and what fork() leaves in the child. gil.loup has the GIL and the OS
+## threads; pythread.loup the records.
+##
+## Interp reaches these functions (they take the interpreter as a
+## Builtins): Builtins.threadFunc for _loupthread's functions, and
+## Interp.switchTo and Interp.runThread for the GIL (gil.GilClient).
+##
+## Under `loup run`, which cannot call the C library, no thread starts
+## (start raises RuntimeError) and a lock that is held cannot be waited
+## for without a timeout (RuntimeError instead of blocking forever).
+
+from values import (Value, vget, PyInstance, PyDict);
+from runtime import (PyExc, excValue);
+from builtins import (Builtins);
+from pythread import (PyThreadState, PyLock, PyLocalData);
+from gil import (GilBox, gilNative, gilActive, gilStart, gilCurrent, gilIsMain, gilMain, gilStateOwner,
+    gilSetStateOwner, gilRelease, gilReacquire, gilSelfIdent, gilNativeIdBuf, gilSetName, gilNameBuf, gilFree,
+    gilMalloc, gilStackSizeOk, gilSpawn, semGet, semPut, semWait, semPost, gilAfterFork);
+from system.time import (monotonicNs);
+from posixnative import (le64);
+
+## A new thread's stack when threading.stack_size() was not set: 16 MiB,
+## as CPython's on macOS (THREAD_STACK_SIZE).
+const DEFAULT_STACK: int = 16777216;
+## How long the main thread waits for a lock between two looks at the
+## signals (its handlers run in the main thread, and interrupt_main).
+const MAIN_SLICE_NS: int = 20000000;
+## A waiter that has waited this long is handed the lock (PyMutex's
+## fairness rule: TIME_TO_BE_FAIR_NS).
+const FAIR_NS: int = 1000000;
+## Timeouts beyond this (about three years) wait forever.
+const FOREVER_NS: int = 100000000000000000;
+
+## _loupthread.<fname>(args).
+pub safe func threadCall(edits it: Builtins, fname: string, args: list[Value]): Value {
+    if (fname == "acquire") {
+        # acquire(lock, blocking, timeout in ns or -1)
+        let lk = lockOf(edits: it, args[0]);
+        return Value.VBool(b_ = lockAcquire(edits: it, lk, it.truthy(args[1]), it.toIndex(args[2])));
+    }
+    if (fname == "release") {
+        let lk = lockOf(edits: it, args[0]);
+        if (!lk.locked) {
+            return it.raiseErr("RuntimeError", "release unlocked lock");
+        }
+        lockRelease(edits: it, lk);
+        return Value.VNone;
+    }
+    if (fname == "locked") {
+        let lk = lockOf(edits: it, args[0]);
+        return Value.VBool(b_ = lk.locked);
+    }
+    if (fname == "racquire") {
+        let lk = lockOf(edits: it, args[0]);
+        return Value.VBool(b_ = rlockAcquire(edits: it, lk, it.truthy(args[1]), it.toIndex(args[2])));
+    }
+    if (fname == "rrelease") {
+        let lk = lockOf(edits: it, args[0]);
+        rlockRelease(edits: it, lk);
+        return Value.VNone;
+    }
+    return threadCall2(edits: it, fname, args);
+}
+
+safe func threadCall2(edits it: Builtins, fname: string, args: list[Value]): Value {
+    if (fname == "lock_new") {
+        # lock_new(obj, reentrant): obj's lock record.
+        match args[0] {
+            Value.VInst(o) => {
+                let op = o;
+                op.setExt(PyLock(it.truthy(args[1])));
+            },
+            _ => {},
+        }
+        return Value.VNone;
+    }
+    if (fname == "local_enter") {
+        localEnter(edits: it, args[0]);
+        return Value.VNone;
+    }
+    if (fname == "get_ident") {
+        return Value.VInt(i_ = gilSelfIdent());
+    }
+    if (fname == "rinfo") {
+        # rinfo(rlock): (owner ident, count), the owner 0 when unlocked.
+        let lk = lockOf(edits: it, args[0]);
+        let owner = if (lk.count > 0) { lk.owner } else { 0 };
+        return it.mkTuple([Value.VInt(i_ = owner), Value.VInt(i_ = lk.count)]);
+    }
+    if (fname == "release_save") {
+        # release_save(rlock): releases it fully; (count, owner).
+        let lk = lockOf(edits: it, args[0]);
+        if (lk.count == 0 or lk.owner != gilSelfIdent()) {
+            return it.raiseErr("RuntimeError", "cannot release un-acquired lock");
+        }
+        let saved = it.mkTuple([Value.VInt(i_ = lk.count), Value.VInt(i_ = lk.owner)]);
+        lk.count = 0;
+        lk.owner = 0;
+        lockRelease(edits: it, lk);
+        return saved;
+    }
+    if (fname == "acquire_restore") {
+        # acquire_restore(rlock, count, owner)
+        let lk = lockOf(edits: it, args[0]);
+        let got = lockAcquire(edits: it, lk, true, -1);
+        lk.owner = it.toIndex(args[2]);
+        lk.count = it.toIndex(args[1]);
+        return Value.VNone;
+    }
+    if (fname == "reinit") {
+        # _at_fork_reinit(lock): unlocked, with no waiters.
+        let lk = lockOf(edits: it, args[0]);
+        lk.locked = false;
+        lk.owner = 0;
+        lk.count = 0;
+        lk.waiters = [];
+        lk.handoff = 0;
+        return Value.VNone;
+    }
+    return threadCall3(edits: it, fname, args);
+}
+
+safe func threadCall3(edits it: Builtins, fname: string, args: list[Value]): Value {
+    if (fname == "available") {
+        return Value.VBool(b_ = gilNative());
+    }
+    if (fname == "start") {
+        # start(bootstrap, handle, daemon, context, stack size): the ident.
+        return Value.VInt(i_ = threadStart(edits: it, args[0], args[1], it.truthy(args[2]), args[3], it.toIndex(args[4])));
+    }
+    if (fname == "local_init") {
+        # local_init(obj, args, kwargs)
+        localInit(edits: it, args[0], args[1], args[2]);
+        return Value.VNone;
+    }
+    if (fname == "main_ident") {
+        return Value.VInt(i_ = mainIdent(edits: it));
+    }
+    if (fname == "native_id") {
+        return Value.VInt(i_ = nativeId(edits: it));
+    }
+    if (fname == "count") {
+        # Threads started here that are still alive (not the main one).
+        let n = it.threadStates.len();
+        return Value.VInt(i_ = if (n > 0) { n - 1 } else { 0 });
+    }
+    if (fname == "is_main") {
+        return Value.VBool(b_ = gilIsMain());
+    }
+    if (fname == "stack_ok") {
+        let n = it.toIndex(args[0]);
+        return Value.VBool(b_ = !gilNative() or gilStackSizeOk(n));
+    }
+    if (fname == "set_name") {
+        # set_name(bytes): pthread_setname_np(); 0 or an errno.
+        if (!gilNative()) {
+            return Value.VInt(i_ = 0);
+        }
+        let data = it.loupBytesOf(args[0]);
+        let p = gilMalloc(data.length() + 1);
+        var raw: list[int] = [];
+        var i = 0;
+        while (i < data.length()) {
+            raw.push(data[i]);
+            i += 1;
+        }
+        raw.push(0);
+        var rc = 5;
+        if (it.pn.poke(p, bytesFromInts(raw))) {
+            rc = gilSetName(p);
+        }
+        gilFree(p);
+        return Value.VInt(i_ = rc);
+    }
+    if (fname == "get_name") {
+        # get_name(): the thread's name as bytes, or None.
+        if (!gilNative()) {
+            return Value.VNone;
+        }
+        let p = gilNameBuf();
+        if (p == 0) {
+            return Value.VNone;
+        }
+        let b = it.pn.read(p, 64);
+        gilFree(p);
+        var end = 0;
+        while (end < 64 and b[end] != 0) {
+            end += 1;
+        }
+        return it.pyBytes(b.slice(0, end));
+    }
+    return threadCall4(edits: it, fname, args);
+}
+
+safe func threadCall4(edits it: Builtins, fname: string, args: list[Value]): Value {
+    if (fname == "interrupt_main") {
+        # interrupt_main(signum): the main thread runs the signal's handler
+        # (now, when it is the caller).
+        let sig = it.toIndex(args[0]);
+        if (gilIsMain()) {
+            it.runSignalHandlers([sig]);
+        } else {
+            it.pendingSignals.push(sig);
+        }
+        return Value.VNone;
+    }
+    if (fname == "adopt") {
+        # adopt(handle, ident): the handle _make_thread_handle made for the
+        # running thread (the main thread's), marked done in a forked child
+        # the thread does not survive into.
+        let ts = curState(edits: it);
+        match ts.handle {
+            Value.VNone => {
+                if (it.toIndex(args[1]) == gilSelfIdent()) {
+                    ts.handle = args[0];
+                }
+            },
+            _ => {},
+        }
+        return Value.VNone;
+    }
+    if (fname == "after_fork") {
+        afterForkChild(edits: it);
+        return Value.VNone;
+    }
+    return it.raiseErr("AttributeError", i"module '_loupthread' has no attribute '{$ fname $}'");
+}
+
+# ------------------------------------------------------------ threads
+
+## Sets up threads on first use: the main thread's record and the GIL,
+## which the caller (the main thread) holds.
+pub safe func threadsInit(edits it: Builtins): void {
+    if (gilActive()) {
+        return;
+    }
+    let ts = curState(edits: it);
+    if (ts.sem == 0) {
+        ts.sem = semGet();
+    }
+    let main = gilMain();
+    match it.threadClient {
+        Some(box) => { gilStart(main, box); },
+        None => {},
+    }
+}
+
+## The running thread's record (the main thread's is made on first use).
+safe func curState(edits it: Builtins): PyThreadState {
+    let me = gilCurrent();
+    if (!it.threadStates.contains_key(me)) {
+        let ts = PyThreadState(me);
+        ts.ident = gilSelfIdent();
+        it.threadStates[me] = ts;
+        if (it.threadMainIdent == 0) {
+            it.threadMainIdent = ts.ident;
+        }
+    }
+    return it.threadStates[me];
+}
+
+## The main thread's ident (pthread_self of the thread that ran the
+## program, or that forked).
+safe func mainIdent(edits it: Builtins): int {
+    if (it.threadMainIdent == 0 and gilIsMain()) {
+        it.threadMainIdent = gilSelfIdent();
+    }
+    return it.threadMainIdent;
+}
+
+## The calling thread's system id (get_native_id).
+safe func nativeId(edits it: Builtins): int {
+    if (!gilNative()) {
+        return 1;
+    }
+    let p = gilNativeIdBuf();
+    if (p == 0) {
+        return 0;
+    }
+    let b = it.pn.read(p, 8);
+    gilFree(p);
+    return le64(b, 0);
+}
+
+## Starts a thread that calls boot (a Python callable taking no argument)
+## and then marks handle (lib/_thread.py's _ThreadHandle) done; returns
+## its ident.
+safe func threadStart(edits it: Builtins, boot: Value, handle: Value, daemon: bool, context: Value, stack: int): int {
+    if (!gilNative()) {
+        it.raiseErr("RuntimeError", "can't start new thread");
+        return 0;
+    }
+    let me = mainIdent(edits: it);
+    threadsInit(edits: it);
+    let tnum = it.threadNext;
+    it.threadNext = tnum + 1;
+    let ts = PyThreadState(tnum);
+    ts.boot = boot;
+    ts.handle = handle;
+    ts.daemon = daemon;
+    ts.sem = semGet();
+    match context {
+        Value.VNone => {},
+        _ => {
+            ts.context = context;
+            ts.hasContext = true;
+        },
+    }
+    it.threadStates[tnum] = ts;
+    let (rc, tid) = gilSpawn(tnum, if (stack > 0) { stack } else { DEFAULT_STACK });
+    if (rc != 0) {
+        it.threadStates.remove(tnum);
+        semPut(ts.sem);
+        gilFree(tid);
+        it.raiseErr("RuntimeError", "can't start new thread");
+        return 0;
+    }
+    let ident = le64(it.pn.read(tid, 8), 0);
+    gilFree(tid);
+    ts.ident = ident;
+    match handle {
+        Value.VInst(_) => { it.setAttr(handle, "_ident", Value.VInt(i_ = ident)); },
+        _ => {},
+    }
+    return ident;
+}
+
+## A new thread's Python part, run once it holds the GIL (gilThreadMain).
+pub safe func threadRun(edits it: Builtins, tnum: int): void {
+    if (!it.threadStates.contains_key(tnum)) {
+        return;
+    }
+    let ts = it.threadStates[tnum];
+    ts.ident = gilSelfIdent();
+    try {
+        let r = it.callValue(ts.boot, [], {});
+    } catch (PyExc as e) {
+        # lib/_thread.py's bootstrap reports exceptions itself.
+        it.writeErr(it.excHeader(excValue(e)) + "\n");
+    } catch (Exception as e) {
+        it.writeErr("Fatal error in thread: " + e.message + "\n");
+    }
+    threadEnd(edits: it, tnum);
+}
+
+## A thread's end: its thread-local dicts go, its handle is marked done
+## (which wakes the threads joining it), and its record goes.
+safe func threadEnd(edits it: Builtins, tnum: int): void {
+    let ts = it.threadStates[tnum];
+    for (ld in ts.locals) {
+        let l = ld;
+        if (l.dicts.contains_key(tnum)) {
+            l.dicts.remove(tnum);
+        }
+        if (l.owner == tnum) {
+            l.owner = 0;
+            let o = l.obj;
+            o.pyd = None;
+        }
+    }
+    handleDone(edits: it, ts.handle, false);
+    semPut(ts.sem);
+    it.threadStates.remove(tnum);
+    gilSetStateOwner(0);
+}
+
+## Marks a thread's handle (lib/_thread.py's _ThreadHandle) done and
+## releases its lock, which wakes the threads joining it; in a forked
+## child (reset), the lock is only reset (its waiters are gone).
+safe func handleDone(edits it: Builtins, handle: Value, reset: bool): void {
+    match handle {
+        Value.VInst(_) => {},
+        _ => { return; },
+    }
+    try {
+        it.setAttr(handle, "_done", Value.VBool(b_ = true));
+        match it.getAttrOpt(handle, "_lock") {
+            Some(lv) => {
+                let lk = lockOf(edits: it, lv);
+                if (reset) {
+                    lk.locked = false;
+                    lk.waiters = [];
+                    lk.handoff = 0;
+                } else if (lk.locked) {
+                    lockRelease(edits: it, lk);
+                }
+            },
+            None => {},
+        }
+    } catch (PyExc as e) {
+    }
+}
+
+## Saves the running thread's fields of PyRuntime, TypeMethods and
+## Builtins in ts (Interp.switchTo adds its own).
+pub safe func threadSave(edits it: Builtins, ts: PyThreadState): void {
+    let t = ts;
+    t.saved = true;
+    t.frameFns = it.frameFns;
+    t.frameLines = it.frameLines;
+    t.frameObjs = it.frameObjs;
+    t.twIdx = it.twIdx;
+    t.twScopes = it.twScopes;
+    t.vmRuns = it.vmRuns;
+    t.curLine = it.curLine;
+    t.curPos = it.curPos;
+    t.altPos = it.altPos;
+    t.altFor = it.altFor;
+    t.handling = it.handling;
+    t.traceFunc = it.traceFunc;
+    t.profileFunc = it.profileFunc;
+    t.nativeDepth = it.nativeDepth;
+    t.asyncGenFirstIter = it.asyncGenFirstIter;
+    t.reprActive = it.reprActive;
+    t.pctBytes = it.pctBytes;
+    t.fmtDepth = it.fmtDepth;
+    t.coroOriginDepth = it.coroOriginDepth;
+    t.rxSubject = it.rxSubject;
+    match vget(it.modules, "_contextvars") {
+        Some(mv) => {
+            match mv {
+                Value.VModule(m) => {
+                    match vget(m.scope.vars, "_current") {
+                        Some(c) => {
+                            t.context = c;
+                            t.hasContext = true;
+                        },
+                        None => {},
+                    }
+                },
+                _ => {},
+            }
+        },
+        None => {},
+    }
+}
+
+## Loads thread ts's fields (saved, or a new thread's empty state).
+pub safe func threadLoad(edits it: Builtins, ts: PyThreadState): void {
+    it.frameFns = ts.frameFns;
+    it.frameLines = ts.frameLines;
+    it.frameObjs = ts.frameObjs;
+    it.twIdx = ts.twIdx;
+    it.twScopes = ts.twScopes;
+    it.vmRuns = ts.vmRuns;
+    it.curLine = ts.curLine;
+    it.curPos = ts.curPos;
+    it.altPos = ts.altPos;
+    it.altFor = ts.altFor;
+    it.handling = ts.handling;
+    it.traceFunc = ts.traceFunc;
+    it.profileFunc = ts.profileFunc;
+    it.nativeDepth = ts.nativeDepth;
+    it.asyncGenFirstIter = ts.asyncGenFirstIter;
+    it.reprActive = ts.reprActive;
+    it.pctBytes = ts.pctBytes;
+    it.fmtDepth = ts.fmtDepth;
+    it.coroOriginDepth = ts.coroOriginDepth;
+    it.rxSubject = ts.rxSubject;
+    # A thread may have lost the GIL between localEnter and the attribute
+    # access it was for: its thread-local objects show its dicts again.
+    for (ld in ts.locals) {
+        let l = ld;
+        if (l.owner != ts.tnum and l.dicts.contains_key(ts.tnum)) {
+            let o = l.obj;
+            o.setPyd(l.dicts[ts.tnum]);
+            l.owner = ts.tnum;
+        }
+    }
+    if (ts.hasContext) {
+        match vget(it.modules, "_contextvars") {
+            Some(mv) => {
+                match mv {
+                    Value.VModule(m) => { m.scope.setVar("_current", ts.context); },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+    }
+}
+
+## In a forked child: only the calling thread lives on, as the main
+## thread, with a new GIL (CPython's PyOS_AfterFork_Child). The other
+## threads' handles are marked done (lib/_thread.py's _after_fork does
+## that, from the list the child keeps), and every lock's waiters are
+## gone with their threads.
+pub safe func afterForkChild(edits it: Builtins): void {
+    if (it.threadStates.len() == 0) {
+        it.threadMainIdent = gilSelfIdent();
+        return;
+    }
+    let me = gilCurrent();
+    let sem = gilAfterFork(me);
+    var keep: dict[int, PyThreadState] = {};
+    for (t in it.threadStates.keys()) {
+        let ts = it.threadStates[t];
+        if (t == me) {
+            ts.sem = sem;
+            ts.ident = gilSelfIdent();
+            ts.waitingImport = "";
+            keep[me] = ts;
+            match ts.handle {
+                Value.VInst(_) => {
+                    try {
+                        it.setAttr(ts.handle, "_ident", Value.VInt(i_ = ts.ident));
+                    } catch (PyExc as e) {
+                    }
+                },
+                _ => {},
+            }
+        } else {
+            handleDone(edits: it, ts.handle, true);
+        }
+    }
+    it.threadStates = keep;
+    it.threadMainIdent = gilSelfIdent();
+    it.pendingSignals = [];
+    it.moduleIniting = {};
+}
+
+# ------------------------------------------------------------ imports
+
+## Before using module name, which sys.modules holds: when another thread
+## is still running its body, waits until it has finished, as CPython's
+## per-module import locks do; unless that thread waits, directly or
+## through others, for a module this thread is importing (a deadlock:
+## CPython then also gives the module as it is).
+pub safe func importWait(edits it: Builtins, name: string): void {
+    if (!gilActive()) {
+        return;
+    }
+    let me = gilCurrent();
+    if (!it.threadStates.contains_key(me)) {
+        return;
+    }
+    let ts = it.threadStates[me];
+    while (true) {
+        let owner = match it.moduleIniting.get(name) {
+            Some(t) => t,
+            None => 0,
+        };
+        if (owner == 0 or owner == me or !it.threadStates.contains_key(owner)) {
+            return;
+        }
+        if (importCycle(edits: it, owner, me)) {
+            return;
+        }
+        ts.waitingImport = name;
+        it.sleepNanos(200000);
+        ts.waitingImport = "";
+    }
+}
+
+## Whether thread t waits for an import of thread me, directly or through
+## other threads.
+safe func importCycle(edits it: Builtins, t: int, me: int): bool {
+    var cur = t;
+    var steps = 0;
+    while (steps < 100) {
+        if (cur == me) {
+            return true;
+        }
+        if (!it.threadStates.contains_key(cur)) {
+            return false;
+        }
+        let w = it.threadStates[cur].waitingImport;
+        if (w == "") {
+            return false;
+        }
+        cur = match it.moduleIniting.get(w) {
+            Some(o) => o,
+            None => 0,
+        };
+        steps += 1;
+    }
+    return false;
+}
+
+# -------------------------------------------------------------- locks
+
+## The lock record of a lock object (lib/_thread.py's lock and RLock).
+safe func lockOf(edits it: Builtins, v: Value): PyLock {
+    match v {
+        Value.VInst(o) => {
+            match o.ext {
+                Some(bx) => {
+                    if (bx.obj is PyLock) {
+                        return bx.obj as PyLock;
+                    }
+                },
+                None => {},
+            }
+        },
+        _ => {},
+    }
+    it.typeError("not a lock");
+    return PyLock(false);
+}
+
+## Takes lock lk: at once when it is free, else (when blocking) waiting at
+## most timeoutNs nanoseconds (negative: no limit). Whether it was taken.
+pub safe func lockAcquire(edits it: Builtins, lk: PyLock, blocking: bool, timeoutNs: int): bool {
+    let l = lk;
+    if (!l.locked) {
+        l.locked = true;
+        return true;
+    }
+    if (!blocking) {
+        return false;
+    }
+    return lockWait(edits: it, l, timeoutNs);
+}
+
+## xs with v inserted before index at.
+func insertedAt(xs: list[int], at: int, v: int): list[int] {
+    var out: list[int] = [];
+    var i = 0;
+    while (i < xs.len()) {
+        if (i == at) {
+            out.push(v);
+        }
+        out.push(xs[i]);
+        i += 1;
+    }
+    if (at >= xs.len()) {
+        out.push(v);
+    }
+    return out;
+}
+
+## Removes thread t from lk's waiters: where it was, or -1 when it was not
+## there (a release took it out and posted its semaphore).
+func dropWaiter(lk: PyLock, t: int): int {
+    var i = 0;
+    let l = lk;
+    while (i < l.waiters.len()) {
+        if (l.waiters[i] == t) {
+            l.waiters.remove(i);
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+## Waits for lock lk (held by someone) without the GIL, on the calling
+## thread's semaphore. The main thread looks at the signals every
+## MAIN_SLICE_NS; their handlers may raise, which ends the wait.
+safe func lockWait(edits it: Builtins, lk: PyLock, timeoutNs: int): bool {
+    let l = lk;
+    if (!gilNative()) {
+        # `loup run`: no other thread can release it.
+        if (timeoutNs < 0) {
+            it.raiseErr("RuntimeError", "deadlock: acquiring a lock that is held, with no other thread to release it");
+        }
+        it.sleepNanos(timeoutNs);
+        if (!l.locked) {
+            l.locked = true;
+            return true;
+        }
+        return false;
+    }
+    threadsInit(edits: it);
+    let me = gilCurrent();
+    let ts = it.threadStates[me];
+    let start = monotonicNs();
+    let deadline = if (timeoutNs < 0 or timeoutNs > FOREVER_NS) { -1 } else { start + timeoutNs };
+    ts.waitStart = start;
+    var place = l.waiters.len();
+    while (true) {
+        if (place > l.waiters.len()) {
+            place = l.waiters.len();
+        }
+        l.waiters = insertedAt(l.waiters, place, me);
+        var slice = -1;
+        if (deadline >= 0) {
+            slice = deadline - monotonicNs();
+            if (slice < 0) {
+                slice = 0;
+            }
+        }
+        let main = gilIsMain();
+        if (main and (slice < 0 or slice > MAIN_SLICE_NS)) {
+            slice = MAIN_SLICE_NS;
+        }
+        let held = gilRelease();
+        let woke = semWait(ts.sem, slice);
+        gilReacquire(held);
+        place = 0;
+        if (!woke) {
+            let at = dropWaiter(l, me);
+            if (at < 0) {
+                # A release took us out and posted: take that permit.
+                let got = semWait(ts.sem, -1);
+            } else {
+                place = at;
+            }
+        }
+        if (main) {
+            # Signal handlers (and _thread.interrupt_main()) run before the
+            # wait goes on or ends; one that raises ends it, as EINTR does
+            # in CPython, passing on a lock it was handed.
+            try {
+                it.signalCheckpoint();
+            } catch (PyExc as e) {
+                if (l.handoff == me) {
+                    l.handoff = 0;
+                    lockRelease(edits: it, l);
+                }
+                throw e;
+            }
+        }
+        if (l.handoff == me) {
+            l.handoff = 0;
+            return true;
+        }
+        if (!l.locked) {
+            l.locked = true;
+            return true;
+        }
+        if (deadline >= 0 and monotonicNs() >= deadline) {
+            return false;
+        }
+    }
+    return false;
+}
+
+## Releases lock lk (held), waking its first waiter: the lock is handed to
+## a waiter that has waited FAIR_NS, else it is free for whoever comes
+## first.
+pub safe func lockRelease(edits it: Builtins, lk: PyLock): void {
+    let l = lk;
+    while (l.waiters.len() > 0) {
+        let t = l.waiters[0];
+        l.waiters.remove(0);
+        if (it.threadStates.contains_key(t)) {
+            let ts = it.threadStates[t];
+            if (monotonicNs() - ts.waitStart >= FAIR_NS) {
+                l.handoff = t;
+            } else {
+                l.locked = false;
+            }
+            semPost(ts.sem);
+            return;
+        }
+    }
+    l.locked = false;
+}
+
+## RLock.acquire: the owner takes it again at once.
+safe func rlockAcquire(edits it: Builtins, lk: PyLock, blocking: bool, timeoutNs: int): bool {
+    let l = lk;
+    let me = gilSelfIdent();
+    if (l.count > 0 and l.owner == me) {
+        l.count += 1;
+        return true;
+    }
+    if (!lockAcquire(edits: it, l, blocking, timeoutNs)) {
+        return false;
+    }
+    l.owner = me;
+    l.count = 1;
+    return true;
+}
+
+## RLock.release: only by the owner; the last release frees it.
+safe func rlockRelease(edits it: Builtins, lk: PyLock): void {
+    let l = lk;
+    if (l.count == 0 or l.owner != gilSelfIdent()) {
+        it.raiseErr("RuntimeError", "cannot release un-acquired lock");
+        return;
+    }
+    l.count -= 1;
+    if (l.count == 0) {
+        l.owner = 0;
+        lockRelease(edits: it, l);
+    }
+}
+
+# ------------------------------------------------------- thread-local data
+
+## A new _thread._local: its record, and the creating thread's dict.
+safe func localInit(edits it: Builtins, obj: Value, args: Value, kwargs: Value): void {
+    match obj {
+        Value.VInst(o) => {
+            let ld = PyLocalData(o);
+            ld.args = args;
+            ld.kwargs = kwargs;
+            let op = o;
+            op.setExt(ld);
+            let me = gilCurrent();
+            let d = PyDict(it.newId());
+            ld.dicts[me] = d;
+            ld.owner = me;
+            op.setPyd(d);
+            noteLocal(edits: it, me, ld);
+        },
+        _ => {},
+    }
+}
+
+## Records that thread tnum has a dict in ld (dropped when it ends).
+safe func noteLocal(edits it: Builtins, tnum: int, ld: PyLocalData): void {
+    if (tnum == gilCurrent()) {
+        let me = curState(edits: it);
+        me.locals.push(ld);
+        return;
+    }
+    if (it.threadStates.contains_key(tnum)) {
+        let ts = it.threadStates[tnum];
+        ts.locals.push(ld);
+    }
+}
+
+## Before an attribute access of a _thread._local: the instance's
+## attributes become the running thread's dict, made (and __init__ called
+## with the constructor's arguments) on the thread's first access.
+safe func localEnter(edits it: Builtins, obj: Value): void {
+    match obj {
+        Value.VInst(o) => {
+            match o.ext {
+                Some(bx) => {
+                    if (bx.obj is PyLocalData) {
+                        let ld = bx.obj as PyLocalData;
+                        let me = gilCurrent();
+                        if (ld.owner == me) {
+                            return;
+                        }
+                        let op = o;
+                        if (ld.dicts.contains_key(me)) {
+                            op.setPyd(ld.dicts[me]);
+                            ld.owner = me;
+                            return;
+                        }
+                        let d = PyDict(it.newId());
+                        ld.dicts[me] = d;
+                        ld.owner = me;
+                        op.setPyd(d);
+                        noteLocal(edits: it, me, ld);
+                        localInitCall(edits: it, obj, ld);
+                    }
+                },
+                None => {},
+            }
+        },
+        _ => {},
+    }
+}
+
+## Calls type(obj).__init__(obj, *args, **kwargs) for a thread's new dict,
+## unless __init__ is object's.
+safe func localInitCall(edits it: Builtins, obj: Value, ld: PyLocalData): void {
+    let cls = Value.VClass(o_ = it.typeOf(obj));
+    let init = it.getAttr(cls, "__init__");
+    let base = it.getAttr(Value.VClass(o_ = it.types["object"]), "__init__");
+    if (it.identity(init) == it.identity(base)) {
+        return;
+    }
+    var xs: list[Value] = [obj];
+    for (a in it.toList(ld.args)) {
+        xs.push(a);
+    }
+    var kw: dict[string, Value] = {};
+    match ld.kwargs {
+        Value.VDict(d) => {
+            let items = it.toList(it.callValue(it.getAttr(ld.kwargs, "items"), [], {}));
+            for (item in items) {
+                let pair = it.toList(item);
+                kw[it.strOf(pair[0], "keyword")] = pair[1];
+            }
+        },
+        _ => {},
+    }
+    let r = it.callValue(init, xs, kw);
+}

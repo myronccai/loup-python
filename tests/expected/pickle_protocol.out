@@ -1,0 +1,191 @@
+protocol 0 round trips: 67 of 68 ['Slotted(3, [4]): TypeError: a class that defines __slots__ without defining __getstate__ cannot be pickled']
+protocol 1 round trips: 67 of 68 ['Slotted(3, [4]): TypeError: a class that defines __slots__ without defining __getstate__ cannot be pickled']
+protocol 2 round trips: 68 of 68 []
+protocol 3 round trips: 68 of 68 []
+protocol 4 round trips: 68 of 68 []
+protocol 5 round trips: 68 of 68 []
+-- exceptions
+ValueError ('bad', 1) ('bad', 1)
+KeyError ('k',) 'k'
+FileNotFoundError (2, 'No such file') [Errno 2] No such file: 'f.txt'
+FileNotFoundError (2, 'nf') [Errno 2] nf: 'a' -> 'b'
+Err (3, 'boom') (3, 'boom')
+StopIteration (9,) 9
+ImportError ('m',) m
+AttributeError ('x',) x
+UnicodeDecodeError ('utf-8', b'ab', 0, 1, 'bad') 'utf-8' codec can't decode byte 0x61 in position 0: bad
+SystemExit (3,) 3
+5
+2 nf a b
+m n p
+['note'] [2]
+-- references and state
+True
+True
+True
+1 rebuilt
+2
+5 7
+3
+0 ok
+1 ok
+2 ok
+MyList [1, 2] t
+-- iterators
+[2, 3]
+[(4, 'b'), (5, 'c')]
+[('a', 1), ('b', 2)] [1, 2]
+[3, 2, 1] [0, 1, 2, 3, 4]
+[1, 2] [(1, 2)]
+llo
+[7]
+-- library objects
+-5 (1,) {'key': <built-in function abs>}
+deque([2, 3], maxlen=2) 2
+[('a', [1]), ('b', [2])]
+namespace(a=1, b=[2])
+-- refusals
+PicklingError Can't pickle <function <lambda>
+TypeError cannot pickle 'generator' object
+TypeError cannot pickle memoryview objects
+TypeError cannot pickle 'property' object
+TypeError cannot pickle 'staticmethod' object
+TypeError cannot pickle 'module' object
+TypeError cannot pickle 'weakref.ReferenceType' object
+proxy 0 Point 1 2
+proxy 1 Point 1 2
+proxy 2 Point 1 2
+proxy 3 Point 1 2
+proxy 4 Point 1 2
+proxy 5 Point 1 2
+-- copyreg and Pickler hooks
+Point(2, 1)
+True Point(3, 4)
+["loaded ('pt', 1, 2)", 3]
+point 9
+Slotted(1, 2)
+EOFError
+AttributeError module 'builtins' has no attribute 'nope'
+-- shelve over a dict
+[b'a', b'p'] [1, 2, {'x': (3, 4)}] Point(5, 6)
+-- pickletools
+    0: c    GLOBAL     'copy_reg _reconstructor'
+   25: p    PUT        0
+   28: (    MARK
+   29: c        GLOBAL     '__main__ Point'
+   45: p        PUT        1
+   48: c        GLOBAL     '__builtin__ object'
+   68: p        PUT        2
+   71: N        NONE
+   72: t        TUPLE      (MARK at 28)
+   73: p    PUT        3
+   76: R    REDUCE
+   77: p    PUT        4
+   80: (    MARK
+   81: d        DICT       (MARK at 80)
+   82: p    PUT        5
+   85: V    UNICODE    'x'
+   88: p    PUT        6
+   91: I    INT        1
+   94: s    SETITEM
+   95: V    UNICODE    'y'
+   98: p    PUT        7
+  101: I    INT        2
+  104: s    SETITEM
+  105: b    BUILD
+  106: .    STOP
+highest protocol among opcodes = 0
+    0: \x80 PROTO      4
+    2: \x95 FRAME      30
+   11: }    EMPTY_DICT
+   12: \x94 MEMOIZE    (as 0)
+   13: \x8c SHORT_BINUNICODE 'k'
+   16: \x94 MEMOIZE    (as 1)
+   17: (    MARK
+   18: K        BININT1    1
+   20: G        BINFLOAT   2.5
+   29: \x8c     SHORT_BINUNICODE 's'
+   32: \x94     MEMOIZE    (as 2)
+   33: C        SHORT_BINBYTES b'b'
+   36: \x94     MEMOIZE    (as 3)
+   37: t        TUPLE      (MARK at 17)
+   38: \x94 MEMOIZE    (as 4)
+   39: s    SETITEM
+   40: .    STOP
+highest protocol among opcodes = 4
+    0: \x80 PROTO      2
+    2: ]    EMPTY_LIST
+    3: (    MARK
+    4: c        GLOBAL     '__main__ Point'
+   20: )        EMPTY_TUPLE
+   21: \x81     NEWOBJ
+   22: q        BINPUT     0
+   24: }        EMPTY_DICT
+   25: (        MARK
+   26: X            BINUNICODE 'x'
+   32: K            BININT1    1
+   34: X            BINUNICODE 'y'
+   40: K            BININT1    2
+   42: u            SETITEMS   (MARK at 25)
+   43: b        BUILD
+   44: h        BINGET     0
+   46: e        APPENDS    (MARK at 3)
+   47: .    STOP
+highest protocol among opcodes = 2
+    0: \x80 PROTO      2
+    2: c    GLOBAL     '__main__ Slotted'
+   20: q    BINPUT     0
+   22: )    EMPTY_TUPLE
+   23: \x81 NEWOBJ
+   24: q    BINPUT     1
+   26: N    NONE
+   27: }    EMPTY_DICT
+   28: q    BINPUT     2
+   30: (    MARK
+   31: X        BINUNICODE 'a'
+   37: q        BINPUT     3
+   39: K        BININT1    1
+   41: X        BINUNICODE 'b'
+   47: q        BINPUT     4
+   49: K        BININT1    2
+   51: u        SETITEMS   (MARK at 30)
+   52: \x86 TUPLE2
+   53: q    BINPUT     5
+   55: b    BUILD
+   56: .    STOP
+highest protocol among opcodes = 2
+    0: \x80 PROTO      5
+    2: \x95 FRAME      63
+   11: ]    EMPTY_LIST
+   12: \x94 MEMOIZE    (as 0)
+   13: (    MARK
+   14: \x8c     SHORT_BINUNICODE '__main__'
+   24: \x94     MEMOIZE    (as 1)
+   25: \x8c     SHORT_BINUNICODE 'MyInt'
+   32: \x94     MEMOIZE    (as 2)
+   33: \x93     STACK_GLOBAL
+   34: \x94     MEMOIZE    (as 3)
+   35: K        BININT1    3
+   37: \x85     TUPLE1
+   38: \x94     MEMOIZE    (as 4)
+   39: \x81     NEWOBJ
+   40: \x94     MEMOIZE    (as 5)
+   41: \x8c     SHORT_BINUNICODE 'builtins'
+   51: \x94     MEMOIZE    (as 6)
+   52: \x8c     SHORT_BINUNICODE 'range'
+   59: \x94     MEMOIZE    (as 7)
+   60: \x93     STACK_GLOBAL
+   61: \x94     MEMOIZE    (as 8)
+   62: K        BININT1    0
+   64: K        BININT1    2
+   66: K        BININT1    1
+   68: \x87     TUPLE3
+   69: \x94     MEMOIZE    (as 9)
+   70: R        REDUCE
+   71: \x94     MEMOIZE    (as 10)
+   72: e        APPENDS    (MARK at 13)
+   73: .    STOP
+highest protocol among opcodes = 4
+    3: (    MARK         Push markobject onto the stack.
+['PROTO', 'BININT1', 'NONE', 'TUPLE2', 'BINPUT', 'STOP']
+--- exit 0

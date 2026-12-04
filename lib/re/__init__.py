@@ -136,7 +136,50 @@ def fullmatch(pattern: object, string: str, flags: int = 0) -> object:
     return result
 
 
-def split(pattern: object, string: str, maxsplit: int = 0, flags: int = 0) -> list:
+class _ZeroSentinel(int):
+    pass
+
+
+_zero_sentinel = _ZeroSentinel()
+
+
+def _legacy_args(fname: str, name: str, value: object, flags: object, args: tuple,
+                 most: int) -> tuple:
+    """
+        CPython's handling of sub(), subn() and split() arguments passed by
+        position after the string (deprecated): the count or maxsplit and
+        the flags.
+
+        :param fname: The function's name.
+        :param name: The name of its count argument.
+        :param value: The count passed by keyword, or _zero_sentinel.
+        :param flags: The flags passed by keyword, or _zero_sentinel.
+        :param args: The extra positional arguments.
+        :param most: The most positional arguments the function takes.
+
+        :returns: (count, flags).
+        :raises: TypeError
+    """
+    if value is not _zero_sentinel:
+        raise TypeError(f"{fname}() got multiple values for argument '{name}'")
+    value, *rest = args
+    if len(rest) > 0:
+        if flags is not _zero_sentinel:
+            raise TypeError(f"{fname}() got multiple values for argument 'flags'")
+        flags, *rest = rest
+        if len(rest) > 0:
+            raise TypeError("%s() takes from %d to %d positional arguments but %d were given"
+                            % (fname, most - 2, most, most + len(rest)))
+    import warnings
+    warnings.warn(f"'{name}' is passed as positional argument", DeprecationWarning, stacklevel=3)
+    result = (value, flags)
+    return result
+
+
+def split(pattern: object, string: str, *args: object, maxsplit: int = _zero_sentinel,
+          flags: int = _zero_sentinel) -> list:
+    if len(args) > 0:
+        maxsplit, flags = _legacy_args("split", "maxsplit", maxsplit, flags, args, 4)
     result = compile(pattern, flags).split(string, maxsplit)
     return result
 
@@ -151,12 +194,18 @@ def finditer(pattern: object, string: str, flags: int = 0) -> object:
     return result
 
 
-def sub(pattern: object, repl: object, string: str, count: int = 0, flags: int = 0) -> str:
+def sub(pattern: object, repl: object, string: str, *args: object, count: int = _zero_sentinel,
+        flags: int = _zero_sentinel) -> str:
+    if len(args) > 0:
+        count, flags = _legacy_args("sub", "count", count, flags, args, 5)
     result = compile(pattern, flags).sub(repl, string, count)
     return result
 
 
-def subn(pattern: object, repl: object, string: str, count: int = 0, flags: int = 0) -> tuple:
+def subn(pattern: object, repl: object, string: str, *args: object, count: int = _zero_sentinel,
+         flags: int = _zero_sentinel) -> tuple:
+    if len(args) > 0:
+        count, flags = _legacy_args("subn", "count", count, flags, args, 5)
     result = compile(pattern, flags).subn(repl, string, count)
     return result
 
@@ -181,3 +230,59 @@ def escape(pattern: str) -> str:
 def template(pattern: object, flags: int = 0) -> Pattern:
     result = compile(pattern, flags | TEMPLATE)
     return result
+
+
+_compile = compile
+
+
+class Scanner:
+    """
+        CPython's experimental lexical scanner: each (phrase, action) of the
+        lexicon is tried in order at the current position; scan() returns
+        the actions' results and the text left unmatched. The phrases are
+        joined into one pattern, one group each.
+    """
+
+    def __init__(self, lexicon: list, flags: int = 0) -> None:
+        self.lexicon = lexicon
+        parts = []
+        for phrase, action in lexicon:
+            if compile(phrase, flags).groups != 0:
+                raise ValueError("Cannot use capturing groups in re.Scanner")
+            parts.append("(" + phrase + ")")
+        if len(parts) > 0 and isinstance(parts[0], bytes):
+            joined = b"|".join(parts)
+        else:
+            joined = "|".join(parts)
+        self.scanner = compile(joined, flags)
+        self.match = None
+        return
+
+    def scan(self, string: str) -> tuple:
+        result = []
+        _match = self.scanner.scanner(string).prefixmatch
+        i = 0
+        while True:
+            m = _match()
+            if m is None:
+                break
+            j = m.end()
+            if i == j:
+                break
+            action = self.lexicon[m.lastindex - 1][1]
+            if callable(action):
+                self.match = m
+                action = action(self, m.group())
+            if action is not None:
+                result.append(action)
+            i = j
+        scanned = (result, string[i:])
+        return scanned
+
+
+def __getattr__(name: str) -> object:
+    if name == "__version__":
+        from warnings import _deprecated
+        _deprecated("__version__", remove=(3, 20))
+        return "2.2.1"
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

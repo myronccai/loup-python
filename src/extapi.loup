@@ -138,6 +138,8 @@ pub class ExtFunc {
     ## function).
     pub let owner: string;
     pub var doc: string = "";
+    ## Its __text_signature__ ("" for None), such as "($module, chr, /)".
+    pub var textSig: string = "";
 
     new(qualname: string, short: string, params: ExtParams, kind: int, impl: fn(ExtCall): Value, owner: string) {
         this.qualname = qualname;
@@ -150,6 +152,10 @@ pub class ExtFunc {
 
     pub modifier func setDoc(d: string): void {
         this.doc = d;
+    }
+
+    pub modifier func setTextSignature(sig: string): void {
+        this.textSig = sig;
     }
 }
 
@@ -164,6 +170,13 @@ pub class ExtType {
     pub var getters: list[ExtFunc] = [];
     pub var setters: list[ExtFunc] = [];
     pub var hasSetter: list[bool] = [];
+    ## A hidden type is not a module attribute: Python code reaches it only
+    ## through its instances, as CPython's unicodedata.Segment.
+    pub var hidden: bool = false;
+    ## The module attribute naming the type when it differs from its
+    ## __name__ ("" for the same), as CPython's _json.make_scanner names
+    ## the type _json.Scanner.
+    pub var attrName: string = "";
 
     ## `ctor` builds the Loup object from the bound constructor call.
     new(module: string, name: string, spec: list[string], ctor: fn(ExtCall): ExtObject) {
@@ -183,6 +196,14 @@ pub class ExtType {
 
     pub modifier func setDoc(d: string): void {
         this.doc = d;
+    }
+
+    pub modifier func setHidden(): void {
+        this.hidden = true;
+    }
+
+    pub modifier func setAttrName(n: string): void {
+        this.attrName = n;
     }
 
     pub modifier func method(name: string, spec: list[string], impl: fn(ExtCall): Value): ExtFunc {
@@ -220,6 +241,16 @@ pub class ExtModule {
     pub var constNames: list[string] = [];
     pub var constVals: list[Value] = [];
     pub var types: list[ExtType] = [];
+    pub var instNames: list[string] = [];
+    pub var instTypes: list[string] = [];
+    pub var instObjs: list[ExtObject] = [];
+    ## Exception classes the module defines (exception()): their names,
+    ## the builtin exceptions they derive from, their docs, and the classes
+    ## Builtins.extModule made for them (VNone until then).
+    pub var excNames: list[string] = [];
+    pub var excBases: list[string] = [];
+    pub var excDocs: list[string] = [];
+    pub var excVals: list[Value] = [];
 
     new(name: string) {
         this.name = name;
@@ -227,6 +258,31 @@ pub class ExtModule {
 
     pub modifier func setDoc(d: string): void {
         this.doc = d;
+    }
+
+    ## A new exception class of the module, `module.name`, deriving from
+    ## the builtin exception `base` (CPython's PyErr_NewException), such as
+    ## binascii.Error from ValueError. Implementations raise it with
+    ## `c.raiseExc(m.exc(name), msg)`.
+    pub modifier func exception(name: string, base: string, doc: string): void {
+        this.excNames.push(name);
+        this.excBases.push(base);
+        this.excDocs.push(doc);
+        this.excVals.push(Value.VNone);
+    }
+
+    ## The class of the module's exception `name` (VNone before the module
+    ## is built).
+    pub func exc(name: string): Value {
+        let at = this.excNames.indexOf(name);
+        if (at < 0) {
+            return Value.VNone;
+        }
+        return this.excVals[at];
+    }
+
+    pub modifier func setExcClass(i: int, cls: Value): void {
+        this.excVals[i] = cls;
     }
 
     pub modifier func function(name: string, spec: list[string], impl: fn(ExtCall): Value): ExtFunc {
@@ -238,6 +294,14 @@ pub class ExtModule {
     pub modifier func constant(name: string, v: Value): void {
         this.constNames.push(name);
         this.constVals.push(v);
+    }
+
+    ## A module attribute holding an instance of the module's type
+    ## `typeName` around `obj` (as unicodedata.ucd_3_2_0).
+    pub modifier func instance(name: string, typeName: string, obj: ExtObject): void {
+        this.instNames.push(name);
+        this.instTypes.push(typeName);
+        this.instObjs.push(obj);
     }
 
     pub modifier func newType(name: string, spec: list[string], ctor: fn(ExtCall): ExtObject): ExtType {
@@ -260,8 +324,11 @@ pub class ExtCall {
     pub var given: list[bool] = [];
     ## The extra positional arguments (`*args`).
     pub var extra: list[Value] = [];
-    ## The extra keyword arguments (`**kwargs`), as a Python dict.
+    ## The extra keyword arguments (`**kwargs`), as a Python dict (None
+    ## when there are none: extraKwargs() makes an empty dict then).
     pub var extraKw: Value = Value.VNone;
+    ## The number of keyword arguments the caller passed.
+    pub var kwCount: int = 0;
     pub var params: ExtParams = ExtParams();
     ## 1 for a method or constructor: error messages count `self`, as
     ## CPython's do for a method defined in Python.
@@ -319,29 +386,34 @@ pub class ExtCall {
                 r.typeError(i"{$ this.fname $}() takes from {$ nreq + sc $} to {$ npos + sc $} positional arguments but {$ shown $} {$ was $} given");
             }
         }
-        var kwd = r.newDict();
-        var posAsKw: list[string] = [];
-        for ((k, v) in kwargs.entries()) {
-            let at = p.names.indexOf(k);
-            if (at >= p.posOnly and at >= 0) {
-                if (this.given[at]) {
-                    r.typeError(i"{$ this.fname $}() got multiple values for argument '{$ k $}'");
+        this.kwCount = kwargs.len();
+        # The dict of **kwargs is made only when there are keywords: most
+        # calls have none.
+        if (kwargs.len() > 0) {
+            var kwd = r.newDict();
+            var posAsKw: list[string] = [];
+            for ((k, v) in kwargs.entries()) {
+                let at = p.names.indexOf(k);
+                if (at >= p.posOnly and at >= 0) {
+                    if (this.given[at]) {
+                        r.typeError(i"{$ this.fname $}() got multiple values for argument '{$ k $}'");
+                    }
+                    this.vals[at] = v;
+                    this.given[at] = true;
+                } else if (p.varKw != "") {
+                    r.dictSet(edits: kwd, Value.VStr(s_ = k), v);
+                } else if (at >= 0) {
+                    posAsKw.push(k);
+                } else {
+                    r.typeError(i"{$ this.fname $}() got an unexpected keyword argument '{$ k $}'");
                 }
-                this.vals[at] = v;
-                this.given[at] = true;
-            } else if (p.varKw != "") {
-                r.dictSet(edits: kwd, Value.VStr(s_ = k), v);
-            } else if (at >= 0) {
-                posAsKw.push(k);
-            } else {
-                r.typeError(i"{$ this.fname $}() got an unexpected keyword argument '{$ k $}'");
             }
-        }
-        if (posAsKw.len() > 0) {
-            r.typeError(i"{$ this.fname $}() got some positional-only arguments passed as keyword arguments: '{$ posAsKw.join(", ") $}'");
-        }
-        if (p.varKw != "") {
-            this.extraKw = Value.VDict(o_ = kwd);
+            if (posAsKw.len() > 0) {
+                r.typeError(i"{$ this.fname $}() got some positional-only arguments passed as keyword arguments: '{$ posAsKw.join(", ") $}'");
+            }
+            if (p.varKw != "") {
+                this.extraKw = Value.VDict(o_ = kwd);
+            }
         }
         var missing: list[string] = [];
         var j = 0;
@@ -530,6 +602,14 @@ pub class ExtCall {
             Value.VNone => { return Value.VDict(o_ = r.newDict()); },
             _ => { return this.extraKw; },
         }
+    }
+
+    ## Raises an instance of the exception class `cls` (from
+    ## ExtModule.exc) with the message `msg`. Declared to return a Value so
+    ## implementations can write `return c.raiseExc(...)`.
+    pub safe func raiseExc(cls: Value, msg: string): Value {
+        let r = this.rt;
+        return r.raiseValue(r.callValue(cls, [Value.VStr(s_ = msg)], {}));
     }
 
     ## The Loup object of the instance a method runs on.

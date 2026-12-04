@@ -1,0 +1,76 @@
+attrs ('B', 1, 1, (8,), (1,), False, 8, True, True, True, ())
+obj True
+step slice b'aceg'
+step slice attrs ((2,), (4,), False)
+neg step b'hgfedcba'
+write-through bytearray(b'Abcdefgh')
+slice assign bytearray(b'AXYdefgh')
+step assign bytearray(b'1X2d3f4h')
+bad assign size raises ValueError memoryview assignment: lvalue and rvalue have different structures
+bad assign type raises TypeError memoryview: invalid type for format 'B'
+bad assign range raises ValueError memoryview: invalid value for format 'B'
+tolist [49, 88, 50, 100, 51, 102, 52, 104]
+tobytes (b'1X2d3f4h', b'1X2d3f4h', b'1X2d3f4h', b'1X2d3f4h')
+hex ('3158326433663468', '31:58:32:64:33:66:34:68', '3158-3264-3366-3468', '315832:643366:3468')
+mv of mv b'2d'
+mv of mv obj True
+cast [22577, 25650, 26163, 26676]
+cast attrs ('H', 2, (4,), 8)
+cast I [1, 2]
+cast shape [[49, 88, 50, 100], [51, 102, 52, 104]]
+cast shape attrs ((2, 4), (4, 1), 2)
+cast bad raises TypeError memoryview: cannot cast between two non-byte formats
+cast c [b'a', b'b']
+cast d [1.5]
+cast ? [False, True]
+readonly bytes True
+readonly write raises TypeError cannot modify read-only memory
+eq (True, True, True)
+eq cast True
+hash True
+hash writable raises ValueError cannot hash writable memoryview object
+index (49, 104)
+index error raises IndexError index out of bounds on dimension 1
+len 8
+iter [97, 98]
+bytes from mv (b'X2', bytearray(b'X2'), [88, 50])
+int.from_bytes 258
+struct unpack_from (513,)
+pack_into bytearray(b'\x00\x00\x01\x00\x02\x00\x00\x00')
+iter_unpack [(1,), (2,)]
+struct unpack (1,)
+same-size ok None
+after release None
+released access raises ValueError operation forbidden on released memoryview object
+released len raises ValueError operation forbidden on released memoryview object
+released repr <released memory at 
+ctx b'abc'
+ctx released raises ValueError operation forbidden on released memoryview object
+getbuffer b'Jello'
+getbuffer released 1
+readinto (4, bytearray(b'abcd'))
+readinto slice (2, bytearray(b'aefd'))
+toreadonly True
+from bytes ctor b'bc'
+ctor bad raises TypeError memoryview: a bytes-like object is required, not 'int'
+ctor str raises TypeError memoryview: a bytes-like object is required, not 'str'
+2d index 99
+2d tolist [[97, 98], [99, 100]]
+nbytes slice 3
+count/index (2, 1)
+bytes join b'a-b'
+bytes + mv b'ab'
+bytearray += mv bytearray(b'yz')
+in True
+struct mv cast format 2
+slice of cast [2, 3]
+bytes.decode mv abc
+hex bytes_per_sep 01 0203 0405
+0-dim (0, (), (), 25185, 25185, b'ab')
+0-dim iter raises TypeError invalid indexing of 0-dim memory
+0-dim index raises TypeError invalid indexing of 0-dim memory
+0-dim len raises TypeError 0-dim memory has no length
+N-D to 1-D ((8,), [b'a', b'b'])
+N-D to N-D raises TypeError memoryview: cast must be 1D -> ND or ND -> 1D
+N-D eq (True, False)
+--- exit 0

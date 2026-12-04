@@ -1,0 +1,116 @@
+@mode(host.native)
+
+## The records behind Python threads (threads.loup, gil.loup): a thread's
+## state while another thread runs, a lock, and the per-thread dicts of a
+## _thread._local.
+
+from values import (Value, ExtObject, PyDict, PyInstance, Scope, VmStack, CodeObj);
+from regex import (RxSubject);
+
+## A Python thread (CPython's PyThreadState): who it is, and the
+## interpreter's fields that belong to it, saved here while another thread
+## runs (Builtins.threadSwitch, Interp.switchTo).
+pub class PyThreadState {
+    pub let tnum: int;
+    ## get_ident() (pthread_self) and get_native_id() (0 until asked for).
+    pub var ident: int = 0;
+    pub var nativeId: int = 0;
+    ## The semaphore the thread waits on for locks (gil.semGet).
+    pub var sem: int = 0;
+    ## What the thread runs (a Python callable), its _ThreadHandle, and
+    ## whether it is a daemon thread.
+    pub var boot: Value = Value.VNone;
+    pub var handle: Value = Value.VNone;
+    pub var daemon: bool = true;
+    ## When it began waiting for the lock it waits for (lock fairness).
+    pub var waitStart: int = 0;
+    ## The module whose import by another thread it waits for ("": none).
+    pub var waitingImport: string = "";
+    ## The _thread._local objects that hold a dict for this thread.
+    pub var locals: list[PyLocalData] = [];
+    ## The interpreter's per-thread fields (PyRuntime, TypeMethods,
+    ## Builtins and Interp), saved while another thread runs.
+    pub var saved: bool = false;
+    pub var frameFns: list[Value] = [];
+    pub var frameLines: list[int] = [];
+    ## Frame objects by frame index, the tree-walker frames' scopes and the
+    ## VM runs (PyRuntime.frameObjs, twIdx, twScopes, vmRuns).
+    pub var frameObjs: list[Value] = [];
+    pub var twIdx: list[int] = [];
+    pub var twScopes: list[Scope] = [];
+    pub var vmRuns: list[VmStack] = [];
+    pub var curLine: int = 0;
+    pub var curPos: int = 0;
+    pub var altPos: int = 0;
+    pub var altFor: int = 0;
+    pub var handling: list[Value] = [];
+    pub var handlingTb: list[list[string]] = [];
+    pub var traceFunc: Value = Value.VNone;
+    pub var profileFunc: Value = Value.VNone;
+    pub var nativeDepth: int = 0;
+    pub var asyncGenFirstIter: Value = Value.VNone;
+    pub var reprActive: set[int] = {};
+    pub var pctBytes: bool = false;
+    pub var fmtDepth: int = 0;
+    pub var coroOriginDepth: int = 0;
+    pub var rxSubject: RxSubject = RxSubject();
+    pub var subResult: Value = Value.VNone;
+    ## sys.monitoring's per-thread state (Interp.monBusy, Interp.monFrames).
+    pub var monBusy: int = 0;
+    pub var monFrames: list[int] = [];
+    ## The event whose callbacks run and where (Interp.monWhat, monEvCode,
+    ## monEvStep, monEvDepth), and a jump a callback asked for
+    ## (Interp.monJumpTo, monJumpPops).
+    pub var monWhat: int = -1;
+    pub var monEvCode: list[CodeObj] = [];
+    pub var monEvStep: int = -1;
+    pub var monEvDepth: int = -1;
+    pub var monEvLasti: int = -1;
+    pub var monStepAt: int = -1;
+    pub var monJumpTo: int = -1;
+    pub var monJumpDepth: int = -1;
+    pub var monJumpPops: list[int] = [];
+    ## The thread's current contextvars Context (_contextvars._current),
+    ## and whether it has one yet.
+    pub var context: Value = Value.VNone;
+    pub var hasContext: bool = false;
+
+    new(tnum: int) {
+        this.tnum = tnum;
+    }
+}
+
+## A lock (_thread.lock) or a reentrant lock (_thread.RLock), held in the
+## Python object's ext slot. A thread that cannot take it queues its
+## number in waiters and waits on its own semaphore; a release wakes the
+## first waiter, which takes the lock if it is still free (or is handed it
+## when it has waited long: handoff).
+pub class PyLock : ExtObject {
+    pub let reentrant: bool;
+    pub var locked: bool = false;
+    ## RLock: the owner's ident and how many times it holds the lock.
+    pub var owner: int = 0;
+    pub var count: int = 0;
+    ## Threads waiting, first come first; the one handed the lock (0: none).
+    pub var waiters: list[int] = [];
+    pub var handoff: int = 0;
+
+    new(reentrant: bool) {
+        this.reentrant = reentrant;
+    }
+}
+
+## A _thread._local's dicts, one per thread that has used it (by thread
+## number), and the arguments its __init__ is called with for each new
+## thread. `owner` is the thread whose dict the instance holds now.
+pub class PyLocalData : ExtObject {
+    pub var dicts: dict[int, PyDict] = {};
+    pub var owner: int = 0;
+    pub var args: Value = Value.VNone;
+    pub var kwargs: Value = Value.VNone;
+    pub let obj: PyInstance;
+
+    new(obj: PyInstance) {
+        this.obj = obj;
+    }
+}

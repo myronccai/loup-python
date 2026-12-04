@@ -21,4 +21,7 @@ outer caught KeyError('mid')
 [(0, 0), (0, 1), (2, 0), (2, 1)]
 [(0, 'a'), (1, 'b'), (2, 'c')]
 {0: 'x', 1: 'y', 2: 'z'}
+['close', 'gi_code', 'gi_frame', 'gi_running', 'gi_state', 'gi_suspended', 'gi_yieldfrom', 'send', 'throw'] True
+['close', 'cr_await', 'cr_code', 'cr_frame', 'cr_origin', 'cr_running', 'cr_state', 'cr_suspended', 'send', 'throw'] True
+['aclose', 'ag_await', 'ag_code', 'ag_frame', 'ag_running', 'ag_state', 'ag_suspended', 'asend', 'athrow'] True
 --- exit 0

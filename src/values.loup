@@ -10,7 +10,7 @@
 ## an enum variant whose payload field shares its name with a local binding
 ## overwrites that local (see usersguide/loup-notes.md), so locals never end in `_`.
 
-from ast import (FuncDef, Stmt, Expr);
+from ast import (FuncDef, ClassDef, Stmt, Expr, Pattern);
 
 pub enum Value {
     VNone,
@@ -60,6 +60,9 @@ pub const SC_MODULE: int = 1;
 pub const SC_FUNC: int = 2;
 pub const SC_CLASS: int = 3;
 pub const SC_COMP: int = 4;
+## The closure of a function made by types.FunctionType(code, globals,
+## closure=cells): vars maps each free variable to its cell.
+pub const SC_CELLS: int = 5;
 
 # Builtin class kinds (PyClass.kind); 0 is a user-defined class.
 pub const BK_USER: int = 0;
@@ -111,6 +114,11 @@ pub const BK_MEMVIEW: int = 41;
 ## sentinel (3.15) instances: a PyInstance with __name__, __module__ and
 ## _sentinel_repr attributes.
 pub const BK_SENTINEL: int = 42;
+## cell instances (types.CellType, a function's __closure__): a PyInstance
+## whose ext is a PyCell.
+pub const BK_CELL: int = 43;
+## traceback objects (types.TracebackType): a PyInstance holding a PyTb.
+pub const BK_TRACEBACK: int = 60;
 
 # PyGen kinds. A coroutine and an async generator are paused frames like a
 # generator; the step kinds have no frame of their own and drive `target`.
@@ -523,10 +531,29 @@ pub class Scope {
     ## A class body run in a metaclass's __prepare__ namespace: names are
     ## stored and read through the mapping (Interp.store, lookupMiss).
     pub var nsMap: Value = Value.VNone;
+    ## Module scopes of exec() and eval() globals whose __builtins__ is not
+    ## the builtins module's dict: that mapping, where the code's builtins
+    ## are looked up (CPython's frame builtins), when hasBuiltinsMap.
+    pub var builtinsMap: Value = Value.VNone;
+    pub var hasBuiltinsMap: bool = false;
     pub let parent: Option[Scope];
     pub let fd: Option[FuncDef];
     pub let moduleScope: Option[Scope];
     pub let fnObj: Option[PyFunction];
+    ## A module or class body compiled under `from __future__ import
+    ## annotations` (PEP 563): its annotations are stored as strings.
+    pub var futureAnn: bool = false;
+    ## The dict that shows this scope (globals(), a module's __dict__, an
+    ## exec() namespace, a class body's locals()), once one has been made.
+    pub var dict: Option[PyDict] = None;
+    ## 1: the builtins module's namespace (stores through its dict also
+    ## reach PyRuntime.builtinsDict); 2: exec() code's separate locals
+    ## (its comprehensions read them, Interp.lookupFree).
+    pub var flags: int = 0;
+    ## A class body's or exec() code's separate locals: the names declared
+    ## global in it, which it stores in the globals (codeinfo.classGlobals,
+    ## declaredGlobals).
+    pub var globalNames: Option[set[string]] = None;
 
     new(kind: int, parent: Option[Scope], fd: Option[FuncDef], moduleScope: Option[Scope], fnObj: Option[PyFunction]) {
         this.kind = kind;
@@ -540,12 +567,89 @@ pub class Scope {
         this.nsMap = m;
     }
 
+    ## (custom false: the interpreter's builtins)
+    pub modifier func setBuiltinsMap(custom: bool, m: Value): void {
+        this.hasBuiltinsMap = custom;
+        this.builtinsMap = m;
+    }
+
+    pub modifier func setFutureAnn(b: bool): void {
+        this.futureAnn = b;
+    }
+
+    pub modifier func setGlobalNames(g: Option[set[string]]): void {
+        this.globalNames = g;
+    }
+
+    ## Makes d the scope's dict (or none): from then on every store and
+    ## delete here is mirrored into it, and d's own stores and deletes of str
+    ## keys reach vars (PyDict.linked), so the two always show the same
+    ## names.
+    pub modifier func setDict(d: Option[PyDict]): void {
+        this.dict = d;
+    }
+
+    pub modifier func markBuiltins(): void {
+        this.flags = this.flags | 1;
+    }
+
+    pub modifier func markExecLocals(): void {
+        this.flags = this.flags | 2;
+    }
+
+    pub func isBuiltins(): bool {
+        return (this.flags & 1) != 0;
+    }
+
+    pub func isExecLocals(): bool {
+        return (this.flags & 2) != 0;
+    }
+
     pub func setVar(name: string, v: Value): void {
         this.vars[name] = v;
+        match this.dict {
+            Some(d) => { mirrorSet(d, name, v); },
+            None => {},
+        }
     }
 
     pub func delVar(name: string): void {
         this.vars.remove(name);
+        match this.dict {
+            Some(d) => { mirrorDel(d, name); },
+            None => {},
+        }
+    }
+
+    ## setVar and delVar without the mirror: the linked dict's own stores.
+    pub func setVarRaw(name: string, v: Value): void {
+        this.vars[name] = v;
+    }
+
+    pub func delVarRaw(name: string): void {
+        if (this.vars.contains_key(name)) {
+            this.vars.remove(name);
+        }
+    }
+}
+
+## Stores name = v in a scope's dict (Scope.setVar).
+safe func mirrorSet(d: PyDict, name: string, v: Value): void {
+    let slot = d.findStr(name);
+    if (slot >= 0) {
+        d.setVal(slot, v);
+        return;
+    }
+    let dd = d;
+    dd.addStr(name, Value.VStr(s_ = name), v);
+}
+
+## Removes name from a scope's dict (Scope.delVar).
+safe func mirrorDel(d: PyDict, name: string): void {
+    let slot = d.findStr(name);
+    if (slot >= 0) {
+        let dd = d;
+        dd.removeSlot(slot);
     }
 }
 
@@ -587,6 +691,7 @@ pub class PyFunction {
         this.iterCoro = iterCoro;
     }
 
+
     pub modifier func setOwner(c: PyClass): void {
         this.owner = Some(c);
     }
@@ -601,6 +706,10 @@ pub class PyFunction {
 
     pub func setAttr(n: string, v: Value): void {
         this.attrs[n] = v;
+    }
+
+    pub func delAttr(n: string): void {
+        this.attrs.remove(n);
     }
 }
 
@@ -643,6 +752,17 @@ pub class PyClass {
     pub var abstractSet: bool = false;
     ## The classes that name this one as a base (__subclasses__()).
     pub var subclassList: list[PyClass] = [];
+    ## The attribute names of the __slots__ of this class and its bases
+    ## (PyRuntime.slotNameSet), computed on first use; slotKind 0 means not
+    ## yet known, 1 no slots, 2 some.
+    pub var slotSet: set[string] = {};
+    pub var slotKind: int = 0;
+    ## Whether instances have a __dict__ (PyRuntime.instancesHaveDict):
+    ## 0 not yet known, 1 yes, 2 no (__slots__ throughout, no "__dict__").
+    pub var dictKind: int = 0;
+    ## The module a class statement or type() made the class in, which a
+    ## later __module__ assignment does not change.
+    pub var origModule: string = "";
 
     new(id: int, name: string, kind: int) {
         this.id = id;
@@ -650,8 +770,22 @@ pub class PyClass {
         this.kind = kind;
     }
 
+    pub modifier func setSlotSet(names: set[string]): void {
+        this.slotSet = names;
+        this.slotKind = if (names.len() == 0) { 1 } else { 2 };
+    }
+
+    pub modifier func setOrigModule(m: string): void {
+        this.origModule = m;
+    }
+
+    pub modifier func setDictKind(k: int): void {
+        this.dictKind = k;
+    }
+
     pub modifier func setBases(bs: list[PyClass]): void {
         this.bases = bs;
+        this.dictKind = 0;
     }
 
     pub modifier func setMro(m: list[PyClass]): void {
@@ -699,18 +833,224 @@ pub class PyClass {
         this.subclassList.push(c);
     }
 
+    pub modifier func removeSubclass(c: PyClass): void {
+        var kept: list[PyClass] = [];
+        for (k in this.subclassList) {
+            if (k.id != c.id) {
+                kept.push(k);
+            }
+        }
+        this.subclassList = kept;
+    }
+
+    ## Forgets the cached layout facts (after __bases__ changes).
+    pub modifier func resetLayoutCache(): void {
+        this.dictKind = 0;
+        this.slotKind = 0;
+        let empty: set[string] = {};
+        this.slotSet = empty;
+    }
+
     pub func delAttr(n: string): void {
         this.attrs.remove(n);
     }
 }
 
-## The bytecode VM's value stack (Interp.vmRun). It is a field of an object
+## The bytecode VM's value stack (Interp.vmExec). It is a field of an object
 ## rather than a local list because storing into an element of a local
 ## `list[Value]` never releases the value it replaces, while a store through
 ## a field path does (usersguide/loup-notes.md #18). Until Loup's release
 ## analysis accepts Value (#24), VM values leak regardless.
 pub class VmStack {
     pub var s: list[Value] = [];
+    ## The Loup exceptions behind the exception values that except and
+    ## finally blocks hold (RERAISE raises them again), and their
+    ## tracebacks (sys.exception()'s).
+    pub var excs: list[Exception] = [];
+    pub var tbs: list[list[string]] = [];
+    ## The registers of the callers of the frame running (calls the loop
+    ## runs inline): frames[0 .. nf - 1]; the frames past nf are kept to be
+    ## used again.
+    pub var frames: list[VmFrame] = [];
+    pub var nf: int = 0;
+    ## Frame objects find a run's frames through these (Interp.vmFrameAt):
+    ## the frame stack index (PyRuntime.frameFns) of the run's first frame
+    ## (the frames it runs inline follow it), the base of the innermost
+    ## frame, whose registers are not in `frames`, and its scope when its
+    ## code has cells (kept only then: the others' is their closure).
+    pub var startFrame: int = 0;
+    pub var topBase: int = 1;
+    pub var topFs: Option[Scope] = None;
+
+    pub modifier func setStart(i: int): void {
+        this.startFrame = i;
+    }
+}
+
+## The registers of a bytecode frame: a frame paused in a generator, or
+## the caller of a call the VM runs inline. The value stack holds the
+## callee at base - 1, the fast locals at base .. base + nlocals - 1 and
+## then the operands. `fs` is the frame's scope: a function's cells (or its
+## closure when it has none), a class body's namespace, a module's globals.
+## `hb` and `xb` are where the frame's entries of the interpreter's
+## handling stack and of the VmStack's exception stack begin.
+pub class VmFrame {
+    pub var code: CodeObj;
+    pub var ip: int;
+    pub var base: int;
+    pub var fs: Scope;
+    pub var g: Scope;
+    pub var fnv: Value;
+    pub var hb: int;
+    pub var xb: int;
+
+    new(code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, fnv: Value, hb: int, xb: int) {
+        this.code = code;
+        this.ip = ip;
+        this.base = base;
+        this.fs = fs;
+        this.g = g;
+        this.fnv = fnv;
+        this.hb = hb;
+        this.xb = xb;
+    }
+
+    pub modifier func setIp(ip: int): void {
+        this.ip = ip;
+    }
+
+    pub modifier func setAll(code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, fnv: Value, hb: int, xb: int): void {
+        this.code = code;
+        this.ip = ip;
+        this.base = base;
+        this.fs = fs;
+        this.g = g;
+        this.fnv = fnv;
+        this.hb = hb;
+        this.xb = xb;
+    }
+}
+
+## A mappingproxy's mapping (types.MappingProxyType, a class's __dict__): a
+## class (its attributes, read live) or any mapping.
+pub class PyMappingProxy : ExtObject {
+    pub let target: Value;
+
+    new(target: Value) {
+        this.target = target;
+    }
+}
+
+## A frame object's state (`frame` instances, types.FrameType: PyInstance.ext
+## of the objects Interp.frameObjectAt makes, at most one per running frame).
+pub class PyFrame : ExtObject {
+    ## What runs in the frame: the frame stack's entry (PyRuntime.frameFns).
+    pub let runs: Value;
+    ## The frame's index in the frame stack while it runs (a generator's is
+    ## looked up), -1 once it has returned.
+    pub var index: int;
+    ## Where its names live: the Scope of a tree-walker, generator, module,
+    ## class body or exec frame, or a compiled frame's fast locals
+    ## (vm.s[base + k] holds code.varnames[k]); a compiled frame that has
+    ## returned keeps a copy of them in scope.
+    pub var scope: Option[Scope] = None;
+    pub var vm: Option[VmStack] = None;
+    pub var base: int = 0;
+    pub var code: Option[CodeObj] = None;
+    ## The function that runs in it (for its code's variable names).
+    pub var fnObj: Option[PyFunction] = None;
+    ## After it has returned: the caller's frame object and its last line.
+    pub var back: Value = Value.VNone;
+    pub var line: int = 0;
+    ## f_trace, f_trace_lines and f_trace_opcodes (kept; nothing calls the
+    ## trace function).
+    pub var trace: Value = Value.VNone;
+    pub var traceLines: bool = true;
+    pub var traceOpcodes: bool = false;
+    ## PEP 667's extra locals: names stored through f_locals that are not
+    ## variables of the code.
+    pub var extra: Option[PyDict] = None;
+    ## The scope of the module the frame's code runs in (f_globals).
+    pub var globals: Option[Scope] = None;
+    ## f_locals of a module, class body or exec frame (its namespace), set
+    ## when first asked for.
+    pub var nsLocals: Value = Value.VNone;
+    ## frame.clear() has run.
+    pub var cleared: bool = false;
+    ## f_lasti: -1, or for the finished frame of a traceback entry its
+    ## tb_lasti.
+    pub var lasti: int = -1;
+
+    new(runs: Value, index: int) {
+        this.runs = runs;
+        this.index = index;
+    }
+
+    pub modifier func setIndex(i: int): void {
+        this.index = i;
+    }
+
+    pub modifier func setScope(sc: Option[Scope]): void {
+        this.scope = sc;
+    }
+
+    pub modifier func setFunc(f: Option[PyFunction]): void {
+        this.fnObj = f;
+    }
+
+    pub modifier func setVm(vm: Option[VmStack], base: int, code: Option[CodeObj]): void {
+        this.vm = vm;
+        this.base = base;
+        this.code = code;
+    }
+
+    ## The frame has returned: it keeps its caller and last line.
+    pub modifier func finish(back: Value, line: int): void {
+        this.index = -1;
+        this.back = back;
+        this.line = line;
+    }
+
+    pub modifier func setLine(line: int): void {
+        this.line = line;
+    }
+
+    pub modifier func setLasti(i: int): void {
+        this.lasti = i;
+    }
+
+    pub modifier func setTrace(v: Value): void {
+        this.trace = v;
+    }
+
+    pub modifier func setTraceLines(b: bool): void {
+        this.traceLines = b;
+    }
+
+    pub modifier func setTraceOpcodes(b: bool): void {
+        this.traceOpcodes = b;
+    }
+
+    pub modifier func setNsLocals(v: Value): void {
+        this.nsLocals = v;
+    }
+
+    pub modifier func setExtra(d: PyDict): void {
+        this.extra = Some(d);
+    }
+
+    pub modifier func setGlobals(g: Option[Scope]): void {
+        this.globals = g;
+    }
+
+    ## frame.clear(): drops the locals.
+    pub modifier func clearLocals(): void {
+        this.cleared = true;
+        this.scope = None;
+        this.vm = None;
+        this.extra = None;
+        this.nsLocals = Value.VNone;
+    }
 }
 
 ## The marker interface of the Loup object behind an instance of a Loup
@@ -794,15 +1134,191 @@ pub class PyLazyImport : ExtObject {
 ## `code` instance made by Interp.funcCodeOf).
 pub class PyFuncCode : ExtObject {
     pub let fd: FuncDef;
+    ## The names the enclosing function scopes bind, innermost first (for
+    ## the code objects of the definitions nested in it).
+    pub var outer: list[set[string]] = [];
 
     new(fd: FuncDef) {
         this.fd = fd;
+    }
+
+    pub modifier func setOuter(o: list[set[string]]): void {
+        this.outer = o;
+    }
+}
+
+## A closure cell (PyInstance.ext of a `cell` instance). A cell of a
+## function's __closure__ stands for the variable `name` of scope, so
+## reading and writing it read and write the variable; a cell made by
+## types.CellType holds its value itself (scope is None). A __class__ cell
+## reads and sets the owner class of the method fnObj (dataclasses swaps it
+## for the slots=True copy).
+pub class PyCell : ExtObject {
+    pub let scope: Option[Scope];
+    pub let name: string;
+    pub var value: Value = Value.VNone;
+    pub var full: bool = false;
+    pub var fnObj: Option[PyFunction] = None;
+
+    new(scope: Option[Scope], name: string) {
+        this.scope = scope;
+        this.name = name;
+    }
+
+    pub modifier func setFnObj(f: Option[PyFunction]): void {
+        this.fnObj = f;
+    }
+
+    ## The contents, or None when the cell is empty.
+    pub func get(): Option[Value] {
+        match this.fnObj {
+            Some(f) => {
+                match f.owner {
+                    Some(c) => { return Some(Value.VClass(o_ = c)); },
+                    None => { return None; },
+                }
+            },
+            None => {},
+        }
+        match this.scope {
+            Some(s) => { return vget(s.vars, this.name); },
+            None => {},
+        }
+        if (this.full) {
+            return Some(this.value);
+        }
+        return None;
+    }
+
+    pub modifier func set(v: Value): void {
+        match this.fnObj {
+            Some(f) => {
+                match v {
+                    Value.VClass(c) => {
+                        let fm = f;
+                        safe {
+                            fm.setOwner(c);
+                        }
+                        return;
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        match this.scope {
+            Some(s) => {
+                s.setVar(this.name, v);
+                return;
+            },
+            None => {},
+        }
+        this.value = v;
+        this.full = true;
+    }
+
+    pub modifier func clear(): void {
+        match this.scope {
+            Some(s) => {
+                s.delVar(this.name);
+                return;
+            },
+            None => {},
+        }
+        this.value = Value.VNone;
+        this.full = false;
+    }
+}
+
+## One entry of a traceback (PyInstance.ext of a `traceback` instance), as
+## CPython's PyTracebackObject: added for a frame each time an exception
+## passes through it (Interp.tbHere), or made by types.TracebackType().
+## The frame object is made when tb_frame is first read (Interp.tbFrame),
+## from what ran in the frame (runs: a VFunc, VGen or VModule), its locals
+## (scope, or the names and values of a compiled frame's fast locals) and
+## its globals.
+pub class PyTb : ExtObject {
+    pub var next: Value = Value.VNone;
+    ## The frame object, once made (or as given to TracebackType()).
+    pub var frame: Value = Value.VNone;
+    pub var runs: Value = Value.VNone;
+    pub var scope: Option[Scope] = None;
+    pub var globals: Option[Scope] = None;
+    pub var fastNames: list[string] = [];
+    pub var fastVals: list[Value] = [];
+    ## Where a compiled frame's cell and free variables live (its scope).
+    pub var cells: Option[Scope] = None;
+    pub var lineno: int = 0;
+    ## The frame's line when the exception last left or passed it (its
+    ## f_lineno once it has finished), 0 for lineno.
+    pub var frameLine: int = 0;
+    ## The instruction index CPython reports (2 per instruction), -1 when
+    ## unknown: a compiled frame's instruction, else made from pos on first
+    ## read (Interp.tbLasti).
+    pub var lasti: int = -1;
+    ## The source position (ast.loup's packed form) of what raised, for a
+    ## frame the tree walker ran; 0 when unknown.
+    pub var pos: int = 0;
+    ## The compiled code the frame ran (lasti indexes its table).
+    pub var code: Option[CodeObj] = None;
+    ## The frame stack index this entry was added for while its exception
+    ## propagates; -1 once the exception is raised again explicitly, so the
+    ## next frame it reaches adds an entry (Interp.tbHere).
+    pub var markDepth: int = -1;
+    ## What the caller's frame ran when the entry was made (f_back of the
+    ## entry's frame object once its frame has returned).
+    pub var backRuns: Value = Value.VNone;
+
+    new() {
+    }
+
+    pub modifier func setNext(v: Value): void {
+        this.next = v;
+    }
+
+    pub modifier func setFrame(f: Value): void {
+        this.frame = f;
+    }
+
+    pub modifier func setBackRuns(v: Value): void {
+        this.backRuns = v;
+    }
+
+    pub modifier func setMark(d: int): void {
+        this.markDepth = d;
+    }
+
+    pub modifier func setLasti(n: int): void {
+        this.lasti = n;
+    }
+
+    pub modifier func setFrameLine(n: int): void {
+        this.frameLine = n;
+    }
+
+    ## Records the frame an entry stands for.
+    pub modifier func setPlace(runs: Value, scope: Option[Scope], globals: Option[Scope], lineno: int, pos: int): void {
+        this.runs = runs;
+        this.scope = scope;
+        this.globals = globals;
+        this.lineno = lineno;
+        this.pos = pos;
+    }
+
+    ## Records a compiled frame's code, instruction and fast locals.
+    pub modifier func setCompiled(code: CodeObj, lasti: int, names: list[string], vals: list[Value], cells: Option[Scope]): void {
+        this.code = Some(code);
+        this.lasti = lasti;
+        this.fastNames = names;
+        this.fastVals = vals;
+        this.cells = cells;
     }
 }
 
 pub class PyInstance {
     pub let id: int;
-    pub let cls: PyClass;
+    ## Assignable: `obj.__class__ = Other` (PyRuntime.setInstSpecial).
+    pub var cls: PyClass;
     pub var attrs: dict[string, Value] = {};
     ## Builtin storage for instances of classes that subclass a builtin
     ## (dict, list, ...): holds the underlying builtin value.
@@ -824,9 +1340,20 @@ pub class PyInstance {
         this.ext = Some(ExtBox(o));
     }
 
+    pub modifier func setCls(c: PyClass): void {
+        this.cls = c;
+    }
+
     pub modifier func setPyd(d: PyDict): void {
         this.pyd = Some(d);
         this.attrs = {};
+    }
+
+    ## Like setPyd, keeping the values of __slots__ (which CPython keeps
+    ## outside the __dict__) in attrs.
+    pub modifier func setPydKeeping(d: PyDict, slotVals: dict[string, Value]): void {
+        this.pyd = Some(d);
+        this.attrs = slotVals;
     }
 
     pub func setAttr(n: string, v: Value): void {
@@ -856,13 +1383,26 @@ pub class PyMethod {
 
 pub class PyModule {
     pub let id: int;
-    pub let name: string;
+    ## Set again by module.__init__ (an instance of a ModuleType subclass).
+    pub var name: string;
     pub let scope: Scope;
+    ## The module's class when it is a subclass of types.ModuleType (made
+    ## by calling the subclass, or by assigning `module.__class__`); None
+    ## for the builtin module type.
+    pub var cls: Option[PyClass] = None;
 
     new(id: int, name: string, scope: Scope) {
         this.id = id;
         this.name = name;
         this.scope = scope;
+    }
+
+    pub modifier func setCls(c: Option[PyClass]): void {
+        this.cls = c;
+    }
+
+    pub modifier func setName(n: string): void {
+        this.name = n;
     }
 }
 
@@ -917,6 +1457,13 @@ pub class PyIter {
     pub var fnv: Value = Value.VNone;
     pub var subs: list[Value] = [];
     pub var typeName: string = "iterator";
+    ## map(..., strict=True): the iterables must be of the same length.
+    pub var strict: bool = false;
+    ## An iterator over a dict, a dict view or a set (its keys taken when it
+    ## was made): the table and its size then, so that a change of size
+    ## raises RuntimeError as in CPython (-1 once it has).
+    pub var srcDict: Option[PyDict] = None;
+    pub var srcSize: int = 0;
 
     new(id: int, kind: int) {
         this.id = id;
@@ -953,6 +1500,19 @@ pub class PyIter {
         this.kind = k;
     }
 
+    pub modifier func setStrict(b: bool): void {
+        this.strict = b;
+    }
+
+    pub modifier func watch(d: PyDict): void {
+        this.srcDict = Some(d);
+        this.srcSize = d.size;
+    }
+
+    pub modifier func setSrcSize(n: int): void {
+        this.srcSize = n;
+    }
+
     pub modifier func setTypeName(n: string): void {
         this.typeName = n;
     }
@@ -981,6 +1541,13 @@ pub class PyWrapper {
     pub let fdel: Value;
     ## A property's __doc__, which Python code may set.
     pub var doc: Value;
+    ## A property's __name__ once __set_name__ or an assignment gave it
+    ## (CPython's prop_name); hasName says whether it was given.
+    pub var name: Value;
+    pub var hasName: bool;
+    ## Whether a property's doc came from its getter (CPython's getter_doc):
+    ## a copy with a new getter then takes the new getter's.
+    pub var getterDoc: bool;
 
     new(id: int, kind: int, fnv: Value, fset: Value, fdel: Value, doc: Value) {
         this.id = id;
@@ -989,10 +1556,22 @@ pub class PyWrapper {
         this.fset = fset;
         this.fdel = fdel;
         this.doc = doc;
+        this.name = Value.VNone;
+        this.hasName = false;
+        this.getterDoc = false;
+    }
+
+    pub modifier func setGetterDoc(g: bool): void {
+        this.getterDoc = g;
     }
 
     pub modifier func setDoc(d: Value): void {
         this.doc = d;
+    }
+
+    pub modifier func setName(n: Value): void {
+        this.name = n;
+        this.hasName = true;
     }
 }
 
@@ -1010,27 +1589,50 @@ pub class PySuper {
     }
 }
 
-## A compiled code object (compiler.loup builds them; Interp.vmRun and
-## Interp.genRun execute them), after CPython's PyCodeObject.
+## A compiled code object (compiler.loup builds them; Interp.vmExec runs
+## them), after CPython's PyCodeObject.
 pub class CodeObj {
     pub let name: string;
+    pub let qualname: string;
     pub let filename: string;
+    ## CK_FUNC, CK_MODULE or CK_CLASS (compiler.loup).
+    pub let kind: int;
+    ## A generator, coroutine or async generator function's code.
+    pub let isGen: bool;
     ## (opcode, argument) pairs; jump arguments are indexes into this list.
+    ## sys.monitoring replaces the opcodes of the instructions that fire
+    ## LINE, INSTRUCTION, JUMP and BRANCH events with OPC_MON (monOrig keeps
+    ## the originals; Interp.monSync).
     pub let ops: list[int];
     pub let consts: list[Value];
     pub let names: list[string];
     pub let varnames: list[string];
     pub let nlocals: int;
-    ## Statements run by the tree walker (EXEC_STMT, G_EXEC, MATCH_JUMP).
+    ## The parameters take fast slots 0 .. nparams - 1, in FuncDef.params
+    ## order.
+    pub let nparams: int;
+    ## The function's cell variables (held in a scope of the frame's own),
+    ## and the slots of the parameters among them, copied there on entry.
+    pub let cellvars: list[string];
+    pub let cellArgs: list[int];
+    ## Statements and expressions that helper instructions take whole
+    ## (LAZY_IMPORT, ANNOTATE), and the patterns of the match statements
+    ## with the names each binds (MATCH_CASE).
     pub let stmts: list[Stmt];
-    ## Expressions evaluated or assigned by the tree walker (G_EVAL,
-    ## G_STORE).
     pub let exprs: list[Expr];
+    pub let pats: list[Pattern];
+    pub let patNames: list[list[string]];
     ## Line table: the source line of the instruction at each ops index (-1
-    ## for EXEC_STMT, whose tree walker tracks its own lines). As in CPython,
-    ## lines are looked up only when needed: for a call, and when an
-    ## exception passes through the frame.
+    ## for an instruction that keeps the line its callee left). As in
+    ## CPython, lines are looked up only when needed: for a call, and when
+    ## an exception passes through the frame.
     pub let lines: list[int];
+    ## Position table (PEP 657): the packed position (ast.loup's mkPos) of
+    ## each instruction (ops index / 2), 0 or a bare line when it has no
+    ## columns; and the attribute's position for a CALL_METHOD instruction
+    ## (by ops index), where CPython reports a missing method.
+    pub let poss: list[int];
+    pub let altPoss: dict[int, int];
     ## Exception table, as in CPython 3.11+: eh[i] is the handler covering the
     ## instruction at ops index i (-1 for none). Handler h jumps to
     ## ehTarget[h] after cutting the value stack to ehDepth[h] entries and
@@ -1039,15 +1641,95 @@ pub class CodeObj {
     pub let ehTarget: list[int];
     pub let ehDepth: list[int];
     pub let ehExcDepth: list[int];
-    ## The code of the asynchronous comprehensions in this code
-    ## (MAKE_ASYNC_COMP).
+    ## The functions (def and lambda) and classes this code makes
+    ## (MAKE_FUNCTION, BUILD_CLASS): the definition, the qualified name and
+    ## the index of its code in subcodes.
+    pub let funcs: list[FuncDef];
+    pub let funcQual: list[string];
+    pub let funcCode: list[int];
+    pub let classes: list[ClassDef];
+    pub let classQual: list[string];
+    pub let classCode: list[int];
     pub let subcodes: list[CodeObj];
+    ## sys.monitoring (PEP 669, Interp.mon*): the Python code object of a
+    ## module or class body (a function's is its __code__); the original
+    ## opcodes while some are OPC_MON (empty when none are); the monitoring
+    ## version that instrumentation was made for; the tools that want each
+    ## event in this code locally (event -> tool bits; empty for none); and
+    ## the locations where a callback returned DISABLE (offset * 32 + event
+    ## -> tool bits); per instruction, why it is instrumented (MON_WHY_*
+    ## bits, monitor.loup); whether the code fires no events (a module
+    ## standing in for a C module, Interp.monHidden).
+    pub var pyCode: Value = Value.VNone;
+    pub var monOrig: list[int] = [];
+    pub var monVer: int = 0;
+    pub var monLoc: list[int] = [];
+    pub var monOff: dict[int, int] = {};
+    pub var monWhy: list[int] = [];
+    pub var monHide: bool = false;
+
+    pub modifier func setOp(i: int, op: int): void {
+        this.ops[i] = op;
+    }
+
+    pub modifier func setPyCode(v: Value): void {
+        this.pyCode = v;
+    }
+
+    pub modifier func setMonOrig(ops: list[int]): void {
+        this.monOrig = ops;
+    }
+
+    pub modifier func setMonVer(v: int): void {
+        this.monVer = v;
+    }
+
+    pub modifier func setMonLoc(loc: list[int]): void {
+        this.monLoc = loc;
+    }
+
+    pub modifier func setMonOff(key: int, tools: int): void {
+        this.monOff[key] = tools;
+    }
+
+    pub modifier func clearMonOff(): void {
+        this.monOff = {};
+    }
+
+    pub modifier func setMonWhy(why: list[int]): void {
+        this.monWhy = why;
+    }
+
+    pub modifier func setMonHide(b: bool): void {
+        this.monHide = b;
+    }
+
+    ## The opcode of the instruction at ops index i, as compiled.
+    pub func opAt(i: int): int {
+        let op = this.ops[i];
+        if (op >= 200 and this.monOrig.len() > i) {
+            return this.monOrig[i];
+        }
+        return op;
+    }
 }
 
-## A generator: a paused bytecode frame, as in CPython. `code` runs in
-## `scope` (the function's local scope, or a comprehension scope for a
-## generator expression); the value stack, the instruction index and the
-## exceptions being handled are saved here each time the frame yields.
+## The entries of the interpreter's handling stack that a paused generator
+## frame owns (PyGen.saved).
+pub class SavedHandling {
+    pub let hs: list[Value];
+    pub let hts: list[list[string]];
+
+    new(hs: list[Value], hts: list[list[string]]) {
+        this.hs = hs;
+        this.hts = hts;
+    }
+}
+
+## A generator, coroutine or async generator: a paused bytecode frame, as
+## in CPython. The frame's registers and its value stack stay here between
+## runs (Interp.vmExec works on them in place), with the entries of the
+## interpreter's handling stack that belong to it while it is paused.
 pub class PyGen {
     pub let id: int;
     pub let name: string;
@@ -1077,62 +1759,74 @@ pub class PyGen {
     pub var finished: bool = false;
     pub var running: bool = false;
     pub var retval: Value = Value.VNone;
+    ## The paused frame: its code, registers and value stack (the stack also
+    ## holds the exceptions its except and finally blocks are handling).
     pub var code: Option[CodeObj] = None;
-    pub var scope: Option[Scope] = None;
+    pub var frame: Option[VmFrame] = None;
+    pub var vs: VmStack;
+    ## The instruction the frame is paused at, and its line (for tracebacks).
     pub var ip: int = 0;
-    ## Line of the instruction the frame is paused at (for tracebacks).
     pub var line: int = 0;
-    pub var stack: list[Value] = [];
-    ## The Loup exceptions behind the exception values on the stack (handler
-    ## and finally blocks keep the one they handle until they finish).
-    pub var excs: list[Exception] = [];
-    ## The return value while finally blocks run on the way out.
-    pub var retreg: Value = Value.VNone;
     ## True once the frame has paused at a yield (resuming pushes the sent
     ## value).
     pub var resumed: bool = false;
     ## The frame's entries of the interpreter's `handling` stack (except
     ## blocks it is inside), taken off while it is paused.
-    pub var savedHandling: list[Value] = [];
-    pub var savedHandlingTb: list[list[string]] = [];
+    pub var saved: Option[SavedHandling] = None;
+    ## The function whose call made it (gi_code), VNone for the step kinds.
+    pub var fnv: Value = Value.VNone;
+    ## Its frame object (gi_frame), once one has been made.
+    pub var frameObj: Value = Value.VNone;
+    ## sys.monitoring: set while throw() is passed on to the iterator its
+    ## paused `yield from` delegates to, which fires none of this frame's
+    ## events unless that iterator raises (Interp.monEntry).
+    pub var monDeleg: bool = false;
 
-    new(id: int, name: string) {
+    ## vs: the value stack (a shared empty one for a generator whose frame
+    ## comes later, and for the step kinds).
+    new(id: int, name: string, vs: VmStack) {
         this.id = id;
         this.name = name;
+        this.vs = vs;
     }
 
-    pub modifier func setFrame(code: CodeObj, scope: Scope, stack: list[Value], line: int): void {
-        this.code = Some(code);
-        this.scope = Some(scope);
-        this.stack = stack;
+    pub modifier func setMonDeleg(b: bool): void {
+        this.monDeleg = b;
+    }
+
+    pub modifier func setFrame(frame: VmFrame, vs: VmStack, line: int): void {
+        this.code = Some(frame.code);
+        this.frame = Some(frame);
+        this.vs = vs;
         this.line = line;
     }
 
-    ## Saves the frame state when it pauses (Interp.genRun works on `stack`
-    ## and `excs` in place).
-    pub modifier func pause(ip: int, line: int, retreg: Value): void {
+    ## Saves the frame state when it pauses (Interp.vmExec works on the
+    ## frame's VmStack in place).
+    pub modifier func pause(ip: int, line: int): void {
         this.ip = ip;
         this.line = line;
-        this.retreg = retreg;
         this.resumed = true;
+    }
+
+    pub modifier func setFnv(v: Value): void {
+        this.fnv = v;
     }
 
     ## Keeps the frame's entries of the interpreter's handling stack while
     ## it is paused.
-    pub modifier func saveHandling(handling: list[Value], handlingTb: list[list[string]]): void {
-        this.savedHandling = handling;
-        this.savedHandlingTb = handlingTb;
+    pub modifier func saveHandling(saved: Option[SavedHandling]): void {
+        this.saved = saved;
     }
 
-    ## Drops the frame once the generator has finished.
-    pub modifier func clearFrame(): void {
+    ## Drops the frame once the generator has finished; `empty` replaces
+    ## its value stack.
+    pub modifier func clearFrame(empty: VmStack): void {
         this.finished = true;
-        this.stack = [];
-        this.excs = [];
-        this.savedHandling = [];
-        this.savedHandlingTb = [];
+        this.vs = empty;
+        this.saved = None;
         this.code = None;
-        this.scope = None;
+        this.frame = None;
     }
 
     pub modifier func setStarted(f: bool): void {
@@ -1182,6 +1876,10 @@ pub class PyGen {
 
     pub modifier func setStepState(st: int): void {
         this.stepState = st;
+    }
+
+    pub modifier func setFrameObj(f: Value): void {
+        this.frameObj = f;
     }
 }
 

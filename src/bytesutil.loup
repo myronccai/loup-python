@@ -8,6 +8,8 @@
 ## xmlcharrefreplace handlers.
 
 from strutil import (codeOf, charOf);
+from system.text import (toBytes);
+from unicodedb import (hasSurrogate);
 
 const HEX_DIGITS: string = "0123456789abcdef";
 
@@ -41,11 +43,23 @@ pub func latin1FromInts(xs: list[int]): string {
     return parts.join("");
 }
 
-## The ints of bytes.
+## The ints of bytes. They are read from the string's UTF-8 form, where a
+## byte of 0x80 to 0xFF is the two-byte sequence of U+0080 to U+00FF:
+## natively this is seven times faster than codeOf on each character.
 pub func intsFromLatin1(s: string): list[int] {
+    let bs = toBytes(s);
     var out: list[int] = [];
-    for (c in s.chars()) {
-        out.push(codeOf(c));
+    var i = 0;
+    let n = bs.len();
+    while (i < n) {
+        let b = bs[i] as int;
+        if (b < 128) {
+            out.push(b);
+            i += 1;
+        } else {
+            out.push(((b & 0x1f) << 6) | ((bs[i + 1] as int) & 0x3f));
+            i += 2;
+        }
     }
     return out;
 }
@@ -450,6 +464,63 @@ func pushUnit(edits out: list[string], n: int, width: int, little: bool): void {
     }
 }
 
+## Writes a code point in a UTF codec: width 1 is UTF-8, 2 UTF-16 (a pair
+## of surrogates past the BMP), 4 UTF-32. A lone surrogate is written as
+## is (what surrogatepass does).
+func pushCode(edits out: list[string], n: int, width: int, little: bool): void {
+    if (width == 1) {
+        pushUtf8(edits: out, n);
+    } else if (width == 2 and n >= 0x10000) {
+        let m = n - 0x10000;
+        pushUnit(edits: out, 0xD800 + m / 1024, 2, little);
+        pushUnit(edits: out, 0xDC00 + m % 1024, 2, little);
+    } else {
+        pushUnit(edits: out, n, width, little);
+    }
+}
+
+## Writes ASCII text in a UTF codec (an error handler's replacement).
+func pushText(edits out: list[string], text: string, width: int, little: bool): void {
+    for (c in text.chars()) {
+        pushCode(edits: out, codeOf(c), width, little);
+    }
+}
+
+pub func isSurrogateCode(n: int): bool {
+    return n >= 0xD800 and n <= 0xDFFF;
+}
+
+## Applies an encode error handler to the lone surrogates cs[start:end) of a
+## UTF codec (width 1 for UTF-8, 2 UTF-16, 4 UTF-32): -1 when they are
+## done, else where the error to raise starts. surrogateescape takes only
+## U+DC80..U+DCFF, and only in UTF-8 (in UTF-16 and UTF-32 its single
+## bytes are an odd count, which CPython refuses).
+func encodeSurrogates(edits out: list[string], cs: list[string], start: int, end: int, errors: string,
+        width: int, little: bool): int {
+    if (errors == "ignore") {
+        return -1;
+    }
+    var k = start;
+    while (k < end) {
+        let code = codeOf(cs[k]);
+        if (errors == "replace") {
+            pushCode(edits: out, 63, width, little);
+        } else if (errors == "backslashreplace") {
+            pushText(edits: out, escapeCodePoint(code), width, little);
+        } else if (errors == "xmlcharrefreplace") {
+            pushText(edits: out, "&#" + str(code) + ";", width, little);
+        } else if (errors == "surrogatepass") {
+            pushCode(edits: out, code, width, little);
+        } else if (errors == "surrogateescape" and width == 1 and code >= 0xDC80 and code <= 0xDCFF) {
+            out.push(charOf(code - 0xDC00));
+        } else {
+            return k;
+        }
+        k += 1;
+    }
+    return -1;
+}
+
 ## str.encode: text to bytes.
 pub func encodeText(s: string, codec: string, errors: string): CodecResult {
     var out: list[string] = [];
@@ -457,35 +528,53 @@ pub func encodeText(s: string, codec: string, errors: string): CodecResult {
         if (codec == "utf-8-sig") {
             pushUtf8(edits: out, 0xFEFF);
         }
-        for (c in s.chars()) {
-            pushUtf8(edits: out, codeOf(c));
-        }
-        return codecOk(out.join(""));
-    }
-    if (codec == "utf-16" or codec == "utf-16-le" or codec == "utf-16-be") {
-        let little = codec != "utf-16-be";
-        if (codec == "utf-16") {
-            pushUnit(edits: out, 0xFEFF, 2, true);
-        }
-        for (c in s.chars()) {
-            let n = codeOf(c);
-            if (n >= 0x10000) {
-                let m = n - 0x10000;
-                pushUnit(edits: out, 0xD800 + m / 1024, 2, little);
-                pushUnit(edits: out, 0xDC00 + m % 1024, 2, little);
-            } else {
-                pushUnit(edits: out, n, 2, little);
+        let cs = s.chars();
+        let n = cs.len();
+        var i = 0;
+        while (i < n) {
+            let code = codeOf(cs[i]);
+            if (!isSurrogateCode(code)) {
+                pushUtf8(edits: out, code);
+                i += 1;
+                continue;
             }
+            # CPython's UTF-8 encoder hands a whole run of surrogates to
+            # the error handler.
+            var end = i + 1;
+            while (end < n and isSurrogateCode(codeOf(cs[end]))) {
+                end += 1;
+            }
+            let bad = encodeSurrogates(edits: out, cs, i, end, errors, 1, false);
+            if (bad >= 0) {
+                return codecFail(bad, end, "surrogates not allowed");
+            }
+            i = end;
         }
         return codecOk(out.join(""));
     }
-    if (codec == "utf-32" or codec == "utf-32-le" or codec == "utf-32-be") {
-        let little = codec != "utf-32-be";
-        if (codec == "utf-32") {
-            pushUnit(edits: out, 0xFEFF, 4, true);
+    if (codec == "utf-16" or codec == "utf-16-le" or codec == "utf-16-be"
+            or codec == "utf-32" or codec == "utf-32-le" or codec == "utf-32-be") {
+        let wide = codec.startsWith("utf-32");
+        let width = if (wide) { 4 } else { 2 };
+        let little = !codec.endsWith("-be");
+        if (codec == "utf-16" or codec == "utf-32") {
+            pushUnit(edits: out, 0xFEFF, width, true);
         }
-        for (c in s.chars()) {
-            pushUnit(edits: out, codeOf(c), 4, little);
+        let cs = s.chars();
+        let n = cs.len();
+        var i = 0;
+        while (i < n) {
+            let code = codeOf(cs[i]);
+            if (isSurrogateCode(code)) {
+                # One character at a time, as CPython's UTF-16 and UTF-32
+                # encoders call the error handler.
+                if (encodeSurrogates(edits: out, cs, i, i + 1, errors, width, little) >= 0) {
+                    return codecFail(i, i + 1, "surrogates not allowed");
+                }
+            } else {
+                pushCode(edits: out, code, width, little);
+            }
+            i += 1;
         }
         return codecOk(out.join(""));
     }
@@ -524,6 +613,16 @@ pub func encodeText(s: string, codec: string, errors: string): CodecResult {
             var k = i;
             while (k < end) {
                 out.push("&#" + str(codeOf(cs[k])) + ";");
+                k += 1;
+            }
+        } else if (errors == "surrogateescape") {
+            var k = i;
+            while (k < end) {
+                let ck = codeOf(cs[k]);
+                if (ck < 0xDC80 or ck > 0xDCFF) {
+                    return codecFail(k, end, reason);
+                }
+                out.push(charOf(ck - 0xDC00));
                 k += 1;
             }
         } else {
@@ -593,15 +692,50 @@ func utf8Scan(bs: list[int], i: int): (int, int) {
     return (need, need);
 }
 
-## Applies a decode error handler to the bytes [start, end): false when
-## the handler is strict (or unsupported) and decoding must fail.
-func decodeHandle(edits out: list[string], bs: list[int], start: int, end: int, errors: string): bool {
+## The lone surrogate that surrogatepass decodes at bs[start]: three bytes
+## of UTF-8 (width 1), or one UTF-16 or UTF-32 unit; -1 when there is none
+## (CPython's PyCodec_SurrogatePassErrors).
+func passSurrogate(bs: list[int], start: int, width: int, little: bool): int {
+    let n = bs.len();
+    var ch = -1;
+    if (width == 1) {
+        if (start + 3 <= n and bs[start] >= 0xE0 and bs[start] <= 0xEF and bs[start + 1] >= 0x80
+                and bs[start + 1] <= 0xBF and bs[start + 2] >= 0x80 and bs[start + 2] <= 0xBF) {
+            ch = (bs[start] - 0xE0) * 4096 + (bs[start + 1] - 0x80) * 64 + (bs[start + 2] - 0x80);
+        }
+    } else if (width == 2) {
+        if (start + 2 <= n) {
+            ch = if (little) { bs[start] + bs[start + 1] * 256 } else { bs[start] * 256 + bs[start + 1] };
+        }
+    } else if (width == 4) {
+        if (start + 4 <= n) {
+            ch = if (little) {
+                bs[start] + bs[start + 1] * 256 + bs[start + 2] * 65536 + bs[start + 3] * 16777216
+            } else {
+                bs[start] * 16777216 + bs[start + 1] * 65536 + bs[start + 2] * 256 + bs[start + 3]
+            };
+        }
+    }
+    if (isSurrogateCode(ch)) {
+        return ch;
+    }
+    return -1;
+}
+
+## Applies a decode error handler to the bytes [start, end): the position
+## to go on from, or -1 when the handler is strict (or unsupported) and
+## decoding must fail. surrogateescape escapes up to four bytes from start
+## and stops at an ASCII byte, and surrogatepass decodes one encoded
+## surrogate of a UTF codec (width 1 for UTF-8, 2 UTF-16, 4 UTF-32, 0
+## another codec), as CPython's handlers do.
+func decodeHandle(edits out: list[string], bs: list[int], start: int, end: int, errors: string,
+        width: int, little: bool): int {
     if (errors == "ignore") {
-        return true;
+        return end;
     }
     if (errors == "replace") {
         out.push(charOf(0xFFFD));
-        return true;
+        return end;
     }
     if (errors == "backslashreplace") {
         var k = start;
@@ -609,9 +743,24 @@ func decodeHandle(edits out: list[string], bs: list[int], start: int, end: int, 
             out.push("\\x" + byteHex(bs[k]));
             k += 1;
         }
-        return true;
+        return end;
     }
-    return false;
+    if (errors == "surrogateescape") {
+        var k = start;
+        while (k < end and k < start + 4 and bs[k] >= 128) {
+            out.push(charOf(0xDC00 + bs[k]));
+            k += 1;
+        }
+        return if (k == start) { -1 } else { k };
+    }
+    if (errors == "surrogatepass" and width > 0) {
+        let ch = passSurrogate(bs, start, width, little);
+        if (ch >= 0) {
+            out.push(charOf(ch));
+            return start + if (width == 1) { 3 } else { width };
+        }
+    }
+    return -1;
 }
 
 ## bytes.decode: bytes to text.
@@ -632,10 +781,14 @@ pub func decodeBytes(s: string, codec: string, errors: string): CodecResult {
         while (i < n) {
             if (bs[i] < 128) {
                 out.push(charOf(bs[i]));
-            } else if (!decodeHandle(edits: out, bs, i, i + 1, errors)) {
+                i += 1;
+                continue;
+            }
+            let next = decodeHandle(edits: out, bs, i, i + 1, errors, 0, false);
+            if (next < 0) {
                 return codecFail(i, i + 1, "ordinal not in range(128)");
             }
-            i += 1;
+            i = next;
         }
         return codecOk(out.join(""));
     }
@@ -668,10 +821,11 @@ pub func decodeBytes(s: string, codec: string, errors: string): CodecResult {
                 end = i + valid;
                 reason = if (i + valid >= n) { "unexpected end of data" } else { "invalid continuation byte" };
             }
-            if (!decodeHandle(edits: out, bs, i, end, errors)) {
+            let next = decodeHandle(edits: out, bs, i, end, errors, 1, false);
+            if (next < 0) {
                 return codecFail(i, end, reason);
             }
-            i = end;
+            i = next;
         }
         return codecOk(out.join(""));
     }
@@ -687,41 +841,39 @@ pub func decodeBytes(s: string, codec: string, errors: string): CodecResult {
             }
         }
         while (i < n) {
+            var end = i + 2;
+            var reason = "";
             if (i + 1 >= n) {
-                if (!decodeHandle(edits: out, bs, i, n, errors)) {
-                    return codecFail(i, n, "truncated data");
+                end = n;
+                reason = "truncated data";
+            } else {
+                let u = if (little) { bs[i] + bs[i + 1] * 256 } else { bs[i] * 256 + bs[i + 1] };
+                if (u < 0xD800 or u > 0xDFFF) {
+                    out.push(charOf(u));
+                    i += 2;
+                    continue;
                 }
-                break;
-            }
-            let u = if (little) { bs[i] + bs[i + 1] * 256 } else { bs[i] * 256 + bs[i + 1] };
-            if (u < 0xD800 or u > 0xDFFF) {
-                out.push(charOf(u));
-                i += 2;
-                continue;
-            }
-            if (u >= 0xDC00) {
-                if (!decodeHandle(edits: out, bs, i, i + 2, errors)) {
-                    return codecFail(i, i + 2, "illegal encoding");
+                if (u >= 0xDC00) {
+                    reason = "illegal encoding";
+                } else if (i + 3 >= n) {
+                    end = n;
+                    reason = "unexpected end of data";
+                } else {
+                    let u2 = if (little) { bs[i + 2] + bs[i + 3] * 256 } else { bs[i + 2] * 256 + bs[i + 3] };
+                    if (u2 < 0xDC00 or u2 > 0xDFFF) {
+                        reason = "illegal UTF-16 surrogate";
+                    } else {
+                        out.push(charOf(0x10000 + (u - 0xD800) * 1024 + (u2 - 0xDC00)));
+                        i += 4;
+                        continue;
+                    }
                 }
-                i += 2;
-                continue;
             }
-            if (i + 3 >= n) {
-                if (!decodeHandle(edits: out, bs, i, n, errors)) {
-                    return codecFail(i, n, "unexpected end of data");
-                }
-                break;
+            let next = decodeHandle(edits: out, bs, i, end, errors, 2, little);
+            if (next < 0) {
+                return codecFail(i, end, reason);
             }
-            let u2 = if (little) { bs[i + 2] + bs[i + 3] * 256 } else { bs[i + 2] * 256 + bs[i + 3] };
-            if (u2 < 0xDC00 or u2 > 0xDFFF) {
-                if (!decodeHandle(edits: out, bs, i, i + 2, errors)) {
-                    return codecFail(i, i + 2, "illegal UTF-16 surrogate");
-                }
-                i += 2;
-                continue;
-            }
-            out.push(charOf(0x10000 + (u - 0xD800) * 1024 + (u2 - 0xDC00)));
-            i += 4;
+            i = next;
         }
         return codecOk(out.join(""));
     }
@@ -737,33 +889,54 @@ pub func decodeBytes(s: string, codec: string, errors: string): CodecResult {
             }
         }
         while (i < n) {
+            var end = i + 4;
+            var reason = "";
             if (i + 3 >= n) {
-                if (!decodeHandle(edits: out, bs, i, n, errors)) {
-                    return codecFail(i, n, "truncated data");
-                }
-                break;
-            }
-            let u = if (little) {
-                bs[i] + bs[i + 1] * 256 + bs[i + 2] * 65536 + bs[i + 3] * 16777216
+                end = n;
+                reason = "truncated data";
             } else {
-                bs[i] * 16777216 + bs[i + 1] * 65536 + bs[i + 2] * 256 + bs[i + 3]
-            };
-            if (u > 0x10FFFF) {
-                if (!decodeHandle(edits: out, bs, i, i + 4, errors)) {
-                    return codecFail(i, i + 4, "code point not in range(0x110000)");
+                let u = if (little) {
+                    bs[i] + bs[i + 1] * 256 + bs[i + 2] * 65536 + bs[i + 3] * 16777216
+                } else {
+                    bs[i] * 16777216 + bs[i + 1] * 65536 + bs[i + 2] * 256 + bs[i + 3]
+                };
+                if (u > 0x10FFFF) {
+                    reason = "code point not in range(0x110000)";
+                } else if (u >= 0xD800 and u <= 0xDFFF) {
+                    reason = "code point in surrogate code point range(0xd800, 0xe000)";
+                } else {
+                    out.push(charOf(u));
+                    i += 4;
+                    continue;
                 }
-            } else if (u >= 0xD800 and u <= 0xDFFF) {
-                if (!decodeHandle(edits: out, bs, i, i + 4, errors)) {
-                    return codecFail(i, i + 4, "code point in surrogate code point range(0xd800, 0xe000)");
-                }
-            } else {
-                out.push(charOf(u));
             }
-            i += 4;
+            let next = decodeHandle(edits: out, bs, i, end, errors, 4, little);
+            if (next < 0) {
+                return codecFail(i, end, reason);
+            }
+            i = next;
         }
         return codecOk(out.join(""));
     }
     return codecFail(0, 0, "unknown codec");
+}
+
+## Text with its lone surrogates written as \udxxx escapes (stderr's
+## backslashreplace handler).
+pub func backslashSurrogates(s: string): string {
+    if (!hasSurrogate(s)) {
+        return s;
+    }
+    var out: list[string] = [];
+    for (c in s.chars()) {
+        let n = codeOf(c);
+        if (isSurrogateCode(n)) {
+            out.push(escapeCodePoint(n));
+        } else {
+            out.push(c);
+        }
+    }
+    return out.join("");
 }
 
 ## UTF-8-with-signature data without its BOM.

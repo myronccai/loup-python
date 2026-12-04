@@ -5,7 +5,8 @@
 ## Magnitudes are base 10^9 limbs, least significant first.
 
 from values import (BigInt, reversedStrings);
-from core.math import (pow);
+from core.math import (pow, log2, floor);
+from system.text import (parseFloat);
 
 pub const BASE: int = 1000000000;
 const MAX_INT: int = 9223372036854775807;
@@ -71,14 +72,61 @@ pub func bigToIntOpt(b: BigInt): Option[int] {
     return Some(acc);
 }
 
+## The nearest float (ties to even), as CPython's int-to-float conversion;
+## infinite beyond the float range (callers raise OverflowError).
 pub func bigToFloat(b: BigInt): float {
-    var f = 0.0;
-    var i = b.limbs.len() - 1;
-    while (i >= 0) {
-        f = f * 1000000000.0 + (b.limbs[i] as float);
-        i -= 1;
+    let n = b.limbs.len();
+    if (n <= 2) {
+        var v = 0;
+        var i = n - 1;
+        while (i >= 0) {
+            v = v * BASE + b.limbs[i];
+            i -= 1;
+        }
+        let small = v as float;
+        return if (b.sign < 0) { -small } else { small };
     }
+    if (n > 40) {
+        let inf = 1.0e308 * 10.0;
+        return if (b.sign < 0) { -inf } else { inf };
+    }
+    # Through the decimal digits, which base 10^9 limbs give in linear
+    # time, and the correctly rounded float parser.
+    let f = parseFloat(bigToString(bigAbs(b))).unwrap_or(0.0);
     return if (b.sign < 0) { -f } else { f };
+}
+
+## The bit length of |a|, give or take one (the exact one needs a binary
+## conversion); 0 for 0.
+pub func bigBitLenApprox(a: BigInt): int {
+    let n = a.limbs.len();
+    if (n == 0) {
+        return 0;
+    }
+    var top = a.limbs[n - 1] as float;
+    if (n >= 2) {
+        top = top + (a.limbs[n - 2] as float) / 1000000000.0;
+    }
+    # 9 * log2(10) bits per base 10^9 limb.
+    let bits = log2(top) + ((n - 1) as float) * 29.897352853986263;
+    return (floor(bits) as int) + 1;
+}
+
+## 2.0 ** k, exactly, for -1022 <= k <= 1023.
+pub func pow2Float(k: int): float {
+    var base = if (k < 0) { 0.5 } else { 2.0 };
+    var n = if (k < 0) { 0 - k } else { k };
+    var r = 1.0;
+    while (n > 0) {
+        if (n % 2 == 1) {
+            r = r * base;
+        }
+        n = n / 2;
+        if (n > 0) {
+            base = base * base;
+        }
+    }
+    return r;
 }
 
 pub func cmpMag(a: list[int], b: list[int]): int {
@@ -561,7 +609,8 @@ func magChunks(a: BigInt): list[int] {
         while (n > 0 and q[n - 1] == 0) {
             n -= 1;
         }
-        limbs = q.slice(0, n);
+        let ql: list[int] = q;
+        limbs = ql.slice(0, n);
         nonzero = n > 0;
     }
     return out;

@@ -11,7 +11,8 @@
 ## conditionals (?(g)yes|no), inline and scoped flags (?aimsx-imsx:...),
 ## greedy and lazy quantifiers.
 
-from strutil import (codeOf, charOf, isSpaceChar, isAlphaChar);
+from strutil import (codeOf, charOf, isSpaceChar, strRepr);
+import unicodedb as udb;
 
 pub const RXF_IGNORECASE: int = 2;
 pub const RXF_LOCALE: int = 4;
@@ -20,6 +21,9 @@ pub const RXF_DOTALL: int = 16;
 pub const RXF_UNICODE: int = 32;
 pub const RXF_VERBOSE: int = 64;
 pub const RXF_ASCII: int = 256;
+## Not a Python flag: lib/_sre.py adds it to compile a bytes pattern, in
+## which \N{...} is not an escape.
+pub const RXF_BYTES: int = 1073741824;
 
 # Instructions: three ints (op, a, b) each; jump targets are absolute.
 const OPC_CHAR: int = 0;
@@ -67,6 +71,12 @@ pub class RegexSyntaxError : Exception {
         super(msg);
         this.pos = pos;
     }
+}
+
+## Where a caught `RegexSyntaxError` points (usersguide/loup-notes.md #31).
+pub func rxErrorPos(e: RegexSyntaxError): int {
+    let p = e.pos;
+    return p;
 }
 
 enum RxNode {
@@ -172,6 +182,7 @@ pub func rxUpper(c: int): int {
     return c;
 }
 
+## \d: a decimal digit (Unicode category Nd), as CPython's sre.
 pub func rxIsDigit(c: int, ascii: bool): bool {
     if (c >= 48 and c <= 57) {
         return true;
@@ -179,16 +190,10 @@ pub func rxIsDigit(c: int, ascii: bool): bool {
     if (c < 128 or ascii) {
         return false;
     }
-    let starts = [0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66,
-        0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0xFF10];
-    for (st in starts) {
-        if (c >= st and c <= st + 9) {
-            return true;
-        }
-    }
-    return false;
+    return udb.isDecimal(c);
 }
 
+## \w: str.isalnum() or "_", as CPython's sre.
 pub func rxIsWord(c: int, ascii: bool): bool {
     if ((c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95) {
         return true;
@@ -196,7 +201,7 @@ pub func rxIsWord(c: int, ascii: bool): bool {
     if (c < 128 or ascii) {
         return false;
     }
-    return isAlphaChar(charOf(c)) or rxIsDigit(c, false);
+    return udb.isAlnum(c);
 }
 
 pub func rxIsSpace(c: int, ascii: bool): bool {
@@ -341,6 +346,8 @@ class RxParser {
     var openGroups: set[int] = {};
     var groupRefs: list[int] = [];
     var groupRefPos: list[int] = [];
+    ## Whether the pattern is bytes (RXF_BYTES).
+    let bytesPattern: bool;
 
     new(text: string, flags: int) {
         this.text = text;
@@ -349,7 +356,8 @@ class RxParser {
             cs.push(codeOf(ch));
         }
         this.src = cs;
-        this.flags = flags;
+        this.bytesPattern = (flags & RXF_BYTES) != 0;
+        this.flags = flags & (bnot RXF_BYTES);
     }
 
     func fail(msg: string, pos: int): void {
@@ -358,6 +366,17 @@ class RxParser {
 
     func atEnd(): bool {
         return this.p >= this.src.len();
+    }
+
+    ## The pattern's text from a to b (exclusive).
+    func srcText(a: int, b: int): string {
+        var out: list[string] = [];
+        var k = a;
+        while (k < b and k < this.src.len()) {
+            out.push(charOf(this.src[k]));
+            k += 1;
+        }
+        return out.join("");
     }
 
     func peek(): int {
@@ -492,6 +511,14 @@ class RxParser {
         return RxNode.Seq(items_ = items);
     }
 
+    ## A repeat count of MAXREPEAT or more is CPython's OverflowError
+    ## (position -2 tells _sre to raise that).
+    func checkRepeatNumber(n: int): void {
+        if (n >= RX_MAXCODE) {
+            this.fail("the repetition number is too large", -2);
+        }
+    }
+
     ## Reads {m}, {m,}, {,n} or {m,n} at p; [min, max] (max -1 = unbounded) or
     ## [] when the brace is a literal.
     modifier func readBraces(): list[int] {
@@ -502,7 +529,10 @@ class RxParser {
         var n = 0;
         var digits = 0;
         while (this.peek() >= 48 and this.peek() <= 57) {
-            n = n * 10 + (this.peek() - 48);
+            # Saturates past MAXREPEAT, which is refused below.
+            if (n < RX_MAXCODE) {
+                n = n * 10 + (this.peek() - 48);
+            }
             digits += 1;
             this.p += 1;
         }
@@ -515,6 +545,7 @@ class RxParser {
                 return [];
             }
             this.p += 1;
+            this.checkRepeatNumber(lo);
             return [lo, lo];
         }
         if (this.peek() != 44) {
@@ -525,7 +556,9 @@ class RxParser {
         n = 0;
         var digits2 = 0;
         while (this.peek() >= 48 and this.peek() <= 57) {
-            n = n * 10 + (this.peek() - 48);
+            if (n < RX_MAXCODE) {
+                n = n * 10 + (this.peek() - 48);
+            }
             digits2 += 1;
             this.p += 1;
         }
@@ -534,8 +567,10 @@ class RxParser {
             return [];
         }
         this.p += 1;
+        this.checkRepeatNumber(lo);
         if (digits2 > 0) {
             hi = n;
+            this.checkRepeatNumber(hi);
         }
         if (lo < 0) {
             lo = 0;
@@ -609,6 +644,9 @@ class RxParser {
             this.p += 1;
         }
         if (this.peek() != terminator) {
+            if (out.len() == 0) {
+                this.fail("missing " + what, this.p);
+            }
             this.fail(i"missing {$ charOf(terminator) $}, unterminated name", start);
         }
         this.p += 1;
@@ -653,6 +691,9 @@ class RxParser {
         }
         this.p += 1;
         let c = this.peek();
+        if (c < 0) {
+            this.fail("unexpected end of pattern", this.p);
+        }
         if (c == 58) {
             this.p += 1;
             let body = this.parseAlt();
@@ -706,12 +747,19 @@ class RxParser {
         }
         if (c == 60) {
             let d = this.peekAt(1);
+            if (d < 0) {
+                this.fail("unexpected end of pattern", this.p + 1);
+            }
             if (d == 61 or d == 33) {
                 this.p += 2;
                 let body = this.parseAlt();
                 this.expectClose(start);
-                if (rxWidth(body) < 0) {
+                let bw = rxWidth(body);
+                if (bw == -1) {
                     this.fail("look-behind requires fixed-width pattern", -1);
+                }
+                if (bw == -2 or bw > RX_MAXCODE) {
+                    this.fail("looks too much behind", -1);
                 }
                 let kind = if (d == 33) { LK_BEHIND | LK_NEG } else { LK_BEHIND };
                 return RxNode.Look(body_ = body, kind_ = kind);
@@ -754,6 +802,9 @@ class RxParser {
                 this.groupRefs.push(g);
                 this.groupRefPos.push(refPos);
             } else {
+                if (!this.validName(name)) {
+                    this.fail(i"bad character in group name '{$ name $}'", refPos);
+                }
                 if (!this.names.contains_key(name)) {
                     this.fail(i"unknown group name '{$ name $}'", refPos);
                 }
@@ -894,10 +945,48 @@ class RxParser {
             }
             return v;
         }
-        if (c == 78) {
-            this.fail("named Unicode escapes (\\N{...}) are not supported by loup-python", escPos);
+        if (c == 78 and !this.bytesPattern) {
+            return this.namedEscape(escPos);
         }
         return -1;
+    }
+
+    ## The character of a \N{name} escape, its "N" read: sre_parse's
+    ## errors, at its positions.
+    modifier func namedEscape(escPos: int): int {
+        if (this.peek() != 123) {
+            this.fail("missing {", this.p);
+        }
+        this.p += 1;
+        let start = this.p;
+        while (true) {
+            if (this.p >= this.src.len()) {
+                if (this.p == start) {
+                    this.fail("missing character name", this.p);
+                }
+                this.fail("missing }, unterminated name", start);
+            }
+            if (this.src[this.p] == 125) {
+                if (this.p == start) {
+                    this.fail("missing character name", this.p);
+                }
+                break;
+            }
+            this.p += 1;
+        }
+        var parts: list[string] = [];
+        var k = start;
+        while (k < this.p) {
+            parts.push(charOf(this.src[k]));
+            k += 1;
+        }
+        let name = parts.join("");
+        this.p += 1;
+        let code = udb.escapeCode(name);
+        if (code < 0) {
+            this.fail("undefined character name " + strRepr(name), escPos);
+        }
+        return code;
     }
 
     modifier func parseEscape(): RxNode {
@@ -1019,13 +1108,14 @@ class RxParser {
                 continue;
             }
             if (this.peek() == 45 and this.peekAt(1) != 93 and this.peekAt(1) >= 0) {
+                let dashPos = this.p;
                 this.p += 1;
                 let hi = this.classAtom(edits: cl);
-                if (hi == -2) {
-                    this.fail(i"bad character range {$ charOf(lo) $}-\\", itemPos);
-                }
-                if (hi < lo) {
-                    this.fail(i"bad character range {$ charOf(lo) $}-{$ charOf(hi) $}", itemPos);
+                # CPython reports both ends as written.
+                if (hi == -2 or hi < lo) {
+                    let loText = this.srcText(itemPos, dashPos);
+                    let hiText = this.srcText(dashPos + 1, this.p);
+                    this.fail(i"bad character range {$ loText $}-{$ hiText $}", itemPos);
                 }
                 safe { cl.addRange(lo, hi); }
             } else {
@@ -1038,7 +1128,13 @@ class RxParser {
 
 # ------------------------------------------------------- analysis helpers
 
-## Fixed match width of a node, or -1 when it varies.
+## The largest look-behind width (CPython's MAXCODE, 2**32 - 1), and the
+## cap above which rxWidth stops counting.
+const RX_MAXCODE: int = 4294967295;
+const RX_WIDTH_CAP: int = 1099511627776;
+
+## Fixed match width of a node, or -1 when it varies, or -2 when it is
+## fixed but past RX_WIDTH_CAP (so the products cannot overflow).
 func rxWidth(n: RxNode): int {
     match n {
         RxNode.Empty => { return 0; },
@@ -1047,12 +1143,24 @@ func rxWidth(n: RxNode): int {
         RxNode.Cls(_) => { return 1; },
         RxNode.Seq(items) => {
             var total = 0;
+            var big = false;
             for (x in items) {
                 let w = rxWidth(x);
-                if (w < 0) {
+                if (w == -1) {
                     return -1;
                 }
-                total += w;
+                if (w == -2) {
+                    big = true;
+                } else {
+                    total += w;
+                    if (total > RX_WIDTH_CAP) {
+                        big = true;
+                        total = 0;
+                    }
+                }
+            }
+            if (big) {
+                return -2;
             }
             return total;
         },
@@ -1071,8 +1179,14 @@ func rxWidth(n: RxNode): int {
                 return -1;
             }
             let w = rxWidth(body);
-            if (w < 0) {
+            if (w == -1) {
                 return -1;
+            }
+            if (lo == 0) {
+                return 0;
+            }
+            if (w == -2 or (w > 0 and lo > RX_WIDTH_CAP / w)) {
+                return -2;
             }
             return w * lo;
         },
@@ -1358,7 +1472,7 @@ pub func rxCompile(pattern: string, flags: int): RxProg {
     let ps = RxParser(pattern, flags);
     var node = RxNode.Empty;
     safe { node = ps.parseAll(); }
-    var fl = ps.flags;
+    var fl = ps.flags & (bnot RXF_BYTES);
     if ((fl & RXF_ASCII) != 0 and (fl & RXF_UNICODE) != 0) {
         throw RegexSyntaxError("ASCII and UNICODE flags are incompatible", 0);
     }

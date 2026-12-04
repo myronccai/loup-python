@@ -1,0 +1,74 @@
+-- the machinery
+['BuiltinImporter', 'FrozenImporter', 'PathFinder']
+['zipimporter', 'path_hook_for_FileFinder']
+built-in BuiltinImporter True
+['.py'] ['.pyc']
+None SourceFileLoader __main__
+importlib._bootstrap importlib._bootstrap_external
+-- specs of modules from files
+pkg pkg <tmp>/pkg/__init__.py SourceFileLoader True True True ['<tmp>/pkg']
+pkg.mod pkg <tmp>/pkg/mod.py SourceFileLoader True True True False
+pkg.sub.leaf pkg.sub <tmp>/pkg/sub/leaf.py SourceFileLoader True True True False
+pkg.mod pkg pkg.sub ['<tmp>/pkg'] <tmp>/pkg/mod.py
+<module 'pkg.mod' from '<tmp>/pkg/mod.py'>
+pkg.sub.leaf None
+pkg pkg.x
+ImportError cannot import name 'missing_name' from 'pkg' (<tmp>/pkg/__init__.py) pkg <tmp>/pkg/__init__.py
+ModuleNotFoundError No module named 'pkg.no_such' pkg.no_such
+-- sys.meta_path finders
+virtual virtual_mod virtual pkg_shadowed Loader None
+True colorsys
+import of blocked halted; None in sys.modules
+virtual late_mod
+-- sys.path_hooks
+virtual::here Hook
+-- namespace packages
+NamespacePath ['<tmp>/a/nspkg', '<tmp>/b/nspkg'] None NamespaceLoader None a b
+<module 'nspkg' (namespace) from ['<tmp>/a/nspkg', '<tmp>/b/nspkg']>
+c 3
+-- zip archives
+from zip zipimporter <tmp>/lib.zip/zmod.py zpkg.sub ['<tmp>/lib.zip/zpkg']
+b'zip data\n'
+['zmod', 'zpkg']
+zmod True X = 'from zip'
+ <tmp>/lib.zip True
+ZipImportError not a Zip file: '<tmp>/pkg/data.txt'
+-- importlib.util
+loose loose_name True <tmp>/loose.py False
+bare None bare
+_LazyModule
+True module
+True
+# coding: latin-1
+x = 'é'
+
+-- reload
+2 True
+ImportError module never_imported not in sys.modules
+-- importlib.metadata
+PathDistribution fakepkg
+ None
+[('one', 'fakepkg:one', 'fake.plugins')]
+['fake-tool']
+['fake-tool', 'one'] <tmp>/x
+PackageNotFoundError No package metadata was found for no-such-dist-anywhere
+-- importlib.resources
+some data
+ True ['data.txt', 'mod.py', 'sib.py', 'sub']
+<tmp>/pkg/data.txt
+some data
+ True
+-- pkgutil
+['mod', 'sib', 'sub']
+['pkg.mod', 'pkg.sib', 'pkg.sub', 'pkg.sub.leaf']
+b'some data\n' join
+FileFinder
+-- runpy
+('xx', 'runme', False)
+('runme', 'runme')
+ImportError No module named no_such_mod_for_runpy
+-- __import__ and module types
+pkg.sub.leaf pkg
+<class 'NoneType'> None
+42 Lazy True
+--- exit 0

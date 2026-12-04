@@ -1,0 +1,274 @@
+17.0.0 3.2.0 UCD unicodedata
+This module provides access to the Unicode Character Database which
+['UCD', '_ucnhash_CAPI', 'bidirectional', 'block', 'category', 'combining', 'decimal', 'decomposition', 'digit', 'east_asian_width', 'extended_pictographic', 'grapheme_cluster_break', 'indic_conjunct_break', 'is_normalized', 'isxidcontinue', 'isxidstart', 'iter_graphemes', 'lookup', 'mirrored', 'name', 'normalize', 'numeric', 'ucd_3_2_0', 'unidata_version']
+category ['Lu', 'Ll', 'Mn', 'Nd', 'No', 'No', 'Nl', 'Lo', 'Lo', 'Lo', 'Zs', 'Cf', 'Cf', 'So', 'Cn', 'Lo', 'Cn']
+  3.2 ['Lu', 'Ll', 'Mn', 'Nd', 'No', 'No', 'Nl', 'Lo', 'Lo', 'Lo', 'Zs', 'Cf', 'Pd', 'Cn', 'Cn', 'Cn', 'Cn']
+bidirectional ['L', 'L', 'NSM', 'AN', 'EN', 'ON', 'L', 'L', 'L', 'R', 'WS', 'R', 'BN', 'ON', 'R', 'L', 'L']
+  3.2 ['L', 'L', 'NSM', 'AN', 'EN', 'ON', 'L', 'L', 'L', 'R', 'WS', 'R', 'ON', '', '', '', '']
+combining [0, 0, 230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  3.2 [0, 0, 230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mirrored [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  3.2 [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+east_asian_width ['Na', 'A', 'A', 'N', 'A', 'N', 'A', 'W', 'W', 'N', 'Na', 'N', 'A', 'W', 'N', 'N', 'N']
+  3.2 ['Na', 'A', 'A', 'N', 'A', 'N', 'A', 'W', 'W', 'N', 'Na', 'N', 'A', 'N', 'N', 'N', 'N']
+decomposition ['', '0065 0301', '', '', '<super> 0032', '<fraction> 0031 2044 0035', '<compat> 0058 0049 0049', '', '1100 1161 11A8', '', '', '', '', '', '', '1B05 1B35', '']
+  3.2 ['', '0065 0301', '', '', '<super> 0032', '<fraction> 0031 2044 0035', '<compat> 0058 0049 0049', '', '1100 1161 11A8', '', '', '', '', '', '', '', '']
+decimal [None, None, None, 1, None, None, None, None, None, None, None, None, None, None, None, None, None]
+  3.2 [None, None, None, 1, 2, None, None, None, None, None, None, None, None, None, None, None, None]
+digit [None, None, None, 1, 2, None, None, None, None, None, None, None, None, None, None, None, None]
+  3.2 [None, None, None, 1, 2, None, None, None, None, None, None, None, None, None, None, None, None]
+numeric [None, None, None, 1.0, 2.0, 0.2, 12.0, 1.0, None, None, None, None, None, None, None, None, None]
+  3.2 [None, None, None, 1.0, 2.0, 0.2, 12.0, 1.0, None, None, None, None, None, None, None, None, None]
+name ['LATIN CAPITAL LETTER A', 'LATIN SMALL LETTER E WITH ACUTE', 'COMBINING ACUTE ACCENT', 'ARABIC-INDIC DIGIT ONE', 'SUPERSCRIPT TWO', 'VULGAR FRACTION ONE FIFTH', 'ROMAN NUMERAL TWELVE', 'CJK UNIFIED IDEOGRAPH-4E00', 'HANGUL SYLLABLE GAG', 'HEBREW LETTER ALEF', 'SPACE', 'RIGHT-TO-LEFT MARK', 'SOFT HYPHEN', 'GRINNING FACE', None, 'BALINESE LETTER AKARA TEDUNG', None]
+  3.2 ['LATIN CAPITAL LETTER A', 'LATIN SMALL LETTER E WITH ACUTE', 'COMBINING ACUTE ACCENT', 'ARABIC-INDIC DIGIT ONE', 'SUPERSCRIPT TWO', 'VULGAR FRACTION ONE FIFTH', 'ROMAN NUMERAL TWELVE', 'CJK UNIFIED IDEOGRAPH-4E00', 'HANGUL SYLLABLE GAG', 'HEBREW LETTER ALEF', 'SPACE', 'RIGHT-TO-LEFT MARK', 'SOFT HYPHEN', None, None, None, None]
+block ['Basic Latin', 'Latin-1 Supplement', 'Combining Diacritical Marks', 'Arabic', 'Latin-1 Supplement', 'Number Forms', 'Number Forms', 'CJK Unified Ideographs', 'Hangul Syllables', 'Hebrew', 'Basic Latin', 'General Punctuation', 'Latin-1 Supplement', 'Emoticons', 'Elymaic', 'Balinese', 'Greek and Coptic']
+grapheme_cluster_break ['Other', 'Other', 'Extend', 'Other', 'Other', 'Other', 'Other', 'Other', 'LVT', 'Other', 'Other', 'Control', 'Control', 'Other', 'Other', 'Other', 'Other']
+indic_conjunct_break ['None', 'None', 'Extend', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None', 'None']
+extended_pictographic [False, False, False, False, False, False, False, False, False, False, False, False, False, True, False, False, False]
+isxidstart [True, True, False, False, False, False, True, True, True, True, False, False, False, False, False, True, False]
+isxidcontinue [True, True, True, True, False, False, True, True, True, True, False, False, False, False, False, True, False]
+-0.5 1000000000000.0 1000000000000.0 0.0
+Supplementary Private Use Area-B No_Block Basic Latin Symbols for Legacy Computing
+1100 1161 | 1100 1161 11A8 | 
+0x41 LATIN CAPITAL LETTER A LATIN CAPITAL LETTER A
+0xac00 HANGUL SYLLABLE GA HANGUL SYLLABLE GA
+0xd7a3 HANGUL SYLLABLE HIH HANGUL SYLLABLE HIH
+0x4e00 CJK UNIFIED IDEOGRAPH-4E00 CJK UNIFIED IDEOGRAPH-4E00
+0x2a6d6 CJK UNIFIED IDEOGRAPH-2A6D6 CJK UNIFIED IDEOGRAPH-2A6D6
+0x17000 TANGUT IDEOGRAPH-17000 None
+0x18b00 KHITAN SMALL SCRIPT CHARACTER-18B00 None
+0x1b170 NUSHU CHARACTER-1B170 None
+0x13460 EGYPTIAN HIEROGLYPH-13460 None
+0xf900 CJK COMPATIBILITY IDEOGRAPH-F900 CJK COMPATIBILITY IDEOGRAPH-F900
+0x18800 TANGUT COMPONENT-001 None
+0x0 None None
+0xe000 None None
+lookup 'LATIN SMALL LETTER A' -> 'a'
+  3.2 -> 'a'
+lookup 'latin small letter a' -> 'a'
+  3.2 -> 'a'
+lookup 'hangul syllable gag' -> '\uac01'
+  3.2 -> '\uac01'
+lookup 'HANGUL SYLLABLE HIH' -> '\ud7a3'
+  3.2 -> '\ud7a3'
+lookup 'CJK UNIFIED IDEOGRAPH-4E00' -> '\u4e00'
+  3.2 -> '\u4e00'
+lookup 'cjk unified ideograph-2a6d6' -> '\U0002a6d6'
+  3.2 -> '\U0002a6d6'
+lookup 'TANGUT IDEOGRAPH-17000' -> '\U00017000'
+  3.2 -> '\U00017000'
+lookup 'NULL' -> '\x00'
+  3.2 -> KeyError: '"undefined character name \'NULL\'"'
+lookup 'BYTE ORDER MARK' -> '\ufeff'
+  3.2 -> KeyError: '"undefined character name \'BYTE ORDER MARK\'"'
+lookup 'LATIN CAPITAL LETTER A WITH MACRON AND GRAVE' -> '\u0100\u0300'
+  3.2 -> KeyError: '"undefined character name \'LATIN CAPITAL LETTER A WITH MACRON AND GRAVE\'"'
+lookup 'KEYCAP NUMBER SIGN' -> '#\ufe0f\u20e3'
+  3.2 -> KeyError: '"undefined character name \'KEYCAP NUMBER SIGN\'"'
+lookup 'GRINNING FACE' -> '\U0001f600'
+  3.2 -> '\U0001f600'
+lookup 'EGYPTIAN HIEROGLYPH-13460' -> '\U00013460'
+  3.2 -> '\U00013460'
+lookup 'NUSHU CHARACTER-1B170' -> '\U0001b170'
+  3.2 -> '\U0001b170'
+lookup b'EURO SIGN' -> '\u20ac'
+  3.2 -> '\u20ac'
+lookup bad 'FOO' -> KeyError: '"undefined character name \'FOO\'"'
+lookup bad 'CJK UNIFIED IDEOGRAPH-04E00' -> KeyError: '"undefined character name \'CJK UNIFIED IDEOGRAPH-04E00\'"'
+lookup bad 'CJK UNIFIED IDEOGRAPH-4DC0' -> KeyError: '"undefined character name \'CJK UNIFIED IDEOGRAPH-4DC0\'"'
+lookup bad 'CJK UNIFIED IDEOGRAPH-' -> KeyError: '"undefined character name \'CJK UNIFIED IDEOGRAPH-\'"'
+lookup bad 'HANGUL SYLLABLE XX' -> KeyError: '"undefined character name \'HANGUL SYLLABLE XX\'"'
+lookup bad 'HANGUL SYLLABLE ' -> KeyError: '"undefined character name \'HANGUL SYLLABLE \'"'
+lookup bad ' LATIN SMALL LETTER A' -> KeyError: '"undefined character name \' LATIN SMALL LETTER A\'"'
+lookup bad 'LATIN  SMALL LETTER A' -> KeyError: '"undefined character name \'LATIN  SMALL LETTER A\'"'
+lookup bad 'A\x00B' -> KeyError: '"undefined character name \'A\'"'
+lookup bad '\xe9' -> KeyError: '"undefined character name \'\xe9\'"'
+lookup bad 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA -> KeyError: '"undefined character name \'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\'"'
+lookup bad 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA -> KeyError: "'name too long'"
+lookup bad b'\xff\xfeA' -> KeyError: '"undefined character name \'\ufffd\ufffdA\'"'
+lookup bad b'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA -> KeyError: "'name too long'"
+name PUA alias -> ValueError: 'no such name'
+name unassigned -> ValueError: 'no such name'
+3.2 name new -> ValueError: 'no such name'
+NFC ["''", "'abc'", "'\\xe9'", "'\\xe9'", "'\\u1e9b\\u0323'", "'\\ufb01'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\uac01'", "'\\uac01'", "'\\u0105\\u0328\\u0301'", "'\\u2f868'", "'\\u36fc'", "'\\u1b06'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  is [True, True, False, True, True, True, False, False, False, False, False, False, True, False, False, False]
+  3.2 ["''", "'abc'", "'\\xe9'", "'\\xe9'", "'\\u1e9b\\u0323'", "'\\ufb01'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\uac01'", "'\\uac01'", "'\\u0105\\u0328\\u0301'", "'\\u2f868'", "'\\U0002136a'", "'\\u1b06'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  3.2 is [True, True, False, True, True, True, False, False, False, False, False, False, True, False, False, False]
+NFD ["''", "'abc'", "'e\\u0301'", "'e\\u0301'", "'\\u017f\\u0323\\u0307'", "'\\ufb01'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\u1100\\u1161\\u11a8'", "'\\u1100\\u1161\\u11a8'", "'a\\u0328\\u0328\\u0301'", "'\\u2f868'", "'\\u36fc'", "'\\u1b05\\u1b35'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  is [True, True, True, False, False, True, False, False, False, True, False, False, True, False, True, False]
+  3.2 ["''", "'abc'", "'e\\u0301'", "'e\\u0301'", "'\\u017f\\u0323\\u0307'", "'\\ufb01'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\u1100\\u1161\\u11a8'", "'\\u1100\\u1161\\u11a8'", "'a\\u0328\\u0328\\u0301'", "'\\u2f868'", "'\\U0002136a'", "'\\u1b05\\u1b35'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  3.2 is [True, True, True, False, False, True, False, False, False, True, False, False, True, False, True, False]
+NFKC ["''", "'abc'", "'\\xe9'", "'\\xe9'", "'\\u1e69'", "'fi'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\uac01'", "'\\uac01'", "'\\u0105\\u0328\\u0301'", "'\\u820c8'", "'\\u36fc'", "'\\u1b06'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  is [True, True, False, True, False, False, False, False, False, False, False, False, False, False, False, False]
+  3.2 ["''", "'abc'", "'\\xe9'", "'\\xe9'", "'\\u1e69'", "'fi'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\uac01'", "'\\uac01'", "'\\u0105\\u0328\\u0301'", "'\\u820c8'", "'\\U0002136a'", "'\\u1b06'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  3.2 is [True, True, False, True, False, False, False, False, False, False, False, False, False, False, False, False]
+NFKD ["''", "'abc'", "'e\\u0301'", "'e\\u0301'", "'s\\u0323\\u0307'", "'fi'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\u1100\\u1161\\u11a8'", "'\\u1100\\u1161\\u11a8'", "'a\\u0328\\u0328\\u0301'", "'\\u820c8'", "'\\u36fc'", "'\\u1b05\\u1b35'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  is [True, True, True, False, False, False, False, False, False, True, False, False, False, False, True, False]
+  3.2 ["''", "'abc'", "'e\\u0301'", "'e\\u0301'", "'s\\u0323\\u0307'", "'fi'", "'\\u03a9'", "'\\u0308\\u0301'", "'\\u0915\\u093c'", "'\\u1100\\u1161\\u11a8'", "'\\u1100\\u1161\\u11a8'", "'a\\u0328\\u0328\\u0301'", "'\\u820c8'", "'\\U0002136a'", "'\\u1b05\\u1b35'", "'x\\u0327\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300\\u0300'"]
+  3.2 is [True, True, True, False, False, False, False, False, False, True, False, False, False, False, True, False]
+str str
+normalize bad form -> ValueError: 'invalid normalization form'
+normalize bad form empty -> ''
+is_normalized bad form -> ValueError: 'invalid normalization form'
+normalize bytes form -> TypeError: 'normalize() argument 1 must be str, not bytes'
+normalize bytes text -> TypeError: 'normalize() argument 2 must be str, not bytes'
+normalize one arg -> TypeError: 'normalize expected 2 arguments, got 1'
+normalize kw -> TypeError: 'unicodedata.normalize() takes no keyword arguments'
+3.2 normalize kw -> TypeError: 'UCD.normalize() takes no keyword arguments'
+category() -> TypeError: 'unicodedata.category() takes exactly one argument (0 given)'
+category(1) -> TypeError: 'category() argument must be a unicode character, not int'
+category('ab') -> TypeError: 'category(): argument must be a unicode character, not a string of length 2'
+category('') -> TypeError: 'category(): argument must be a unicode character, not a string of length 0'
+category(chr=) -> TypeError: 'unicodedata.category() takes no keyword arguments'
+category('a', 'b') -> TypeError: 'unicodedata.category() takes exactly one argument (2 given)'
+combining() -> TypeError: 'unicodedata.combining() takes exactly one argument (0 given)'
+combining(1) -> TypeError: 'combining() argument must be a unicode character, not int'
+combining('ab') -> TypeError: 'combining(): argument must be a unicode character, not a string of length 2'
+combining('') -> TypeError: 'combining(): argument must be a unicode character, not a string of length 0'
+combining(chr=) -> TypeError: 'unicodedata.combining() takes no keyword arguments'
+combining('a', 'b') -> TypeError: 'unicodedata.combining() takes exactly one argument (2 given)'
+decomposition() -> TypeError: 'unicodedata.decomposition() takes exactly one argument (0 given)'
+decomposition(1) -> TypeError: 'decomposition() argument must be a unicode character, not int'
+decomposition('ab') -> TypeError: 'decomposition(): argument must be a unicode character, not a string of length 2'
+decomposition('') -> TypeError: 'decomposition(): argument must be a unicode character, not a string of length 0'
+decomposition(chr=) -> TypeError: 'unicodedata.decomposition() takes no keyword arguments'
+decomposition('a', 'b') -> TypeError: 'unicodedata.decomposition() takes exactly one argument (2 given)'
+block() -> TypeError: 'unicodedata.block() takes exactly one argument (0 given)'
+block(1) -> TypeError: 'block() argument must be a unicode character, not int'
+block('ab') -> TypeError: 'block(): argument must be a unicode character, not a string of length 2'
+block('') -> TypeError: 'block(): argument must be a unicode character, not a string of length 0'
+block(chr=) -> TypeError: 'unicodedata.block() takes no keyword arguments'
+block('a', 'b') -> TypeError: 'unicodedata.block() takes exactly one argument (2 given)'
+isxidstart() -> TypeError: 'unicodedata.isxidstart() takes exactly one argument (0 given)'
+isxidstart(1) -> TypeError: 'isxidstart() argument must be a unicode character, not int'
+isxidstart('ab') -> TypeError: 'isxidstart(): argument must be a unicode character, not a string of length 2'
+isxidstart('') -> TypeError: 'isxidstart(): argument must be a unicode character, not a string of length 0'
+isxidstart(chr=) -> TypeError: 'unicodedata.isxidstart() takes no keyword arguments'
+isxidstart('a', 'b') -> TypeError: 'unicodedata.isxidstart() takes exactly one argument (2 given)'
+grapheme_cluster_break() -> TypeError: 'unicodedata.grapheme_cluster_break() takes exactly one argument (0 given)'
+grapheme_cluster_break(1) -> TypeError: 'grapheme_cluster_break() argument must be a unicode character, not int'
+grapheme_cluster_break('ab') -> TypeError: 'grapheme_cluster_break(): argument must be a unicode character, not a string of length 2'
+grapheme_cluster_break('') -> TypeError: 'grapheme_cluster_break(): argument must be a unicode character, not a string of length 0'
+grapheme_cluster_break(chr=) -> TypeError: 'unicodedata.grapheme_cluster_break() takes no keyword arguments'
+grapheme_cluster_break('a', 'b') -> TypeError: 'unicodedata.grapheme_cluster_break() takes exactly one argument (2 given)'
+decimal() -> TypeError: 'decimal expected at least 1 argument, got 0'
+decimal('a') -> ValueError: 'not a decimal'
+decimal('a', 7) -> 7
+decimal(1) -> TypeError: 'decimal() argument 1 must be a unicode character, not int'
+decimal('ab') -> TypeError: 'decimal(): argument 1 must be a unicode character, not a string of length 2'
+decimal(3 args) -> TypeError: 'decimal expected at most 2 arguments, got 3'
+decimal(kw) -> TypeError: 'unicodedata.decimal() takes no keyword arguments'
+3.2 decimal(kw) -> TypeError: 'UCD.decimal() takes no keyword arguments'
+digit() -> TypeError: 'digit expected at least 1 argument, got 0'
+digit('a') -> ValueError: 'not a digit'
+digit('a', 7) -> 7
+digit(1) -> TypeError: 'digit() argument 1 must be a unicode character, not int'
+digit('ab') -> TypeError: 'digit(): argument 1 must be a unicode character, not a string of length 2'
+digit(3 args) -> TypeError: 'digit expected at most 2 arguments, got 3'
+digit(kw) -> TypeError: 'unicodedata.digit() takes no keyword arguments'
+3.2 digit(kw) -> TypeError: 'UCD.digit() takes no keyword arguments'
+numeric() -> TypeError: 'numeric expected at least 1 argument, got 0'
+numeric('a') -> ValueError: 'not a numeric character'
+numeric('a', 7) -> 7
+numeric(1) -> TypeError: 'numeric() argument 1 must be a unicode character, not int'
+numeric('ab') -> TypeError: 'numeric(): argument 1 must be a unicode character, not a string of length 2'
+numeric(3 args) -> TypeError: 'numeric expected at most 2 arguments, got 3'
+numeric(kw) -> TypeError: 'unicodedata.numeric() takes no keyword arguments'
+3.2 numeric(kw) -> TypeError: 'UCD.numeric() takes no keyword arguments'
+name() -> TypeError: 'name expected at least 1 argument, got 0'
+name('a') -> 'LATIN SMALL LETTER A'
+name('a', 7) -> 'LATIN SMALL LETTER A'
+name(1) -> TypeError: 'name() argument 1 must be a unicode character, not int'
+name('ab') -> TypeError: 'name(): argument 1 must be a unicode character, not a string of length 2'
+name(3 args) -> TypeError: 'name expected at most 2 arguments, got 3'
+name(kw) -> TypeError: 'unicodedata.name() takes no keyword arguments'
+3.2 name(kw) -> TypeError: 'UCD.name() takes no keyword arguments'
+lookup(1) -> TypeError: "a bytes-like object is required, not 'int'"
+lookup(bytearray) -> TypeError: 'lookup() argument must be read-only bytes-like object, not bytearray'
+lookup() -> TypeError: 'unicodedata.lookup() takes exactly one argument (0 given)'
+3.2 category() -> TypeError: 'UCD.category() takes exactly one argument (0 given)'
+unbound -> 'Ll'
+unbound none -> TypeError: 'unbound method UCD.category() needs an argument'
+unbound wrong -> TypeError: "descriptor 'category' for 'unicodedata.UCD' objects doesn't apply to a 'int' object"
+UCD() -> TypeError: "cannot create 'unicodedata.UCD' instances"
+set version -> AttributeError: 'readonly attribute'
+del version -> AttributeError: 'readonly attribute'
+set other -> AttributeError: "'unicodedata.UCD' object has no attribute 'foo' and no __dict__ for setting new attributes"
+get other -> AttributeError: "'unicodedata.UCD' object has no attribute 'foo'"
+True UCD UCD unicodedata
+category category unicodedata True
+UCD.category UCD.category True
+Returns the general category assigned to the character chr as string.
+($self, chr, default=<unrepresentable>, /) ($module, chr, /) ($module, unistr, start=0, end=sys.maxsize, /)
+<built-in method category of unicodedata.UCD object
+['é', 'x', '\r\n', '🇫🇷', '🇫', '👩\u200d💻', 'क्ष', 'a']
+[(0, 2), (2, 3), (3, 5), (5, 7), (7, 8), (8, 11), (11, 14), (14, 15)]
+[(2, 3), (3, 4)]
+[(4, 5), (5, 6)]
+[]
+[(1, 2), (2, 3), (3, 4), (4, 5)]
+[(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
+[]
+GraphemeBreakIterator Segment unicodedata True a <Segment 0:1> 0 1
+[<Segment 1:2>] []
+next empty -> StopIteration: ''
+set start -> AttributeError: 'readonly attribute'
+set foo -> AttributeError: "'unicodedata.Segment' object has no attribute 'foo' and no __dict__ for setting new attributes"
+Segment() -> TypeError: "cannot create 'unicodedata.Segment' instances"
+iterator() -> TypeError: "cannot create 'unicodedata.GraphemeBreakIterator' instances"
+iter_graphemes() -> TypeError: 'iter_graphemes expected at least 1 argument, got 0'
+iter_graphemes(1) -> TypeError: 'iter_graphemes() argument 1 must be str, not int'
+iter_graphemes(4 args) -> TypeError: 'iter_graphemes expected at most 3 arguments, got 4'
+iter_graphemes(str start) -> TypeError: "'str' object cannot be interpreted as an integer"
+iter_graphemes(None end) -> TypeError: "'NoneType' object cannot be interpreted as an integer"
+iter_graphemes(big) -> OverflowError: 'Python int too large to convert to C ssize_t'
+iter_graphemes(kw) -> TypeError: 'unicodedata.iter_graphemes() takes no keyword arguments'
+dir []
+'aB\u20ac\x00\ufeff'
+'\uac01\u4e00\U0001f600'
+'1a2\\N3' '\\N4'
+b'\\N{NULL}'
+'"\\N{FOO}"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-6: unknown Unicode character name" 1
+'"ab\\N{FOO}"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 2-8: unknown Unicode character name" 1
+'"\xe9\\N{FOO}"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 10-16: unknown Unicode character name" 1
+'"\\N"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-1: malformed \\N character escape" 1
+'"\\N{"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-2: malformed \\N character escape" 1
+'"\\N{}"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-2: malformed \\N character escape" 1
+'"\\Nx"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-1: malformed \\N character escape" 1
+'"\\N{LATIN SMALL LETTER A"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-22: malformed \\N character escape" 1
+'"\\N{LATIN CAPITAL LETTER A WITH MACRON AND GRAVE}"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-47: unknown Unicode character name" 1
+'f"{1}\\N{FOO}"' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 0-6: unknown Unicode character name" 1
+'"""\\N{NULL}\n\\N{FOO}"""' -> "(unicode error) 'unicodeescape' codec can't decode bytes in position 9-15: unknown Unicode character name" 1
+['aa', '1', '2', '3']
+'\\N' -> 'missing {' 2
+'\\Nx' -> 'missing {' 2
+'\\N{' -> 'missing character name' 3
+'\\N{}' -> 'missing character name' 3
+'\\N{FOO' -> 'missing }, unterminated name' 3
+'x\\N{FOO}y' -> "undefined character name 'FOO'" 1
+'[\\N{FOO}]' -> "undefined character name 'FOO'" 1
+'\\N{LATIN CAPITAL LETTER A WITH MACRON AND GRAVE}' -> "undefined character name 'LATIN CAPITAL LETTER A WITH MACRON AND GRAVE'" 0
+bytes \N -> PatternError: 'bad escape \\N at position 0'
+['12\u0661\u0662', '\U0001d7ce']
+['a\xaab\u02b0', 'x', '\u2155', '\xb2']
+['a', 'b']
+unicode_escape b'\\N{LATIN SMALL LETTER A}' -> 'a'
+unicode_escape b'\\N{FOO}' -> UnicodeDecodeError: "'unicodeescape' codec can't decode bytes in position 0-6: unknown Unicode character name"
+unicode_escape b'\\N' -> UnicodeDecodeError: "'unicodeescape' codec can't decode bytes in position 0-1: malformed \\N character escape"
+unicode_escape b'\\N{' -> UnicodeDecodeError: "'unicodeescape' codec can't decode bytes in position 0-2: malformed \\N character escape"
+unicode_escape b'x\\N{NULL}y' -> 'x\x00y'
+b'a\\N{LATIN SMALL LETTER E WITH ACUTE}\\N{EURO SIGN}\\N{GRINNING FACE}\\N{NULL}\\N{KEYCAP NUMBER SIGN}\\U000e0000\\uffff' b'a\xe9\\N{EURO SIGN}\\N{GRINNING FACE}\\N{NULL}\\N{KEYCAP NUMBER SIGN}\\U000e0000\\uffff'
+b'\\N{HANGUL SYLLABLE HIH}\\N{CJK UNIFIED IDEOGRAPH-4E00}\\N{CJK UNIFIED IDEOGRAPH-2A6D6}' b'\\N{HANGUL SYLLABLE HIH}\\N{CJK UNIFIED IDEOGRAPH-4E00}\\N{CJK UNIFIED IDEOGRAPH-2A6D6}'
+('\\N{EURO SIGN}\\uffff\\N{LATIN SMALL LETTER X}', 3)
+isprintable 111111110000001111
+isalpha 111100000000001000
+isdecimal 000010000000000000
+isdigit 000011000000000000
+isnumeric 000011110000001000
+isalnum 111111110000001000
+isspace 000000000000110000
+isidentifier 111100010000001110
+"'\\u0378\\u0600\\xad\xe9\U0001f600\\U000e0001\u4e00'"
+True True False True
+1114111
+--- exit 0

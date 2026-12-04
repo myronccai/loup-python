@@ -211,7 +211,6 @@ def with_notes():
 
 
 def in_generator():
-    # (A yield inside the try statement itself is deviation 46.)
     def gen():
         yield 1
         caught = None

@@ -252,12 +252,26 @@ def getenv(key: str, default: object = None) -> object:
 
 
 def putenv(key: str, value: str) -> None:
-    environ[key] = value
+    """
+        Sets an environment variable for programs this one starts
+        (posix.putenv; as in CPython, os.environ does not change).
+
+        :raises: ValueError, OSError
+    """
+    import posix
+    posix.putenv(key, value)
     return
 
 
 def unsetenv(key: str) -> None:
-    environ.pop(key, None)
+    """
+        Removes an environment variable for programs this one starts
+        (posix.unsetenv; as in CPython, os.environ does not change).
+
+        :raises: OSError
+    """
+    import posix
+    posix.unsetenv(key)
     return
 
 
@@ -271,22 +285,51 @@ def getcwd() -> str:
 
 def listdir(path_name: object = ".") -> list:
     """
-        Names of the entries in a directory, sorted.
+        Names of the entries in a directory, sorted (posix.listdir, in the
+        directory's order, for a descriptor, None or bytes).
 
         :raises: FileNotFoundError
     """
-    names = _os.listdir(fspath(path_obj=path_name))
+    try:
+        name = fspath(path_obj=path_name)
+    except TypeError:
+        name = None
+    if not _plain_path(name=name):
+        # A descriptor, None, bytes or a NUL: posix takes or refuses them.
+        import posix
+        result = posix.listdir(path_name)
+        return result
+    names = _os.listdir(name)
     result = sorted(names)
+    return result
+
+
+def _plain_path(name: object) -> bool:
+    """
+        Whether a path is text _os takes as it is: a str without a NUL
+        (posix checks the others and decodes bytes).
+
+        :param name: The path, after fspath.
+
+        :returns: True for such a str.
+    """
+    result = isinstance(name, str) and "\0" not in name
     return result
 
 
 def mkdir(path_name: object, mode: int = 0o777, *, dir_fd: object = None) -> None:
     """
-        Creates a directory.
+        Creates a directory (posix.mkdir for dir_fd, a mode, bytes or a
+        NUL).
 
         :raises: FileExistsError
     """
-    _os.mkdir(fspath(path_obj=path_name))
+    name = fspath(path_obj=path_name)
+    if dir_fd is not None or not _plain_path(name=name) or mode != 0o777:
+        import posix
+        posix.mkdir(path_name, mode, dir_fd=dir_fd)
+        return
+    _os.mkdir(name)
     return
 
 
@@ -306,30 +349,48 @@ def makedirs(name: object, mode: int = 0o777, exist_ok: bool = False) -> None:
         if not exist_ok:
             raise FileExistsError(17, "File exists", name)
         return
-    mkdir(path_name=name)
+    mkdir(path_name=name, mode=mode)
     return
 
 
 def remove(path_name: object, *, dir_fd: object = None) -> None:
     """
-        Deletes a file.
+        Deletes a file (posix.remove for dir_fd, bytes or a NUL).
 
         :raises: FileNotFoundError
     """
-    _os.remove(fspath(path_obj=path_name))
+    name = fspath(path_obj=path_name)
+    if dir_fd is not None or not _plain_path(name=name):
+        import posix
+        posix.remove(path_name, dir_fd=dir_fd)
+        return
+    _os.remove(name)
     return
 
 
-unlink = remove
+def unlink(path: object, *, dir_fd: object = None) -> None:
+    """
+        Deletes a file (CPython's unlink is a function of its own).
+
+        :raises: FileNotFoundError
+    """
+    remove(path, dir_fd=dir_fd)
+    return
 
 
 def rmdir(path_name: object, *, dir_fd: object = None) -> None:
     """
-        Deletes an empty directory.
+        Deletes an empty directory (posix.rmdir for dir_fd, bytes or a
+        NUL).
 
         :raises: FileNotFoundError, OSError
     """
-    _os.rmdir(fspath(path_obj=path_name))
+    name = fspath(path_obj=path_name)
+    if dir_fd is not None or not _plain_path(name=name):
+        import posix
+        posix.rmdir(path_name, dir_fd=dir_fd)
+        return
+    _os.rmdir(name)
     return
 
 
@@ -351,22 +412,60 @@ def removedirs(name: object) -> None:
     return
 
 
-def rename(src: object, dst: object) -> None:
+def rename(src: object, dst: object, *, src_dir_fd: object = None, dst_dir_fd: object = None) -> None:
     """
-        Renames a file or directory.
+        Renames a file or directory (posix.rename with a directory
+        descriptor).
 
         :raises: FileNotFoundError
     """
-    _os.rename(fspath(path_obj=src), fspath(path_obj=dst))
+    if src_dir_fd is not None or dst_dir_fd is not None:
+        import posix
+        posix.rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        return
+    _os.rename(fsdecode(filename=src), fsdecode(filename=dst))
     return
 
 
-replace = rename
+def replace(src: object, dst: object, *, src_dir_fd: object = None, dst_dir_fd: object = None) -> None:
+    """
+        Renames a file or directory, replacing dst (CPython's replace is a
+        function of its own).
+
+        :raises: FileNotFoundError
+    """
+    rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    return
+
+
+# Private sentinel that makes walk() classify all symlinks as regular files
+# (shutil.rmtree passes it).
+_walk_symlinks_as_files = object()
+
+
+def _is_symlink(link_path: str) -> bool:
+    """
+        True when the path is a symbolic link (posixpath.islink does not
+        detect links, so walk asks lstat).
+
+        :param link_path: The path.
+
+        :returns: Whether it is a link; False when it cannot be read.
+    """
+    import posix
+    try:
+        st = posix.lstat(link_path)
+    except OSError:
+        return False
+    result = (st.st_mode & 0o170000) == 0o120000
+    return result
 
 
 def walk(top: object, topdown: bool = True, onerror: object = None, followlinks: bool = False):
     """
         Yields (dirpath, dirnames, filenames) for each directory in a tree.
+        Symlinks to directories are listed with the directories but only
+        walked into when followlinks is true.
     """
     top = fspath(path_obj=top)
     try:
@@ -377,18 +476,23 @@ def walk(top: object, topdown: bool = True, onerror: object = None, followlinks:
         return
     dirs = []
     nondirs = []
+    links_as_files = followlinks is _walk_symlinks_as_files
     for entry in names:
-        if path.isdir(path.join(top, entry)):
+        entry_path = path.join(top, entry)
+        is_dir = path.isdir(entry_path)
+        if links_as_files is True and is_dir is True:
+            is_dir = _is_symlink(link_path=entry_path) is False
+        if is_dir is True:
             dirs.append(entry)
         else:
             nondirs.append(entry)
     if topdown:
         yield top, dirs, nondirs
-        for entry in dirs:
-            yield from walk(path.join(top, entry), topdown, onerror, followlinks)
-    else:
-        for entry in dirs:
-            yield from walk(path.join(top, entry), topdown, onerror, followlinks)
+    for entry in dirs:
+        new_path = path.join(top, entry)
+        if bool(followlinks) is True or _is_symlink(link_path=new_path) is False:
+            yield from walk(new_path, topdown, onerror, followlinks)
+    if not topdown:
         yield top, dirs, nondirs
 
 
@@ -440,8 +544,13 @@ class _ScandirIterator:
 
 def scandir(path_name: object = ".") -> _ScandirIterator:
     """
-        Iterator of DirEntry objects for a directory.
+        Iterator of DirEntry objects for a directory (posix.scandir for a
+        directory descriptor).
     """
+    if isinstance(path_name, int) and not isinstance(path_name, bool):
+        import posix
+        result = posix.scandir(path_name)
+        return result
     directory = fspath(path_obj=path_name)
     entries = [DirEntry(directory=directory, entry_name=n) for n in listdir(path_name=directory)]
     result = _ScandirIterator(entries=entries)
@@ -568,9 +677,8 @@ def _get_exports_list(module: object) -> list:
         return [n for n in dir(module) if n[0] != '_']
 
 
-# fsencode() and fsdecode(), from CPython's os.py. loup-python's file system
-# encoding is UTF-8 with the strict error handler (there is no
-# surrogateescape).
+# fsencode() and fsdecode(), from CPython's os.py: the file system encoding
+# is UTF-8 with the surrogateescape error handler.
 def fsencode(filename: object) -> bytes:
     """Encode filename (an os.PathLike, bytes, or str) to the filesystem
     encoding with 'surrogateescape' error handler, return bytes unchanged.
@@ -579,7 +687,7 @@ def fsencode(filename: object) -> bytes:
     """
     filename = fspath(filename)
     if isinstance(filename, str):
-        return filename.encode(sys.getfilesystemencoding(), "strict")
+        return filename.encode(sys.getfilesystemencoding(), sys.getfilesystemencodeerrors())
     else:
         return filename
 
@@ -592,7 +700,7 @@ def fsdecode(filename: object) -> str:
     """
     filename = fspath(filename)
     if isinstance(filename, bytes):
-        return filename.decode(sys.getfilesystemencoding(), "strict")
+        return filename.decode(sys.getfilesystemencoding(), sys.getfilesystemencodeerrors())
     else:
         return filename
 
@@ -894,7 +1002,8 @@ __all__.extend(["fsencode", "fsdecode", "get_exec_path", "fdopen"])
 # by the same rules: (set name, [(HAVE_* name, function name), ...]).
 _SUPPORTS = {
     "supports_dir_fd": [("HAVE_FACCESSAT", "access"), ("HAVE_FCHMODAT", "chmod"), ("HAVE_FCHOWNAT", "chown"),
-                        ("HAVE_FSTATAT", "stat"), ("HAVE_FUTIMESAT", "utime"), ("HAVE_LINKAT", "link"),
+                        ("HAVE_FSTATAT", "stat"), ("HAVE_LSTAT", "lstat"),
+                        ("HAVE_FUTIMESAT", "utime"), ("HAVE_LINKAT", "link"),
                         ("HAVE_MKDIRAT", "mkdir"), ("HAVE_MKFIFOAT", "mkfifo"), ("HAVE_MKNODAT", "mknod"),
                         ("HAVE_OPENAT", "open"), ("HAVE_READLINKAT", "readlink"), ("HAVE_RENAMEAT", "rename"),
                         ("HAVE_SYMLINKAT", "symlink"), ("HAVE_UNLINKAT", "unlink"), ("HAVE_UNLINKAT", "rmdir"),
@@ -962,3 +1071,19 @@ def __getattr__(name: str) -> object:
         raise AttributeError(msg) from None
     globals()[name] = value
     return value
+
+
+def __dir__() -> list:
+    """
+        The module's names, with the posix names __getattr__ gives.
+
+        :returns: The names, sorted.
+    """
+    import posix
+    names = set(globals())
+    public = [name for name in dir(posix) if not name.startswith("_")]
+    names.update(public)
+    names.update(_SUPPORTS)
+    names.add("PathLike")
+    result = sorted(names)
+    return result

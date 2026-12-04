@@ -16,6 +16,8 @@
     - UTF-8 text is decoded and encoded without the codec registry, as the
       C module does, so codecs is imported only for other encodings, and
       IncrementalNewlineDecoder is a plain class, as in the C module;
+    - TextIOWrapper gathers short UTF-8 writes and hands them to the buffer
+      about 8 KiB at a time, as the C module's pending_bytes (textio.c);
     - open, open_code and text_encoding are built-in functions, and open
       also becomes builtins.open;
     - loup-python frees no object, so a stream open() made is never
@@ -2192,6 +2194,11 @@ class TextIOWrapper(_TextIOBase):
     # which calls close()
     _buffer = None
 
+    # loup-python: the text written and not yet handed to the buffer (None
+    # when writes go straight to it), as the C module's pending_bytes.
+    _pending = None
+    _pending_size = 0
+
     # The write_through argument has no effect here since this
     # implementation always writes through.  The argument is present only
     # so that the signature can match the signature of the C version.
@@ -2252,6 +2259,17 @@ class TextIOWrapper(_TextIOBase):
 
         self._line_buffering = line_buffering
         self._write_through = write_through
+
+        # loup-python: as in the C module (textio.c), short writes are
+        # gathered and handed to the buffer about a chunk at a time, so a
+        # run of small writes (json.dump's) costs one buffer write per
+        # chunk. Only UTF-8 text, which cannot fail to encode (text holds
+        # no lone surrogates), and not with line buffering or write-through.
+        self._pending = None
+        self._pending_size = 0
+        if (_is_utf8(encoding) and line_buffering is False and write_through is False
+                and self.buffer.writable() is True):
+            self._pending = []
 
         # don't write a BOM in the middle of a file
         if self._seekable and self.writable():
@@ -2364,14 +2382,29 @@ class TextIOWrapper(_TextIOBase):
         return self.buffer.writable()
 
     def flush(self):
+        pending = self._pending
+        if pending is not None and len(pending) > 0:
+            self._write_pending()
         self.buffer.flush()
         self._telling = self._seekable
+
+    def _write_pending(self):
+        """
+            Hands the pending text to the buffer (loup-python).
+        """
+        text = "".join(self._pending)
+        self._pending.clear()
+        self._pending_size = 0
+        _pending_streams.pop(id(self), None)
+        self.buffer.write(text.encode("utf-8", self._errors))
+        return
 
     def close(self):
         if self.buffer is not None and not self.closed:
             try:
                 self.flush()
             finally:
+                self._pending = None
                 self.buffer.close()
 
     @property
@@ -2392,6 +2425,26 @@ class TextIOWrapper(_TextIOBase):
         'Write data, where s is a str'
         if not isinstance(s, str):
             raise TypeError(f"write() argument must be str, not {type(s).__name__}")
+        pending = self._pending
+        if pending is not None:
+            length = len(s)
+            if self._writetranslate and self._writenl != "\n" and "\n" in s:
+                s = s.replace("\n", self._writenl)
+            if len(pending) == 0:
+                if self.closed:
+                    raise ValueError("write to closed file")
+                _pending_streams[id(self)] = self
+            pending.append(s)
+            size = self._pending_size + len(s)
+            self._pending_size = size
+            if size >= _PENDING_LIMIT:
+                self._write_pending()
+            if self._snapshot is not None:
+                self._set_decoded_chars('')
+                self._snapshot = None
+            if self._decoder is not None:
+                self._decoder.reset()
+            return length
         if self.closed:
             raise ValueError("write to closed file")
         if not self.buffer.writable():
@@ -2635,6 +2688,7 @@ class TextIOWrapper(_TextIOBase):
         if self.buffer is None:
             raise ValueError("underlying buffer has been detached")
         self.flush()
+        self._pending = None
         buffer = self._buffer
         self._buffer = None
         return buffer
@@ -2718,6 +2772,9 @@ class TextIOWrapper(_TextIOBase):
         self._checkClosed()
         if not self.buffer.readable():
             raise UnsupportedOperation("not readable")
+        pending = self._pending
+        if pending is not None and len(pending) > 0:
+            self._write_pending()
         if size is None:
             size = -1
         else:
@@ -2762,6 +2819,9 @@ class TextIOWrapper(_TextIOBase):
             raise ValueError("read from closed file")
         if not self.buffer.readable():
             raise UnsupportedOperation("not readable")
+        pending = self._pending
+        if pending is not None and len(pending) > 0:
+            self._write_pending()
         if size is None:
             size = -1
         else:
@@ -2949,12 +3009,22 @@ class StringIO(_TextIOBase):
         return
 
     def write(self, s):
-        self._check_closed()
+        if self._closed is True:
+            raise ValueError("I/O operation on closed file")
         if not isinstance(s, str):
             raise TypeError(f"string argument expected, got '{type(s).__name__}'")
         count = len(s)
-        if count > 0:
-            self._write_text(s)
+        if count == 0:
+            return count
+        # The common case inline (json.dump writes many short chunks): an
+        # append at the end with no newline translation.
+        pos = self._pos
+        if pos == self._length and self._decoder is None and self._writenl is None:
+            self._chunks.append(s)
+            self._length = pos + count
+            self._pos = pos + count
+            return count
+        self._write_text(s)
         return count
 
     def getvalue(self):
@@ -3096,6 +3166,14 @@ class StringIO(_TextIOBase):
 # (_close_open_streams), as CPython's finalization closes them.
 _open_streams = {}
 
+# The text wrappers holding pending text (TextIOWrapper._pending), by id:
+# it is written at exit, as CPython's finalization flushes them.
+_pending_streams = {}
+
+# How much text (in characters) a text wrapper gathers before handing it
+# to its buffer (textio.c's chunk size).
+_PENDING_LIMIT = 8192
+
 
 def _flush_open_streams() -> None:
     """
@@ -3134,6 +3212,14 @@ def _close_open_streams() -> None:
         Closes the writable streams open() made that are still open, so
         their buffered data reaches the files.
     """
+    for stream in list(_pending_streams.values()):
+        try:
+            if stream.closed is False:
+                stream._write_pending()
+                stream.buffer.flush()
+        except Exception:
+            pass
+    _pending_streams.clear()
     for stream in list(_open_streams.values()):
         try:
             if stream.closed is False:

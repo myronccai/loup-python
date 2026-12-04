@@ -1,0 +1,172 @@
+binascii Conversion between binary data and ASCII
+['ASCII85_ALPHABET', 'BASE32HEX_ALPHABET', 'BASE32_ALPHABET', 'BASE64_ALPHABET', 'BASE85_ALPHABET', 'BINHEX_ALPHABET', 'CRYPT_ALPHABET', 'Error', 'Incomplete', 'URLSAFE_BASE64_ALPHABET', 'UU_ALPHABET', 'Z85_ALPHABET', 'a2b_ascii85', 'a2b_base32', 'a2b_base64', 'a2b_base85', 'a2b_hex', 'a2b_qp', 'a2b_uu', 'b2a_ascii85', 'b2a_base32', 'b2a_base64', 'b2a_base85', 'b2a_hex', 'b2a_qp', 'b2a_uu', 'crc32', 'crc_hqx', 'hexlify', 'unhexlify']
+(<class 'binascii.Error'>, <class 'ValueError'>, <class 'Exception'>, <class 'BaseException'>, <class 'object'>) (<class 'binascii.Incomplete'>, <class 'Exception'>, <class 'BaseException'>, <class 'object'>)
+binascii binascii
+BASE64_ALPHABET b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+URLSAFE_BASE64_ALPHABET b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+CRYPT_ALPHABET b'./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+BCRYPT_ALPHABET None
+UU_ALPHABET b' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_'
+BINHEX_ALPHABET b'!"#$%&\'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr'
+BASE32_ALPHABET b'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+BASE32HEX_ALPHABET b'0123456789ABCDEFGHIJKLMNOPQRSTUV'
+BASE85_ALPHABET b'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~'
+ASCII85_ALPHABET b'!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstu'
+Z85_ALPHABET b'0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#'
+-- base64
+b'\n' b'' True
+b'Zg==\n' b'Zg==' True
+b'Zm8=\n' b'Zm8=' True
+b'Zm9v\n' b'Zm9v' True
+b'Zm9vYg==\n' b'Zm9vYg==' True
+b'Zm9vYmE=\n' b'Zm9vYmE=' True
+b'Zm9vYmFy\n' b'Zm9vYmFy' True
+b'AP8QgA==\n' b'AP8QgA==' True
+b'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4\n' b'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4' True
+b2a_base64 (b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'',) {'wrapcol': 16} -> b'AAECAwQFBgcICQoL\nDA0ODxAREhMUFRYX\nGBkaGxwdHh8gISIj\nJCUmJw==\n'
+b2a_base64 (b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !"#$%&\'',) {'wrapcol': 4, 'newline': False} -> b'AAEC\nAwQF\nBgcI\nCQoL\nDA0O\nDxAR\nEhMU\nFRYX\nGBka\nGxwd\nHh8g\nISIj\nJCUm\nJw=='
+b2a_base64 (b'ab',) {'padded': False} -> b'YWI\n'
+b2a_base64 (b'\xfb\xff\xfe',) {'alphabet': b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'} -> b'-__-\n'
+a2b_base64 (b'YWJj',) {} -> b'abc'
+a2b_base64 ('YWJj\n',) {} -> b'abc'
+a2b_base64 (b'YW Jj\n',) {} -> b'abc'
+a2b_base64 (b'YW=',) {} !! Error Incorrect padding
+a2b_base64 (b'YW',) {} !! Error Incorrect padding
+a2b_base64 (b'YWJjZ',) {} !! Error Invalid base64-encoded string: number of data characters (5) cannot be 1 more than a multiple of 4
+a2b_base64 (b'YWJj=',) {} -> b'abc'
+a2b_base64 (b'YW==',) {'padded': False} -> b'a'
+a2b_base64 (b'YW',) {'padded': False} -> b'a'
+a2b_base64 (b'YW==',) {'strict_mode': True} -> b'a'
+a2b_base64 (b'YW=',) {'strict_mode': True} !! Error Incorrect padding
+a2b_base64 (b'=YW==',) {'strict_mode': True} !! Error Leading padding not allowed
+a2b_base64 (b'YW==YW==',) {'strict_mode': True} !! Error Excess data after padding
+a2b_base64 (b'YW\nJj',) {'strict_mode': True} !! Error Only base64 data is allowed
+a2b_base64 (b'YWJ=',) {'strict_mode': True} -> b'ab'
+a2b_base64 (b'YW\nJj',) {'ignorechars': b'\n'} -> b'abc'
+a2b_base64 (b'YW Jj',) {'ignorechars': b'\n'} !! Error Only base64 data is allowed
+a2b_base64 (b'YW=',) {'canonical': True} !! Error Incorrect padding
+a2b_base64 (b'YR==',) {'canonical': True} !! Error Non-zero padding bits
+a2b_base64 (b'-_8=',) {'alphabet': b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'} -> b'\xfb\xff'
+a2b_base64 ('é',) {} !! ValueError string argument should contain only ASCII characters
+a2b_base64 (5,) {} !! TypeError argument should be bytes, buffer or ASCII string, not 'int'
+b2a_base64 ('abc',) {} !! TypeError a bytes-like object is required, not 'str'
+b2a_base64 (b'abc',) {'wrapcol': -1} !! ValueError Cannot convert negative int
+b2a_base64 (b'abc',) {'alphabet': b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'} !! ValueError alphabet must have length 64
+b2a_base64 (bytearray(b'abc'),) {} -> b'YWJj\n'
+b'YmNk\n'
+-- base32
+b'' True
+b'MY======' True
+b'MZXQ====' True
+b'MZXW6===' True
+b'MZXW6YQ=' True
+b'MZXW6YTB' True
+b'MZXW6YTBOI======' True
+b'AD7RBAA=' True
+b2a_base32 (b'abcd',) {'padded': False} -> b'MFRGGZA'
+b2a_base32 (b'abcdef',) {'wrapcol': 8} -> b'MFRGGZDF\nMY======'
+b2a_base32 (b'abcde',) {'alphabet': b'0123456789ABCDEFGHIJKLMNOPQRSTUV'} -> b'C5H66P35'
+a2b_base32 (b'MFRGG===',) {} -> b'abc'
+a2b_base32 (b'mfrgg===',) {} !! Error Only base32 data is allowed
+a2b_base32 (b'MFRGG',) {} !! Error Incorrect padding
+a2b_base32 (b'MFRGG',) {'padded': False} -> b'abc'
+a2b_base32 (b'MFRG G===',) {'ignorechars': b' '} -> b'abc'
+a2b_base32 (b'MFRGG==',) {} !! Error Incorrect padding
+a2b_base32 (b'M1RGG===',) {} !! Error Only base32 data is allowed
+a2b_base32 (b'MFRGH===',) {'canonical': True} !! Error Non-zero padding bits
+-- base85, ascii85, z85
+b'' b'' True True
+b'W&' b'Ac' True True
+b'W^V' b'Ao@' True True
+b'W^Zo' b'AoDS' True True
+b'W^Zp|' b'AoDTs' True True
+b'W^Zp|VE' b'AoDTs@/' True True
+b'W^Zp|VR8' b'AoDTs@<)' True True
+b'0RIqx' b'!<3U\\' True True
+b2a_base85 (b'abcd',) {'pad': True} -> b'VPa!s'
+b2a_base85 (b'ab',) {'padded': True} !! TypeError b2a_base85() got an unexpected keyword argument 'padded'
+b2a_ascii85 (b'\x00\x00\x00\x00hello',) {} -> b'zBOu!rDZ'
+b2a_ascii85 (b'\x00\x00\x00\x00',) {'foldspaces': True} -> b'z'
+b2a_ascii85 (b'    ',) {'foldspaces': True} -> b'y'
+b2a_ascii85 (b'hello',) {'adobe': True} -> b'<~BOu!rDZ~>'
+b2a_ascii85 (b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d',) {'wrapcol': 10} -> b'!!*-\'"9eu7\n#RLhG$k3[W\n&.oNg\'GVB"\n(`=52*$#'
+b2a_ascii85 (b'\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d',) {'wrapcol': 10, 'adobe': True} -> b'<~!!*-\'"9e\nu7#RLhG$k3\n[W&.oNg\'GV\nB"(`=52*$#\n~>'
+a2b_ascii85 (b'<~BOu!rDZ~>',) {'adobe': True} -> b'hello'
+a2b_ascii85 (b'BOu!rDZ~>',) {'adobe': True} -> b'hello'
+a2b_ascii85 (b'z',) {} -> b'\x00\x00\x00\x00'
+a2b_ascii85 (b'y',) {'foldspaces': True} -> b'    '
+a2b_ascii85 (b'Bz',) {} !! Error 'z' inside Ascii85 5-tuple
+a2b_ascii85 (b's8W-"',) {} !! Error Ascii85 overflow
+a2b_ascii85 (b'BO u!',) {'ignorechars': b' '} -> b'hel'
+a2b_base85 (b'Xk~0{',) {} -> b'hell'
+a2b_base85 (b'|NsC0',) {} -> b'\xff\xff\xff\xff'
+a2b_base85 (b'Xk~0',) {} -> b'hel'
+b2a_base85 (b'hello',) {'alphabet': b'0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#'} -> b'xK#0@zV'
+a2b_base85 (b'xK#0@zY',) {'alphabet': b'0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#'} -> b'hello'
+-- uu
+b' \n' b'`\n' True
+b'!9@  \n' b'!9@``\n' True
+b'"9F\\ \n' b'"9F\\`\n' True
+b'#9F]O\n' b'#9F]O\n' True
+b'$9F]O8@  \n' b'$9F]O8@``\n' True
+b'%9F]O8F$ \n' b'%9F]O8F$`\n' True
+b'&9F]O8F%R\n' b'&9F]O8F%R\n' True
+b'$ /\\0@   \n' b'$`/\\0@```\n' True
+b2a_uu (b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',) {} !! Error At most 45 bytes at once
+a2b_uu (b'',) {} !! Error Missing length byte
+a2b_uu (b'\n',) {} -> b'\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+a2b_uu (b'#86)C\n',) {} -> b'abc'
+a2b_uu (b'$86)C\n',) {} -> b'abc\x00'
+a2b_uu (b'#86)CXX\n',) {} !! Error Trailing garbage
+a2b_uu (b'#86)C  \n',) {} -> b'abc'
+-- hex
+b'' b'' True True
+b'66' b'66' True True
+b'666f' b'666f' True True
+b'666f6f' b'666f6f' True True
+b'666f6f62' b'666f6f62' True True
+b'666f6f6261' b'666f6f6261' True True
+b'666f6f626172' b'666f6f626172' True True
+b'00ff1080' b'00ff1080' True True
+b'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738' b'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738' True True
+hexlify (b'\x01\x02\x03\x04\x05', '-') {} -> b'01-02-03-04-05'
+hexlify (b'\x01\x02\x03\x04\x05', b':', 2) {} -> b'01:0203:0405'
+hexlify (b'\x01\x02\x03\x04\x05', ':', -2) {} -> b'0102:0304:05'
+hexlify (b'\x01\x02\x03', ':', 5) {} -> b'010203'
+hexlify (b'\x01\x02', 'ab') {} !! ValueError sep must be length 1.
+hexlify (b'\x01\x02', 'é') {} -> b'01\xe902'
+hexlify (b'\x01\x02', 3) {} !! TypeError object of type 'int' has no len()
+unhexlify (b'abc',) {} !! Error Odd number of hexadecimal digits
+unhexlify (b'zz',) {} !! Error Non-hexadecimal digit found
+unhexlify ('abcd',) {} -> b'\xab\xcd'
+unhexlify ('éé',) {} !! ValueError string argument should contain only ASCII characters
+a2b_hex (b'ab cd\n',) {'ignorechars': b' \n'} -> b'\xab\xcd'
+-- quoted-printable
+b2a_qp (b'hello=world\tend \nline\r\n',) {} -> b'hello=3Dworld\tend=20\nline\n'
+b2a_qp (b'tabs\tand spaces ',) {'quotetabs': True} -> b'tabs=09and=20spaces=20'
+b2a_qp (b'a_b c',) {'header': True} -> b'a=5Fb_c'
+b2a_qp (b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',) {} -> b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=\nxxxxx'
+b2a_qp (b'caf\xc3\xa9\n.\nFrom here\n',) {} -> b'caf=C3=A9\n=2E\nFrom here\n'
+b2a_qp (b'line\rbreak\n',) {'istext': False} -> b'line=0Dbreak=0A'
+a2b_qp (b'hello=3Dworld=\nmore=41=4a=zz',) {} -> b'hello=worldmoreAJ=zz'
+a2b_qp (b'a_b=5F',) {'header': True} -> b'a b_'
+a2b_qp (b'soft=\r\nbreak',) {} -> b'softbreak'
+-- crc
+0 12345 0 65535
+1993550816 701932504 3168 60816
+2943590935 2267946753 15557 8650
+2356372769 2022673869 44950 25354
+1029409986 2484330105 40673 6689
+2648720979 3254412293 65520 61180
+2666930069 480440694 45093 48693
+950434432 2448304187 23960 55640
+2056178891 1400283359 13600 34992
+True True
+crc32 (b'a', -1) {} -> 3310005809
+crc32 (b'a', 1099511627776) {} -> 3904355907 DeprecationWarning: integer value out of range
+crc32 (b'a', 1.5) {} !! TypeError 'float' object cannot be interpreted as an integer
+crc32 ('a',) {} !! TypeError a bytes-like object is required, not 'str'
+crc32 () {} !! TypeError crc32 expected at least 1 argument, got 0
+crc_hqx (b'a',) {} !! TypeError crc_hqx expected 2 arguments, got 1
+crc_hqx (b'abc', 1048576) {} -> 40406
+--- exit 0

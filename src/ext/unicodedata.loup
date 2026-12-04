@@ -1,0 +1,593 @@
+@mode(host.native)
+
+## `unicodedata`: the Unicode character database, as CPython 3.15's
+## Modules/unicodedata.c (unidata_version 17.0.0). The data and the
+## algorithms are in src/unicodedb.loup; this module is the Python face:
+## the module functions, the `UCD` type of `ucd_3_2_0` (the Unicode 3.2.0
+## database IDNA and stringprep use), the grapheme cluster iterator and its
+## segments, and CPython's argument checking and error messages.
+
+from extapi import (ExtModule, ExtCall, ExtType);
+from values import (Value, ExtObject);
+from bytesutil import (decodeBytes);
+import unicodedb as udb;
+
+const MODULE_DOC: string = "This module provides access to the Unicode Character Database which\ndefines character properties for all Unicode characters. The data in\nthis database is based on the UnicodeData.txt file version\n17.0.0 which is publicly available from ftp://ftp.unicode.org/.\n\nThe module uses the same names and symbols as defined by the\nUnicodeData File Format 17.0.0.";
+
+## CPython's NAME_MAXLEN: lookup() refuses longer names (in UTF-8 bytes).
+const NAME_MAXLEN: int = 256;
+
+## A unicodedata.UCD instance: a database version (only 3.2.0 is made).
+pub class UcdObject : ExtObject {
+    pub let old: bool;
+    pub let version: string;
+
+    new(old: bool, version: string) {
+        this.old = old;
+        this.version = version;
+    }
+}
+
+## A unicodedata.Segment: one grapheme cluster of a string.
+pub class SegmentObject : ExtObject {
+    pub let text: string;
+    pub let start: int;
+    pub let end: int;
+
+    new(text: string, start: int, end: int) {
+        this.text = text;
+        this.start = start;
+        this.end = end;
+    }
+}
+
+## A unicodedata.GraphemeBreakIterator.
+pub class GraphemeIterObject : ExtObject {
+    pub let text: string;
+    pub let breaker: udb.GraphemeBreaker;
+
+    new(text: string, breaker: udb.GraphemeBreaker) {
+        this.text = text;
+        this.breaker = breaker;
+    }
+}
+
+## The placeholder of CPython's _ucnhash_CAPI capsule. Its getname and
+## getcode methods are the C API's, for lib/_codecs.py.
+pub class CapsuleObject : ExtObject {
+    pub let tag: int = 0;
+}
+
+# ------------------------------------------------------------ arguments
+
+## A function that takes no keyword arguments: CPython's check.
+safe func noKeywords(c: ExtCall, qual: string): void {
+    let r = c.rt;
+    if (c.kwCount > 0) {
+        r.typeError(qual + "() takes no keyword arguments");
+    }
+}
+
+## The argument of a one-argument function (CPython's METH_O).
+safe func oneArg(c: ExtCall, qual: string): Value {
+    let r = c.rt;
+    noKeywords(c, qual);
+    let n = c.extra.len();
+    if (n != 1) {
+        r.typeError(i"{$ qual $}() takes exactly one argument ({$ n $} given)");
+    }
+    return c.extra[0];
+}
+
+## Checks the number of positional arguments (_PyArg_CheckPositional).
+safe func argCount(c: ExtCall, qual: string, short: string, lo: int, hi: int): void {
+    let r = c.rt;
+    noKeywords(c, qual);
+    let n = c.extra.len();
+    if (n < lo) {
+        let atLeast = if (lo == hi) { "" } else { "at least " };
+        let s = if (lo == 1) { "" } else { "s" };
+        r.typeError(i"{$ short $} expected {$ atLeast $}{$ lo $} argument{$ s $}, got {$ n $}");
+    }
+    if (n > hi) {
+        let atMost = if (lo == hi) { "" } else { "at most " };
+        let s = if (hi == 1) { "" } else { "s" };
+        r.typeError(i"{$ short $} expected {$ atMost $}{$ hi $} argument{$ s $}, got {$ n $}");
+    }
+}
+
+## The text of a str (or str subclass) value, or None.
+func strOf(v: Value): Option[string] {
+    match v {
+        Value.VStr(s) => { return Some(s); },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VStr(s) => { return Some(s); },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return None;
+}
+
+## The code point of a one-character str argument (Argument Clinic's
+## `int(accept={str})`). label is "" for a one-argument function, else
+## " 1".
+safe func charArg(c: ExtCall, v: Value, short: string, label: string): int {
+    let r = c.rt;
+    match strOf(v) {
+        Some(s) => {
+            let n = s.len();
+            if (n != 1) {
+                r.typeError(i"{$ short $}(): argument{$ label $} must be a unicode character, not a string of length {$ n $}");
+            }
+            return udb.codeOfScalar(s.scalarAt(0).toInt());
+        },
+        None => {},
+    }
+    r.typeError(i"{$ short $}() argument{$ label $} must be a unicode character, not {$ r.typeName(v) $}");
+    return 0;
+}
+
+## A str argument (Argument Clinic's `unicode`).
+safe func strArg(c: ExtCall, v: Value, short: string, k: int): string {
+    let r = c.rt;
+    match strOf(v) {
+        Some(s) => { return s; },
+        None => {},
+    }
+    r.typeError(i"{$ short $}() argument {$ k $} must be str, not {$ r.typeName(v) $}");
+    return "";
+}
+
+## A Py_ssize_t argument.
+safe func ssizeArg(c: ExtCall, v: Value): int {
+    let r = c.rt;
+    match v {
+        Value.VBig(_) => {
+            r.raiseErr("OverflowError", "Python int too large to convert to C ssize_t");
+        },
+        _ => {},
+    }
+    return c.toInt(v);
+}
+
+# ------------------------------------------------------------ functions
+
+## The database a call works on: a UCD method's instance, or the current
+## one for a module function.
+safe func isOld(c: ExtCall, method: bool): bool {
+    if (!method) {
+        return false;
+    }
+    let u = c.obj() as UcdObject;
+    return u.old;
+}
+
+## A one-character property function (category, bidirectional, combining,
+## mirrored, east_asian_width, decomposition and the module-only ones).
+safe func charProperty(c: ExtCall, name: string, qual: string, old: bool): Value {
+    let cp = charArg(c, oneArg(c, qual), name, "");
+    if (name == "category") {
+        return Value.VStr(s_ = udb.category(cp, old));
+    }
+    if (name == "bidirectional") {
+        return Value.VStr(s_ = udb.bidirectional(cp, old));
+    }
+    if (name == "combining") {
+        return Value.VInt(i_ = udb.combining(cp, old));
+    }
+    if (name == "mirrored") {
+        return Value.VInt(i_ = udb.mirrored(cp, old));
+    }
+    if (name == "east_asian_width") {
+        return Value.VStr(s_ = udb.eastAsianWidth(cp, old));
+    }
+    if (name == "decomposition") {
+        return Value.VStr(s_ = udb.decomposition(cp, old));
+    }
+    return moduleProperty(name, cp);
+}
+
+## The module-only one-character functions.
+func moduleProperty(name: string, cp: int): Value {
+    if (name == "block") {
+        return Value.VStr(s_ = udb.block(cp));
+    }
+    if (name == "grapheme_cluster_break") {
+        return Value.VStr(s_ = udb.graphemeClusterBreak(cp));
+    }
+    if (name == "indic_conjunct_break") {
+        return Value.VStr(s_ = udb.indicConjunctBreak(cp));
+    }
+    if (name == "extended_pictographic") {
+        return Value.VBool(b_ = udb.extendedPictographic(cp));
+    }
+    if (name == "isxidstart") {
+        return Value.VBool(b_ = udb.isXidStart(cp));
+    }
+    return Value.VBool(b_ = udb.isXidContinue(cp));
+}
+
+## decimal, digit, numeric and name: a character and an optional default.
+safe func valueWithDefault(c: ExtCall, name: string, qual: string, old: bool): Value {
+    let r = c.rt;
+    argCount(c, qual, name, 1, 2);
+    let cp = charArg(c, c.extra[0], name, " 1");
+    var found = Value.VNone;
+    var ok = true;
+    if (name == "decimal") {
+        let d = udb.decimalValue(cp, old);
+        ok = d >= 0;
+        found = Value.VInt(i_ = d);
+    } else if (name == "digit") {
+        let d = udb.digitValue(cp, old);
+        ok = d >= 0;
+        found = Value.VInt(i_ = d);
+    } else if (name == "numeric") {
+        let (has, x) = udb.numericValue(cp, old);
+        ok = has;
+        found = Value.VFloat(f_ = x);
+    } else {
+        let text = udb.nameOf(cp, old, false);
+        ok = text != "";
+        found = Value.VStr(s_ = text);
+    }
+    if (ok) {
+        return found;
+    }
+    if (c.extra.len() > 1) {
+        return c.extra[1];
+    }
+    let msg = if (name == "decimal") { "not a decimal" } else if (name == "digit") { "not a digit" } else if (name == "numeric") { "not a numeric character" } else { "no such name" };
+    return r.raiseErr("ValueError", msg);
+}
+
+## lookup(): the character, or named sequence, with a name.
+safe func lookupCall(c: ExtCall, qual: string, old: bool): Value {
+    let r = c.rt;
+    let v = oneArg(c, qual);
+    var name = "";
+    var nbytes = 0;
+    var isBytes = false;
+    match v {
+        Value.VBytes(b) => {
+            name = b;
+            nbytes = b.len();
+            isBytes = true;
+        },
+        Value.VByteArray(_) => {
+            r.typeError("lookup() argument must be read-only bytes-like object, not bytearray");
+        },
+        _ => {
+            match strOf(v) {
+                Some(s) => {
+                    name = s;
+                    nbytes = udb.utf8Length(name);
+                },
+                None => {
+                    let tn = r.typeName(v);
+                    if (tn == "memoryview") {
+                        r.typeError("lookup() argument must be read-only bytes-like object, not memoryview");
+                    }
+                    r.typeError(i"a bytes-like object is required, not '{$ tn $}'");
+                },
+            }
+        },
+    }
+    if (nbytes > NAME_MAXLEN) {
+        return r.raiseErr("KeyError", "name too long");
+    }
+    let code = udb.lookupCode(name);
+    if (code < 0 or (old and (udb.isAliasCode(code) or udb.isSequenceCode(code)))) {
+        return r.raiseErr("KeyError", "undefined character name '" + shownName(name, isBytes) + "'");
+    }
+    if (udb.isSequenceCode(code)) {
+        return Value.VStr(s_ = udb.stringOf(udb.sequenceCodes(code)));
+    }
+    if (udb.isAliasCode(code)) {
+        return Value.VStr(s_ = udb.stringOf([udb.aliasTarget(code)]));
+    }
+    return Value.VStr(s_ = udb.stringOf([code]));
+}
+
+## A name as CPython's "%s" shows it: up to its first NUL, bytes decoded as
+## UTF-8 with replacement characters.
+func shownName(name: string, isBytes: bool): string {
+    let nul = name.indexOf("\u{0}");
+    let cut = if (nul >= 0) { name.slice(0, nul) } else { name };
+    if (isBytes) {
+        return decodeBytes(cut, "utf-8", "replace").text;
+    }
+    return cut;
+}
+
+## normalize() and is_normalized().
+safe func normalizeCall(c: ExtCall, name: string, qual: string, old: bool): Value {
+    let r = c.rt;
+    argCount(c, qual, name, 2, 2);
+    let form = strArg(c, c.extra[0], name, 1);
+    let s = strArg(c, c.extra[1], name, 2);
+    let isNorm = name == "is_normalized";
+    if (s == "") {
+        if (isNorm) {
+            return Value.VBool(b_ = true);
+        }
+        return Value.VStr(s_ = s);
+    }
+    let nf = udb.formOf(form);
+    if (nf < 0) {
+        return r.raiseErr("ValueError", "invalid normalization form");
+    }
+    if (isNorm) {
+        return Value.VBool(b_ = udb.isNormalized(nf, s, old));
+    }
+    return Value.VStr(s_ = udb.normalize(nf, s, old));
+}
+
+## A function of both the module and the UCD type.
+safe func dispatch(c: ExtCall, name: string, method: bool): Value {
+    let qual = if (method) { "UCD." + name } else { "unicodedata." + name };
+    let old = isOld(c, method);
+    if (name == "decimal" or name == "digit" or name == "numeric" or name == "name") {
+        return valueWithDefault(c, name, qual, old);
+    }
+    if (name == "lookup") {
+        return lookupCall(c, qual, old);
+    }
+    if (name == "normalize" or name == "is_normalized") {
+        return normalizeCall(c, name, qual, old);
+    }
+    return charProperty(c, name, qual, old);
+}
+
+## iter_graphemes(unistr, start=0, end=sys.maxsize, /).
+safe func iterGraphemes(c: ExtCall): Value {
+    argCount(c, "unicodedata.iter_graphemes", "iter_graphemes", 1, 3);
+    let s = strArg(c, c.extra[0], "iter_graphemes", 1);
+    var start = 0;
+    var end = 9223372036854775807;
+    if (c.extra.len() > 1) {
+        start = ssizeArg(c, c.extra[1]);
+    }
+    if (c.extra.len() > 2) {
+        end = ssizeArg(c, c.extra[2]);
+    }
+    let codes = udb.codesOf(s);
+    let len = codes.len();
+    if (end > len) {
+        end = len;
+    } else if (end < 0) {
+        end += len;
+        if (end < 0) {
+            end = 0;
+        }
+    }
+    if (start < 0) {
+        start += len;
+        if (start < 0) {
+            start = 0;
+        }
+    }
+    let it = GraphemeIterObject(s, udb.GraphemeBreaker(codes, start, end));
+    return c.wrap("unicodedata.GraphemeBreakIterator", it);
+}
+
+## The docstring of function `name` (CPython's).
+func docOf(name: string): string {
+    return match name {
+        "decimal" => "Converts a Unicode character into its equivalent decimal value.\n\nReturns the decimal value assigned to the character chr as integer.\nIf no such value is defined, default is returned, or, if not given,\nValueError is raised.",
+        "digit" => "Converts a Unicode character into its equivalent digit value.\n\nReturns the digit value assigned to the character chr as integer.\nIf no such value is defined, default is returned, or, if not given,\nValueError is raised.",
+        "numeric" => "Converts a Unicode character into its equivalent numeric value.\n\nReturns the numeric value assigned to the character chr as float.\nIf no such value is defined, default is returned, or, if not given,\nValueError is raised.",
+        "category" => "Returns the general category assigned to the character chr as string.",
+        "bidirectional" => "Returns the bidirectional class assigned to the character chr as string.\n\nIf no such value is defined, an empty string is returned.",
+        "combining" => "Returns the canonical combining class assigned to the character chr as integer.\n\nReturns 0 if no combining class is defined.",
+        "mirrored" => "Returns the mirrored property assigned to the character chr as integer.\n\nReturns 1 if the character has been identified as a \"mirrored\"\ncharacter in bidirectional text, 0 otherwise.",
+        "east_asian_width" => "Returns the east asian width assigned to the character chr as string.",
+        "decomposition" => "Returns the character decomposition mapping assigned to the character chr as string.\n\nAn empty string is returned in case no such mapping is defined.",
+        "name" => "Returns the name assigned to the character chr as a string.\n\nIf no name is defined, default is returned, or, if not given,\nValueError is raised.",
+        "lookup" => "Look up character by name.\n\nIf a character with the given name is found, return the\ncorresponding character.  If not found, KeyError is raised.",
+        "is_normalized" => "Return whether the Unicode string unistr is in the normal form 'form'.\n\nValid values for form are 'NFC', 'NFKC', 'NFD', and 'NFKD'.",
+        "normalize" => "Return the normal form 'form' for the Unicode string unistr.\n\nValid values for form are 'NFC', 'NFKC', 'NFD', and 'NFKD'.",
+        "block" => "Return block assigned to the character chr.",
+        "grapheme_cluster_break" => "Returns the Grapheme_Cluster_Break property assigned to the character.",
+        "indic_conjunct_break" => "Returns the Indic_Conjunct_Break property assigned to the character.",
+        "extended_pictographic" => "Returns the Extended_Pictographic property assigned to the character, as boolean.",
+        "isxidstart" => "Return True if the character has the XID_Start property, else False.",
+        "isxidcontinue" => "Return True if the character has the XID_Continue property, else False.",
+        "iter_graphemes" => "Returns an iterator to iterate over grapheme clusters.\n\nIt uses extended grapheme cluster rules from TR29.",
+        _ => "",
+    };
+}
+
+## The __text_signature__ of a function of both the module and the UCD
+## type (CPython gives the module's the "$self" of the method too).
+func methodSignature(name: string): string {
+    if (name == "decimal" or name == "digit" or name == "numeric" or name == "name") {
+        return "($self, chr, default=<unrepresentable>, /)";
+    }
+    if (name == "lookup") {
+        return "($self, name, /)";
+    }
+    if (name == "normalize" or name == "is_normalized") {
+        return "($self, form, unistr, /)";
+    }
+    return "($self, chr, /)";
+}
+
+## Registers a function of both the module and the UCD type.
+safe func both(mm: ExtModule, t: ExtType, name: string): void {
+    let m = mm;
+    let tt = t;
+    let f = m.function(name, ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return dispatch(c, name, false);
+    });
+    let g = tt.method(name, ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return dispatch(c, name, true);
+    });
+    for (x in [f, g]) {
+        let e = x;
+        e.setDoc(docOf(name));
+        e.setTextSignature(methodSignature(name));
+    }
+}
+
+## Registers a module-only one-character function.
+safe func moduleOnly(mm: ExtModule, name: string): void {
+    let m = mm;
+    let f = m.function(name, ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return charProperty(c, name, "unicodedata." + name, false);
+    });
+    f.setDoc(docOf(name));
+    f.setTextSignature("($module, chr, /)");
+}
+
+## Gives a type the attribute behaviour of a C type without a __dict__:
+## its members in `readonly` cannot be set or deleted, and no other
+## attribute can be added; a missing attribute is named with the type's
+## qualified name.
+safe func noDict(t: ExtType, name: string, readonly: list[string]): void {
+    let tt = t;
+    let qual = "unicodedata." + name;
+    tt.method("__setattr__", ["name", "value"], func(c: ExtCall): Value {
+        return refuseSet(c, qual, readonly);
+    });
+    tt.method("__delattr__", ["name"], func(c: ExtCall): Value {
+        return refuseSet(c, qual, readonly);
+    });
+    tt.method("__getattr__", ["name"], func(c: ExtCall): Value {
+        let r = c.rt;
+        return r.raiseErr("AttributeError", "'" + qual + "' object has no attribute '" + c.strArg(0) + "'");
+    });
+}
+
+## The error of setting or deleting an attribute of a type without a
+## __dict__.
+safe func refuseSet(c: ExtCall, qual: string, readonly: list[string]): Value {
+    let r = c.rt;
+    let attr = c.strArg(0);
+    if (readonly.contains(attr)) {
+        return r.raiseErr("AttributeError", "readonly attribute");
+    }
+    return r.raiseErr("AttributeError", "'" + qual + "' object has no attribute '" + attr + "' and no __dict__ for setting new attributes");
+}
+
+## The error of a type Python code cannot instantiate.
+safe func cannotCreate(c: ExtCall, name: string): ExtObject {
+    let r = c.rt;
+    r.typeError("cannot create 'unicodedata." + name + "' instances");
+    throw ValueError("unreachable");
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc(MODULE_DOC);
+    mm.constant("unidata_version", Value.VStr(s_ = udb.unidataVersion()));
+
+    let ucdType = mm.newType("UCD", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        return cannotCreate(c, "UCD");
+    });
+    let ut = ucdType;
+    ut.attribute("unidata_version", func(c: ExtCall): Value {
+        let u = c.obj() as UcdObject;
+        return Value.VStr(s_ = u.version);
+    }, func(c: ExtCall): Value {
+        let r = c.rt;
+        return r.raiseErr("AttributeError", "readonly attribute");
+    });
+    for (name in ["decimal", "digit", "numeric", "category", "bidirectional", "combining", "mirrored",
+            "east_asian_width", "decomposition", "name", "lookup", "is_normalized", "normalize"]) {
+        both(mm, ut, name);
+    }
+    for (name in ["block", "grapheme_cluster_break", "indic_conjunct_break", "extended_pictographic",
+            "isxidstart", "isxidcontinue"]) {
+        moduleOnly(mm, name);
+    }
+    let ig = mm.function("iter_graphemes", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return iterGraphemes(c);
+    });
+    ig.setDoc(docOf("iter_graphemes"));
+    ig.setTextSignature("($module, unistr, start=0, end=sys.maxsize, /)");
+    noDict(ut, "UCD", ["unidata_version"]);
+    mm.instance("ucd_3_2_0", "UCD", UcdObject(true, "3.2.0"));
+
+    let segType = mm.newType("Segment", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        return cannotCreate(c, "Segment");
+    });
+    let st = segType;
+    st.setHidden();
+    st.attribute("start", func(c: ExtCall): Value {
+        let g = c.obj() as SegmentObject;
+        return Value.VInt(i_ = g.start);
+    }, func(c: ExtCall): Value {
+        let r = c.rt;
+        return r.raiseErr("AttributeError", "readonly attribute");
+    });
+    st.attribute("end", func(c: ExtCall): Value {
+        let g = c.obj() as SegmentObject;
+        return Value.VInt(i_ = g.end);
+    }, func(c: ExtCall): Value {
+        let r = c.rt;
+        return r.raiseErr("AttributeError", "readonly attribute");
+    });
+    st.method("__str__", [], func(c: ExtCall): Value {
+        let g = c.obj() as SegmentObject;
+        return Value.VStr(s_ = g.text.slice(g.start, g.end));
+    });
+    st.method("__repr__", [], func(c: ExtCall): Value {
+        let g = c.obj() as SegmentObject;
+        return Value.VStr(s_ = i"<Segment {$ g.start $}:{$ g.end $}>");
+    });
+
+    noDict(st, "Segment", ["start", "end"]);
+
+    let iterType = mm.newType("GraphemeBreakIterator", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        return cannotCreate(c, "GraphemeBreakIterator");
+    });
+    let itt = iterType;
+    itt.setHidden();
+    itt.method("__iter__", [], func(c: ExtCall): Value {
+        return c.selfv;
+    });
+    itt.method("__next__", [], func(c: ExtCall): Value {
+        let r = c.rt;
+        let it = c.obj() as GraphemeIterObject;
+        let b = it.breaker;
+        let start = b.start;
+        let end = b.next();
+        if (end < 0) {
+            return r.raiseValue(r.makeExcArgs("StopIteration", []));
+        }
+        return c.wrap("unicodedata.Segment", SegmentObject(it.text, start, end));
+    });
+
+    noDict(itt, "GraphemeBreakIterator", []);
+
+    let capType = mm.newType("PyCapsule", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        return cannotCreate(c, "PyCapsule");
+    });
+    let ct = capType;
+    ct.setHidden();
+    ct.method("getname", ["code", "with_alias_and_seq"], func(c: ExtCall): Value {
+        let text = udb.nameOf(c.intArg(0), false, c.boolArg(1));
+        if (text == "") {
+            return Value.VNone;
+        }
+        return Value.VStr(s_ = text);
+    });
+    ct.method("getcode", ["name", "with_named_seq"], func(c: ExtCall): Value {
+        let code = udb.lookupCode(c.strArg(0));
+        if (code < 0 or (!c.boolArg(1) and udb.isSequenceCode(code))) {
+            return Value.VNone;
+        }
+        if (udb.isAliasCode(code)) {
+            return Value.VInt(i_ = udb.aliasTarget(code));
+        }
+        return Value.VInt(i_ = code);
+    });
+    ct.method("__repr__", [], func(c: ExtCall): Value {
+        return Value.VStr(s_ = "<capsule object \"unicodedata._ucnhash_CAPI\">");
+    });
+    mm.instance("_ucnhash_CAPI", "PyCapsule", CapsuleObject());
+}

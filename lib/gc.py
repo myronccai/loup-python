@@ -26,7 +26,7 @@ get_freeze_count() -- Return the number of objects in the permanent generation.
 # collector's state (enabled, thresholds, debugging flags, the frozen
 # count) is kept only to be read back. get_objects() and get_referrers()
 # return empty lists, because objects cannot be enumerated
-# (specs/python-subset.md, deviation 45).
+# (specs/python-subset.md, deviation 34).
 
 DEBUG_STATS = 1
 DEBUG_COLLECTABLE = 2

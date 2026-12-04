@@ -1,0 +1,47 @@
+result [3, 3]
+> FILE(17)main()
+-> x = 3
+(Pdb)   bdb.py(N)runcall()
+-> res = func(*args, **kwds)
+> FILE(17)main()
+-> x = 3
+(Pdb) > FILE(18)main()
+-> y = helper(x)
+(Pdb) --Call--
+> FILE(9)helper()
+-> def helper(n):
+(Pdb) *** NameError: name 'x' is not defined
+(Pdb) > FILE(10)helper()
+-> total = 0
+(Pdb) > FILE(11)helper()
+-> for i in range(n):
+(Pdb) > FILE(12)helper()
+-> total += i
+(Pdb)   7  	
+  8  	
+  9  	def helper(n):
+ 10  	    total = 0
+ 11  	    for i in range(n):
+ 12  ->	        total += i
+ 13  	    return total
+ 14  	
+ 15  	
+ 16  	def main():
+ 17  	    x = 3
+(Pdb) > FILE(18)main()
+-> y = helper(x)
+(Pdb) 3
+(Pdb) > FILE(12)helper()
+-> total += i
+(Pdb) --Return--
+> FILE(13)helper()->3
+-> return total
+(Pdb) 3
+(Pdb) Breakpoint 1 at FILE:20
+(Pdb) > FILE(20)main()
+-> print("result", z)
+(Pdb) display x: 3
+(Pdb) [3, 3]
+(Pdb) 
+[('pdb_stdin.py', 20)]
+--- exit 0

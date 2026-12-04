@@ -42,6 +42,14 @@ if [ $regen -eq 1 ] && [ -z "$python" ]; then
     echo "run.sh: no CPython 3.15 to record with: set \$PYTHON or run \`uv python install 3.15\`" >&2
     exit 2
 fi
+# `loup run` has no executable path to find CPython's library from, so point
+# PYTHONHOME at the build tree's copy (tools/install_stdlib.py) when there is
+# one, as bin/loup-python does (not for CPython recording with --regen).
+if [ $regen -eq 0 ] && [ -z "$bin" ] && [ -z "${PYTHONHOME:-}" ] \
+    && [ -f "$root/build/lib/loup-python3.15/os.py" ]; then
+    PYTHONHOME="$root/build"
+    export PYTHONHOME
+fi
 # The cases run from tests/cases, so make a relative --bin path absolute.
 case "$bin" in
     ""|/*) ;;

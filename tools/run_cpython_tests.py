@@ -23,14 +23,16 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 
 
-# The modules run by default: the core language and builtins, and library
-# modules loup-python imports from CPython's sources.
+# The modules run by default: the core language and builtins, the parser and
+# compiler, tracing and debugging, and library modules loup-python imports
+# from CPython's sources.
 DEFAULT_MODULES = [
     "test_augassign", "test_binop", "test_bool", "test_class", "test_compare", "test_contains",
     "test_dict", "test_enumerate", "test_exceptions", "test_float", "test_generators", "test_grammar",
@@ -40,6 +42,13 @@ DEFAULT_MODULES = [
     "test_contextlib", "test_functools", "test_itertools", "test_collections", "test_json",
     "test_re", "test_enum", "test_types", "test_typing", "test_dataclasses", "test_difflib",
     "test_fnmatch", "test_glob", "test_shlex", "test_statistics", "test_fractions", "test_decimal",
+    "test_builtin", "test_coroutines", "test_yield_from", "test_exception_group", "test_traceback",
+    "test_pickle", "test_syntax", "test_compile", "test_ast", "test_symtable", "test_global",
+    "test_named_expressions", "test_positional_only_arg", "test_unpack_ex", "test_genexps",
+    "test_listcomps", "test_setcomps", "test_dictcomps", "test_fstring", "test_string_literals",
+    "test_eof", "test_type_params", "test_unparse", "test_tokenize", "test_sys_settrace",
+    "test_sys_setprofile", "test_bdb", "test_pdb", "test_trace", "test_profile", "test_monitoring",
+    "test_threading",
 ]
 
 RESULT_TAG = "LOUP-RESULT "
@@ -148,6 +157,22 @@ def all_test_modules(library: str) -> list:
     return names
 
 
+def kill_group(pid: int) -> None:
+    """
+        Stops what is left of a process group: the processes a test module
+        started and did not wait for.
+
+        :param pid: The group's leader (the test run's process id).
+    """
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        pass
+    return
+
+
 def run_module(interpreter: list, driver: str, library: str, name: str, timeout: int) -> dict:
     """
         Runs one test module and reads its result line.
@@ -162,12 +187,20 @@ def run_module(interpreter: list, driver: str, library: str, name: str, timeout:
     """
     command = interpreter + [driver, library, name, RESULT_TAG.strip() + " "]
     started = time.time()
+    # Its own process group, so the subprocesses a test starts are stopped
+    # with it instead of being left running.
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir(), start_new_session=True)
     try:
-        proc = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                              stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir())
+        stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        kill_group(pid=proc.pid)
+        proc.communicate()
         result = {"status": "timeout", "detail": f"over {timeout} s"}
         return result
+    kill_group(pid=proc.pid)
+    proc.stdout = stdout
+    proc.stderr = stderr
     for line in proc.stdout.splitlines():
         if line.startswith(RESULT_TAG) is True:
             result = json.loads(line[len(RESULT_TAG):])

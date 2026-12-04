@@ -1,0 +1,945 @@
+@mode(host.native)
+
+## `cmath`: mathematical functions for complex numbers, a port of CPython
+## 3.15's Modules/cmathmodule.c. Each function computes the C99 Annex G
+## result, special values (infinities, NaNs, signed zeros) come from
+## CPython's tables, and the errno each C function sets becomes CPython's
+## error: EDOM a ValueError("math domain error"), ERANGE an
+## OverflowError("math range error").
+##
+## The real functions are core.math's, which a native build takes from
+## the C library, as CPython does (log1p and asinh go through libm.loup's
+## bindings), so results match CPython's bit for bit natively. Under
+## `loup run` libm.loup falls back to Loup formulas for log1p and asinh
+## (usersguide/loup-notes.md #23), which can differ in the last digit.
+##
+## CPython's C compiler fuses `a * b + c` within an expression into one
+## fused multiply-add (clang's default -ffp-contract=on), so the same
+## operations are fused here with mFma, in the operand order clang picks
+## (the left product when both operands are products). Where C computes
+## sin(y) and cos(y) together, clang calls Darwin's __sincos_stret, whose
+## sine can differ from sin()'s: mSinNextToCos takes the sine from it.
+
+from extapi import (ExtModule, ExtCall);
+from values import (Value);
+from core.math import (sqrt, exp, log, cos, tan, sinh, cosh, tanh, atan2, hypot);
+from libm import (mLog1p, mAsinh, mFma, mSinNextToCos);
+from complexmath import (cAbs);
+from bigint import (bigToFloat);
+
+const PI: float = 3.141592653589793;
+const E: float = 2.718281828459045;
+const LN2: float = 0.6931471805599453094;
+const LN10: float = 2.302585092994045684;
+const DBL_MAX: float = 1.7976931348623157e308;
+const DBL_MIN: float = 2.2250738585072014e-308;
+## 2**53 and 2**-27: CPython's ldexp scalings by DBL_MANT_DIG, CM_SCALE_UP
+## and CM_SCALE_DOWN (exact multiplications).
+const TWO53: float = 9007199254740992.0;
+const TWOM27: float = 7.450580596923828125e-9;
+
+# errno values of the C functions.
+const C_OK: int = 0;
+const C_EDOM: int = 1;
+const C_ERANGE: int = 2;
+
+# special_type() codes.
+const ST_NINF: int = 0;
+const ST_NEG: int = 1;
+const ST_NZERO: int = 2;
+const ST_PZERO: int = 3;
+const ST_POS: int = 4;
+const ST_PINF: int = 5;
+const ST_NAN: int = 6;
+
+# The special-value tables, in CmTables.vals: table k starts at k * 98.
+const T_ACOS: int = 0;
+const T_ACOSH: int = 1;
+const T_ASINH: int = 2;
+const T_ATANH: int = 3;
+const T_COSH: int = 4;
+const T_EXP: int = 5;
+const T_LOG: int = 6;
+const T_SINH: int = 7;
+const T_SQRT: int = 8;
+const T_TANH: int = 9;
+const T_RECT: int = 10;
+
+func posInf(): float {
+    return 1.0e308 * 10.0;
+}
+
+func quietNan(): float {
+    let i = posInf();
+    return 0.0 * i;
+}
+
+func negate(x: float): float {
+    return -x;
+}
+
+func isNanF(x: float): bool {
+    return x != x;
+}
+
+func isFiniteF(x: float): bool {
+    return x - x == 0.0;
+}
+
+func isInfF(x: float): bool {
+    return x == x and x - x != 0.0;
+}
+
+func fabs(x: float): float {
+    return if (x < 0.0) { -x } else if (x == 0.0) { 0.0 } else { x };
+}
+
+## Whether x's sign bit is set (x not a NaN).
+func signBit(x: float): bool {
+    return x < 0.0 or (x == 0.0 and 1.0 / x < 0.0);
+}
+
+## C's copysign for a y that is not a NaN.
+func copysign(x: float, y: float): float {
+    let ax = fabs(x);
+    return if (signBit(y)) { -ax } else { ax };
+}
+
+## CPython's m_log1p: log1p keeping the sign of a zero.
+func log1pz(x: float): float {
+    if (x == 0.0) {
+        return x;
+    }
+    return mLog1p(x);
+}
+
+func specialType(d: float): int {
+    if (isFiniteF(d)) {
+        if (d != 0.0) {
+            return if (signBit(d)) { ST_NEG } else { ST_POS };
+        }
+        return if (signBit(d)) { ST_NZERO } else { ST_PZERO };
+    }
+    if (isNanF(d)) {
+        return ST_NAN;
+    }
+    return if (signBit(d)) { ST_NINF } else { ST_PINF };
+}
+
+## The value of a token of a special-value table, as written in
+## cmathmodule.c (U, the unused placeholder, is a NaN here).
+func svToken(t: string): float {
+    let p = PI;
+    if (t == "0") { return 0.0; }
+    if (t == "-0") { return negate(0.0); }
+    if (t == "1") { return 1.0; }
+    if (t == "-1") { return -1.0; }
+    if (t == "INF") { return posInf(); }
+    if (t == "-INF") { return negate(posInf()); }
+    if (t == "P") { return p; }
+    if (t == "-P") { return negate(p); }
+    if (t == "P12") { return 0.5 * p; }
+    if (t == "-P12") { return negate(0.5 * p); }
+    if (t == "P14") { return 0.25 * p; }
+    if (t == "-P14") { return negate(0.25 * p); }
+    if (t == "P34") { return 0.75 * p; }
+    if (t == "-P34") { return negate(0.75 * p); }
+    return quietNan();
+}
+
+## A 7x7 table of "re,im" tokens as 98 floats, row-major.
+func svTable(text: string): list[float] {
+    var out: list[float] = [];
+    for (item in text.split(" ")) {
+        if (item != "") {
+            let parts = item.split(",");
+            out.push(svToken(parts[0]));
+            out.push(svToken(parts[1]));
+        }
+    }
+    return out;
+}
+
+## The special-value tables of cmathmodule.c, and the constants it
+## computes from DBL_MAX and DBL_MIN.
+pub class CmTables {
+    pub var vals: list[float] = [];
+    pub var large: float = 0.0;
+    pub var sqrtLarge: float = 0.0;
+    pub var logLarge: float = 0.0;
+    pub var sqrtDblMin: float = 0.0;
+
+    new() {
+        this.large = DBL_MAX / 4.0;
+        this.sqrtLarge = sqrt(this.large);
+        this.logLarge = log(this.large);
+        this.sqrtDblMin = sqrt(DBL_MIN);
+        var v: list[float] = [];
+        for (t in tableTexts()) {
+            for (x in svTable(t)) {
+                v.push(x);
+            }
+        }
+        this.vals = v;
+    }
+}
+
+## The tables in T_* order, transcribed from cmathmodule.c.
+func tableTexts(): list[string] {
+    return [
+        # acos_special_values
+        "P34,INF P,INF P,INF P,-INF P,-INF P34,-INF N,INF " +
+            "P12,INF U,U U,U U,U U,U P12,-INF N,N " +
+            "P12,INF U,U P12,0 P12,-0 U,U P12,-INF P12,N " +
+            "P12,INF U,U P12,0 P12,-0 U,U P12,-INF P12,N " +
+            "P12,INF U,U U,U U,U U,U P12,-INF N,N " +
+            "P14,INF 0,INF 0,INF 0,-INF 0,-INF P14,-INF N,INF " +
+            "N,INF N,N N,N N,N N,N N,-INF N,N",
+        # acosh_special_values
+        "INF,-P34 INF,-P INF,-P INF,P INF,P INF,P34 INF,N " +
+            "INF,-P12 U,U U,U U,U U,U INF,P12 N,N " +
+            "INF,-P12 U,U 0,-P12 0,P12 U,U INF,P12 N,P12 " +
+            "INF,-P12 U,U 0,-P12 0,P12 U,U INF,P12 N,P12 " +
+            "INF,-P12 U,U U,U U,U U,U INF,P12 N,N " +
+            "INF,-P14 INF,-0 INF,-0 INF,0 INF,0 INF,P14 INF,N " +
+            "INF,N N,N N,N N,N N,N INF,N N,N",
+        # asinh_special_values
+        "-INF,-P14 -INF,-0 -INF,-0 -INF,0 -INF,0 -INF,P14 -INF,N " +
+            "-INF,-P12 U,U U,U U,U U,U -INF,P12 N,N " +
+            "-INF,-P12 U,U -0,-0 -0,0 U,U -INF,P12 N,N " +
+            "INF,-P12 U,U 0,-0 0,0 U,U INF,P12 N,N " +
+            "INF,-P12 U,U U,U U,U U,U INF,P12 N,N " +
+            "INF,-P14 INF,-0 INF,-0 INF,0 INF,0 INF,P14 INF,N " +
+            "INF,N N,N N,-0 N,0 N,N INF,N N,N",
+        # atanh_special_values
+        "-0,-P12 -0,-P12 -0,-P12 -0,P12 -0,P12 -0,P12 -0,N " +
+            "-0,-P12 U,U U,U U,U U,U -0,P12 N,N " +
+            "-0,-P12 U,U -0,-0 -0,0 U,U -0,P12 -0,N " +
+            "0,-P12 U,U 0,-0 0,0 U,U 0,P12 0,N " +
+            "0,-P12 U,U U,U U,U U,U 0,P12 N,N " +
+            "0,-P12 0,-P12 0,-P12 0,P12 0,P12 0,P12 0,N " +
+            "0,-P12 N,N N,N N,N N,N 0,P12 N,N",
+        # cosh_special_values
+        "INF,N U,U INF,0 INF,-0 U,U INF,N INF,N " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "N,0 U,U 1,0 1,-0 U,U N,0 N,0 " +
+            "N,0 U,U 1,-0 1,0 U,U N,0 N,0 " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "INF,N U,U INF,-0 INF,0 U,U INF,N INF,N " +
+            "N,N N,N N,0 N,0 N,N N,N N,N",
+        # exp_special_values
+        "0,0 U,U 0,-0 0,0 U,U 0,0 0,0 " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "N,N U,U 1,-0 1,0 U,U N,N N,N " +
+            "N,N U,U 1,-0 1,0 U,U N,N N,N " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "INF,N U,U INF,-0 INF,0 U,U INF,N INF,N " +
+            "N,N N,N N,-0 N,0 N,N N,N N,N",
+        # log_special_values
+        "INF,-P34 INF,-P INF,-P INF,P INF,P INF,P34 INF,N " +
+            "INF,-P12 U,U U,U U,U U,U INF,P12 N,N " +
+            "INF,-P12 U,U -INF,-P -INF,P U,U INF,P12 N,N " +
+            "INF,-P12 U,U -INF,-0 -INF,0 U,U INF,P12 N,N " +
+            "INF,-P12 U,U U,U U,U U,U INF,P12 N,N " +
+            "INF,-P14 INF,-0 INF,-0 INF,0 INF,0 INF,P14 INF,N " +
+            "INF,N N,N N,N N,N N,N INF,N N,N",
+        # sinh_special_values
+        "INF,N U,U -INF,-0 -INF,0 U,U INF,N INF,N " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "0,N U,U -0,-0 -0,0 U,U 0,N 0,N " +
+            "0,N U,U 0,-0 0,0 U,U 0,N 0,N " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "INF,N U,U INF,-0 INF,0 U,U INF,N INF,N " +
+            "N,N N,N N,-0 N,0 N,N N,N N,N",
+        # sqrt_special_values
+        "INF,-INF 0,-INF 0,-INF 0,INF 0,INF INF,INF N,INF " +
+            "INF,-INF U,U U,U U,U U,U INF,INF N,N " +
+            "INF,-INF U,U 0,-0 0,0 U,U INF,INF N,N " +
+            "INF,-INF U,U 0,-0 0,0 U,U INF,INF N,N " +
+            "INF,-INF U,U U,U U,U U,U INF,INF N,N " +
+            "INF,-INF INF,-0 INF,-0 INF,0 INF,0 INF,INF INF,N " +
+            "INF,-INF N,N N,N N,N N,N INF,INF N,N",
+        # tanh_special_values
+        "-1,0 U,U -1,-0 -1,0 U,U -1,0 -1,0 " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "-0,N U,U -0,-0 -0,0 U,U -0,N -0,N " +
+            "0,N U,U 0,-0 0,0 U,U 0,N 0,N " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "1,0 U,U 1,-0 1,0 U,U 1,0 1,0 " +
+            "N,N N,N N,-0 N,0 N,N N,N N,N",
+        # rect_special_values
+        "INF,N U,U -INF,0 -INF,-0 U,U INF,N INF,N " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "0,0 U,U -0,0 -0,-0 U,U 0,0 0,0 " +
+            "0,0 U,U 0,-0 0,0 U,U 0,0 0,0 " +
+            "N,N U,U U,U U,U U,U N,N N,N " +
+            "INF,N U,U INF,-0 INF,0 U,U INF,N INF,N " +
+            "N,N N,N N,0 N,0 N,N N,N N,N",
+    ];
+}
+
+## table[special_type(x)][special_type(y)], with errno 0.
+func sv(t: CmTables, tab: int, x: float, y: float): (float, float, int) {
+    let k = tab * 98 + (specialType(x) * 7 + specialType(y)) * 2;
+    return (t.vals[k], t.vals[k + 1], C_OK);
+}
+
+func nonFinite(x: float, y: float): bool {
+    return !isFiniteF(x) or !isFiniteF(y);
+}
+
+# ------------------------------------------------------- the C functions
+
+func cSqrt(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        return sv(t, T_SQRT, x, y);
+    }
+    if (x == 0.0 and y == 0.0) {
+        return (0.0, y, C_OK);
+    }
+    var ax = fabs(x);
+    let ay = fabs(y);
+    var s = 0.0;
+    if (ax < DBL_MIN and ay < DBL_MIN) {
+        # hypot(ax, ay) would be subnormal: scale up by 2**53
+        ax = ax * TWO53;
+        s = sqrt(ax + hypot(ax, ay * TWO53)) * TWOM27;
+    } else {
+        ax = ax / 8.0;
+        s = 2.0 * sqrt(ax + hypot(ax, ay / 8.0));
+    }
+    let d = ay / (2.0 * s);
+    if (x >= 0.0) {
+        return (s, copysign(d, y), C_OK);
+    }
+    return (d, copysign(s, y), C_OK);
+}
+
+func cAcos(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        return sv(t, T_ACOS, x, y);
+    }
+    if (fabs(x) > t.large or fabs(y) > t.large) {
+        let re = atan2(fabs(y), x);
+        let im = negate(copysign(log(hypot(x / 2.0, y / 2.0)) + LN2 * 2.0, y));
+        return (re, im, C_OK);
+    }
+    let (s1r, s1i, e1) = cSqrt(t, 1.0 - x, negate(y));
+    let (s2r, s2i, e2) = cSqrt(t, 1.0 + x, y);
+    return (2.0 * atan2(s1r, s2r), mAsinh(mFma(s2r, s1i, negate(s2i * s1r))), C_OK);
+}
+
+func cAcosh(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        return sv(t, T_ACOSH, x, y);
+    }
+    if (fabs(x) > t.large or fabs(y) > t.large) {
+        return (log(hypot(x / 2.0, y / 2.0)) + LN2 * 2.0, atan2(y, x), C_OK);
+    }
+    let (s1r, s1i, e1) = cSqrt(t, x - 1.0, y);
+    let (s2r, s2i, e2) = cSqrt(t, x + 1.0, y);
+    return (mAsinh(mFma(s1r, s2r, s1i * s2i)), 2.0 * atan2(s1i, s2r), C_OK);
+}
+
+func cAsinh(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        return sv(t, T_ASINH, x, y);
+    }
+    if (fabs(x) > t.large or fabs(y) > t.large) {
+        let l = log(hypot(x / 2.0, y / 2.0)) + LN2 * 2.0;
+        let re = if (y >= 0.0) { copysign(l, x) } else { negate(copysign(l, negate(x))) };
+        return (re, atan2(y, fabs(x)), C_OK);
+    }
+    let (s1r, s1i, e1) = cSqrt(t, 1.0 + y, negate(x));
+    let (s2r, s2i, e2) = cSqrt(t, 1.0 - y, x);
+    return (mAsinh(mFma(s1r, s2i, negate(s2r * s1i))), atan2(y, mFma(s1r, s2r, negate(s1i * s2i))), C_OK);
+}
+
+## asin(z) = -i asinh(iz)
+func cAsin(t: CmTables, x: float, y: float): (float, float, int) {
+    let (sr, si, e) = cAsinh(t, negate(y), x);
+    return (si, negate(sr), e);
+}
+
+func cAtanh(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        return sv(t, T_ATANH, x, y);
+    }
+    if (x < 0.0) {
+        # atanh(z) = -atanh(-z)
+        let (nr, ni, e) = cAtanh(t, negate(x), negate(y));
+        return (negate(nr), negate(ni), e);
+    }
+    let ay = fabs(y);
+    if (x > t.sqrtLarge or ay > t.sqrtLarge) {
+        # atanh(z) ~ 1/z +/- i*pi/2 for large z
+        let h = hypot(x / 2.0, y / 2.0);
+        return (x / 4.0 / h / h, copysign(PI / 2.0, y), C_OK);
+    }
+    if (x == 1.0 and ay < t.sqrtDblMin) {
+        if (ay == 0.0) {
+            return (posInf(), y, C_EDOM);
+        }
+        let re = negate(log(sqrt(ay) / sqrt(hypot(ay, 2.0))));
+        return (re, copysign(atan2(2.0, negate(ay)) / 2.0, y), C_OK);
+    }
+    let re = log1pz(4.0 * x / mFma(1.0 - x, 1.0 - x, ay * ay)) / 4.0;
+    let im = negate(atan2(-2.0 * y, mFma(1.0 - x, 1.0 + x, negate(ay * ay)))) / 2.0;
+    return (re, im, C_OK);
+}
+
+## atan(z) = -i atanh(iz)
+func cAtan(t: CmTables, x: float, y: float): (float, float, int) {
+    let (sr, si, e) = cAtanh(t, negate(y), x);
+    return (si, negate(sr), e);
+}
+
+## errno ERANGE when either part overflowed.
+func rangeErr(re: float, im: float): int {
+    return if (isInfF(re) or isInfF(im)) { C_ERANGE } else { C_OK };
+}
+
+func cCosh(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        var re = 0.0;
+        var im = 0.0;
+        if (isInfF(x) and isFiniteF(y) and y != 0.0) {
+            re = copysign(posInf(), cos(y));
+            im = if (x > 0.0) { copysign(posInf(), mSinNextToCos(y)) } else { negate(copysign(posInf(), mSinNextToCos(y))) };
+        } else {
+            let (sr, si, e) = sv(t, T_COSH, x, y);
+            re = sr;
+            im = si;
+        }
+        let err = if (isInfF(y) and !isNanF(x)) { C_EDOM } else { C_OK };
+        return (re, im, err);
+    }
+    var re = 0.0;
+    var im = 0.0;
+    if (fabs(x) > t.logLarge) {
+        # cosh(x) overflows but cosh(z) may not
+        let xm1 = x - copysign(1.0, x);
+        re = cos(y) * cosh(xm1) * E;
+        im = mSinNextToCos(y) * sinh(xm1) * E;
+    } else {
+        re = cos(y) * cosh(x);
+        im = mSinNextToCos(y) * sinh(x);
+    }
+    return (re, im, rangeErr(re, im));
+}
+
+## cos(z) = cosh(iz)
+func cCos(t: CmTables, x: float, y: float): (float, float, int) {
+    return cCosh(t, negate(y), x);
+}
+
+func cSinh(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        var re = 0.0;
+        var im = 0.0;
+        if (isInfF(x) and isFiniteF(y) and y != 0.0) {
+            re = if (x > 0.0) { copysign(posInf(), cos(y)) } else { negate(copysign(posInf(), cos(y))) };
+            im = copysign(posInf(), mSinNextToCos(y));
+        } else {
+            let (sr, si, e) = sv(t, T_SINH, x, y);
+            re = sr;
+            im = si;
+        }
+        let err = if (isInfF(y) and !isNanF(x)) { C_EDOM } else { C_OK };
+        return (re, im, err);
+    }
+    var re = 0.0;
+    var im = 0.0;
+    if (fabs(x) > t.logLarge) {
+        let xm1 = x - copysign(1.0, x);
+        re = cos(y) * sinh(xm1) * E;
+        im = mSinNextToCos(y) * cosh(xm1) * E;
+    } else {
+        re = cos(y) * sinh(x);
+        im = mSinNextToCos(y) * cosh(x);
+    }
+    return (re, im, rangeErr(re, im));
+}
+
+## sin(z) = -i sinh(iz)
+func cSin(t: CmTables, x: float, y: float): (float, float, int) {
+    let (sr, si, e) = cSinh(t, negate(y), x);
+    return (si, negate(sr), e);
+}
+
+func cTanh(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        var re = 0.0;
+        var im = 0.0;
+        if (isInfF(x) and isFiniteF(y) and y != 0.0) {
+            re = if (x > 0.0) { 1.0 } else { -1.0 };
+            im = copysign(0.0, 2.0 * mSinNextToCos(y) * cos(y));
+        } else {
+            let (sr, si, e) = sv(t, T_TANH, x, y);
+            re = sr;
+            im = si;
+        }
+        let err = if (isInfF(y) and isFiniteF(x)) { C_EDOM } else { C_OK };
+        return (re, im, err);
+    }
+    if (fabs(x) > t.logLarge) {
+        # 2 * y could overflow
+        return (copysign(1.0, x), 4.0 * mSinNextToCos(y) * cos(y) * exp(-2.0 * fabs(x)), C_OK);
+    }
+    let tx = tanh(x);
+    let ty = tan(y);
+    let cx = 1.0 / cosh(x);
+    let txty = tx * ty;
+    let denom = mFma(txty, txty, 1.0);
+    return (tx * mFma(ty, ty, 1.0) / denom, ((ty / denom) * cx) * cx, C_OK);
+}
+
+## tan(z) = -i tanh(iz)
+func cTan(t: CmTables, x: float, y: float): (float, float, int) {
+    let (sr, si, e) = cTanh(t, negate(y), x);
+    return (si, negate(sr), e);
+}
+
+func cExp(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        var re = 0.0;
+        var im = 0.0;
+        if (isInfF(x) and isFiniteF(y) and y != 0.0) {
+            if (x > 0.0) {
+                re = copysign(posInf(), cos(y));
+                im = copysign(posInf(), mSinNextToCos(y));
+            } else {
+                re = copysign(0.0, cos(y));
+                im = copysign(0.0, mSinNextToCos(y));
+            }
+        } else {
+            let (sr, si, e) = sv(t, T_EXP, x, y);
+            re = sr;
+            im = si;
+        }
+        let err = if (isInfF(y) and (isFiniteF(x) or (isInfF(x) and x > 0.0))) { C_EDOM } else { C_OK };
+        return (re, im, err);
+    }
+    var re = 0.0;
+    var im = 0.0;
+    if (x > t.logLarge) {
+        let l = exp(x - 1.0);
+        re = l * cos(y) * E;
+        im = l * mSinNextToCos(y) * E;
+    } else {
+        let l = exp(x);
+        re = l * cos(y);
+        im = l * mSinNextToCos(y);
+    }
+    return (re, im, rangeErr(re, im));
+}
+
+func cLog(t: CmTables, x: float, y: float): (float, float, int) {
+    if (nonFinite(x, y)) {
+        return sv(t, T_LOG, x, y);
+    }
+    let ax = fabs(x);
+    let ay = fabs(y);
+    var re = 0.0;
+    if (ax > t.large or ay > t.large) {
+        re = log(hypot(ax / 2.0, ay / 2.0)) + LN2;
+    } else if (ax < DBL_MIN and ay < DBL_MIN) {
+        if (ax > 0.0 or ay > 0.0) {
+            # hypot(ax, ay) is subnormal: scale up by 2**53
+            re = log(hypot(ax * TWO53, ay * TWO53)) - 53.0 * LN2;
+        } else {
+            # log(+/-0. +/- 0i)
+            return (negate(posInf()), atan2(y, x), C_EDOM);
+        }
+    } else {
+        let h = hypot(ax, ay);
+        if (0.71 <= h and h <= 1.73) {
+            let am = if (ax > ay) { ax } else { ay };
+            let an = if (ax > ay) { ay } else { ax };
+            re = log1pz(mFma(am - 1.0, am + 1.0, an * an)) / 2.0;
+        } else {
+            re = log(h);
+        }
+    }
+    return (re, atan2(y, x), C_OK);
+}
+
+func cLog10(t: CmTables, x: float, y: float): (float, float, int) {
+    let (re, im, e) = cLog(t, x, y);
+    return (re / LN10, im / LN10, e);
+}
+
+## rect(r, phi): the spirit of C99 for special values (see cmathmodule.c).
+func cRect(t: CmTables, r: float, phi: float): (float, float, int) {
+    if (nonFinite(r, phi)) {
+        var re = 0.0;
+        var im = 0.0;
+        if (isInfF(r) and isFiniteF(phi) and phi != 0.0) {
+            if (r > 0.0) {
+                re = copysign(posInf(), cos(phi));
+                im = copysign(posInf(), mSinNextToCos(phi));
+            } else {
+                re = negate(copysign(posInf(), cos(phi)));
+                im = negate(copysign(posInf(), mSinNextToCos(phi)));
+            }
+        } else {
+            let (sr, si, e) = sv(t, T_RECT, r, phi);
+            re = sr;
+            im = si;
+        }
+        let err = if (r != 0.0 and !isNanF(r) and isInfF(phi)) { C_EDOM } else { C_OK };
+        return (re, im, err);
+    }
+    if (phi == 0.0) {
+        # bugs.python.org/issue18513
+        return (r, r * phi, C_OK);
+    }
+    return (r * cos(phi), r * mSinNextToCos(phi), C_OK);
+}
+
+## a / b (_Py_c_quot, with the multiply-adds fused as clang compiles it):
+## the quotient and whether b was zero.
+func cQuotFused(ar: float, ai: float, br: float, bi: float): (float, float, bool) {
+    let absBr = fabs(br);
+    let absBi = fabs(bi);
+    var rr = 0.0;
+    var ri = 0.0;
+    if (absBr >= absBi) {
+        if (absBr == 0.0) {
+            return (0.0, 0.0, true);
+        }
+        let ratio = bi / br;
+        let denom = mFma(bi, ratio, br);
+        rr = mFma(ai, ratio, ar) / denom;
+        ri = mFma(negate(ar), ratio, ai) / denom;
+    } else if (absBi >= absBr) {
+        let ratio = br / bi;
+        let denom = mFma(br, ratio, bi);
+        rr = mFma(ar, ratio, ai) / denom;
+        ri = mFma(ai, ratio, negate(ar)) / denom;
+    } else {
+        rr = quietNan();
+        ri = quietNan();
+    }
+    if (isNanF(rr) and isNanF(ri)) {
+        if ((isInfF(ar) or isInfF(ai)) and isFiniteF(br) and isFiniteF(bi)) {
+            let x = copysign(if (isInfF(ar)) { 1.0 } else { 0.0 }, ar);
+            let y = copysign(if (isInfF(ai)) { 1.0 } else { 0.0 }, ai);
+            rr = posInf() * mFma(x, br, y * bi);
+            ri = posInf() * mFma(y, br, negate(x * bi));
+        } else if ((isInfF(absBr) or isInfF(absBi)) and isFiniteF(ar) and isFiniteF(ai)) {
+            let x = copysign(if (isInfF(br)) { 1.0 } else { 0.0 }, br);
+            let y = copysign(if (isInfF(bi)) { 1.0 } else { 0.0 }, bi);
+            rr = 0.0 * mFma(ar, x, ai * y);
+            ri = 0.0 * mFma(ai, x, negate(ar * y));
+        }
+    }
+    return (rr, ri, false);
+}
+
+# ------------------------------------------------------ the Python glue
+
+## Raises CPython's math_error() for errno.
+safe func mathError(c: ExtCall, err: int): Value {
+    let r = c.rt;
+    if (err == C_EDOM) {
+        return r.raiseErr("ValueError", "math domain error");
+    }
+    return r.raiseErr("OverflowError", "math range error");
+}
+
+safe func cxResult(c: ExtCall, re: float, im: float, err: int): Value {
+    if (err != C_OK) {
+        return mathError(c, err);
+    }
+    return Value.VComplex(re_ = re, im_ = im);
+}
+
+## A Python int (or bool) as a float, with CPython's overflow error.
+safe func intToFloat(c: ExtCall, v: Value): Option[float] {
+    let r = c.rt;
+    match v {
+        Value.VInt(n) => { return Some(n as float); },
+        Value.VBool(b) => { return Some(if (b) { 1.0 } else { 0.0 }); },
+        Value.VBig(b) => {
+            let f = bigToFloat(b);
+            if (!isFiniteF(f)) {
+                r.raiseErr("OverflowError", "int too large to convert to float");
+            }
+            return Some(f);
+        },
+        _ => { return None; },
+    }
+}
+
+## PyFloat_AsDouble: a float, an int, or an object with __float__ or
+## __index__.
+safe func realArg(c: ExtCall, v: Value): float {
+    let r = c.rt;
+    match v {
+        Value.VFloat(f) => { return f; },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VFloat(f) => { return f; },
+                _ => {},
+            }
+            match r.userMethod(o.cls, "__float__") {
+                Some(m) => {
+                    let res = r.callValueBound(m, v, []);
+                    match res {
+                        Value.VFloat(f) => { return f; },
+                        Value.VInst(ro) => {
+                            match ro.native {
+                                Value.VFloat(f) => { return f; },
+                                _ => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                    r.typeError(o.cls.name + ".__float__() must return a float, not " + r.typeName(res));
+                },
+                None => {},
+            }
+            match r.userMethod(o.cls, "__index__") {
+                Some(m) => {
+                    let res = r.callValueBound(m, v, []);
+                    match intToFloat(c, res) {
+                        Some(f) => { return f; },
+                        None => {},
+                    }
+                    r.typeError("__index__ returned non-int (type " + r.typeName(res) + ")");
+                },
+                None => {},
+            }
+            match intToFloat(c, o.native) {
+                Some(f) => { return f; },
+                None => {},
+            }
+        },
+        _ => {
+            match intToFloat(c, v) {
+                Some(f) => { return f; },
+                None => {},
+            }
+        },
+    }
+    r.typeError("must be real number, not " + r.typeName(v));
+    return 0.0;
+}
+
+## PyComplex_AsCComplex: a complex, an object with __complex__, or a real
+## number.
+safe func cxArg(c: ExtCall, v: Value): (float, float) {
+    let r = c.rt;
+    match v {
+        Value.VComplex(re, im) => { return (re, im); },
+        Value.VFloat(f) => { return (f, 0.0); },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VComplex(re, im) => { return (re, im); },
+                _ => {},
+            }
+            match r.userMethod(o.cls, "__complex__") {
+                Some(m) => {
+                    let res = r.callValueBound(m, v, []);
+                    match res {
+                        Value.VComplex(re, im) => { return (re, im); },
+                        Value.VInst(ro) => {
+                            match ro.native {
+                                Value.VComplex(re, im) => { return (re, im); },
+                                _ => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                    r.typeError(o.cls.name + ".__complex__() must return a complex, not " + r.typeName(res));
+                },
+                None => {},
+            }
+        },
+        _ => {},
+    }
+    return (realArg(c, v), 0.0);
+}
+
+## A one-argument function of z: converts, computes, raises for errno.
+safe func unary(c: ExtCall, t: CmTables, which: int): Value {
+    let (x, y) = cxArg(c, c.arg(0));
+    if (which < 6) {
+        return unaryA(c, t, which, x, y);
+    }
+    return unaryB(c, t, which, x, y);
+}
+
+safe func unaryA(c: ExtCall, t: CmTables, which: int, x: float, y: float): Value {
+    if (which == 0) {
+        let (re, im, e) = cAcos(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 1) {
+        let (re, im, e) = cAcosh(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 2) {
+        let (re, im, e) = cAsin(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 3) {
+        let (re, im, e) = cAsinh(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 4) {
+        let (re, im, e) = cAtan(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    let (re, im, e) = cAtanh(t, x, y);
+    return cxResult(c, re, im, e);
+}
+
+safe func unaryB(c: ExtCall, t: CmTables, which: int, x: float, y: float): Value {
+    if (which < 12) {
+        return unaryC(c, t, which, x, y);
+    }
+    if (which == 12) {
+        let (re, im, e) = cSqrt(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 13) {
+        let (re, im, e) = cTan(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    let (re, im, e) = cTanh(t, x, y);
+    return cxResult(c, re, im, e);
+}
+
+safe func unaryC(c: ExtCall, t: CmTables, which: int, x: float, y: float): Value {
+    if (which == 6) {
+        let (re, im, e) = cCos(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 7) {
+        let (re, im, e) = cCosh(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 8) {
+        let (re, im, e) = cExp(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 9) {
+        let (re, im, e) = cLog10(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    if (which == 10) {
+        let (re, im, e) = cSin(t, x, y);
+        return cxResult(c, re, im, e);
+    }
+    let (re, im, e) = cSinh(t, x, y);
+    return cxResult(c, re, im, e);
+}
+
+## log(z[, base]): errno is the last c_log's, or EDOM from dividing by a
+## zero log(base), as in CPython.
+safe func logFunc(c: ExtCall, t: CmTables): Value {
+    let (x, y) = cxArg(c, c.arg(0));
+    let (lr, li, e1) = cLog(t, x, y);
+    if (!c.has(1)) {
+        return cxResult(c, lr, li, e1);
+    }
+    let (bx, by) = cxArg(c, c.arg(1));
+    let (br, bi, e2) = cLog(t, bx, by);
+    let (qr, qi, zero) = cQuotFused(lr, li, br, bi);
+    let err = if (zero) { C_EDOM } else { e2 };
+    return cxResult(c, qr, qi, err);
+}
+
+safe func polarFunc(c: ExtCall): Value {
+    let r = c.rt;
+    let (x, y) = cxArg(c, c.arg(0));
+    let phi = atan2(y, x);
+    let (m, over) = cAbs(x, y);
+    if (over) {
+        return mathError(c, C_ERANGE);
+    }
+    return r.mkTuple([Value.VFloat(f_ = m), Value.VFloat(f_ = phi)]);
+}
+
+safe func iscloseFunc(c: ExtCall): Value {
+    let r = c.rt;
+    let (ar, ai) = cxArg(c, c.arg(0));
+    let (br, bi) = cxArg(c, c.arg(1));
+    let relTol = realArg(c, c.arg(2));
+    let absTol = realArg(c, c.arg(3));
+    if (relTol < 0.0 or absTol < 0.0) {
+        return r.raiseErr("ValueError", "tolerances must be non-negative");
+    }
+    if (ar == br and ai == bi) {
+        return Value.VBool(b_ = true);
+    }
+    if (isInfF(ar) or isInfF(ai) or isInfF(br) or isInfF(bi)) {
+        return Value.VBool(b_ = false);
+    }
+    let (diff, o1) = cAbs(ar - br, ai - bi);
+    let (absB, o2) = cAbs(br, bi);
+    let (absA, o3) = cAbs(ar, ai);
+    let close = diff <= relTol * absB or diff <= relTol * absA or diff <= absTol;
+    return Value.VBool(b_ = close);
+}
+
+## The names of the one-argument functions, in `unary`'s numbering.
+func unaryNames(): list[string] {
+    return ["acos", "acosh", "asin", "asinh", "atan", "atanh", "cos", "cosh", "exp", "log10", "sin",
+        "sinh", "sqrt", "tan", "tanh"];
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    let t = CmTables();
+    mm.setDoc("This module provides access to mathematical functions for complex\nnumbers.");
+    let inf = posInf();
+    mm.constant("pi", Value.VFloat(f_ = PI));
+    mm.constant("e", Value.VFloat(f_ = E));
+    mm.constant("tau", Value.VFloat(f_ = 6.283185307179586));
+    mm.constant("inf", Value.VFloat(f_ = inf));
+    mm.constant("infj", Value.VComplex(re_ = 0.0, im_ = inf));
+    mm.constant("nan", Value.VFloat(f_ = fabs(quietNan())));
+    mm.constant("nanj", Value.VComplex(re_ = 0.0, im_ = fabs(quietNan())));
+    var k = 0;
+    for (name in unaryNames()) {
+        let which = k;
+        mm.function(name, ["z", "/"], func(c: ExtCall): Value {
+            return unary(c, t, which);
+        });
+        k += 1;
+    }
+    mm.function("log", ["z", "base=None", "/"], func(c: ExtCall): Value {
+        return logFunc(c, t);
+    });
+    mm.function("phase", ["z", "/"], func(c: ExtCall): Value {
+        let (x, y) = cxArg(c, c.arg(0));
+        return Value.VFloat(f_ = atan2(y, x));
+    });
+    mm.function("polar", ["z", "/"], func(c: ExtCall): Value {
+        return polarFunc(c);
+    });
+    mm.function("rect", ["r", "phi", "/"], func(c: ExtCall): Value {
+        let rv = realArg(c, c.arg(0));
+        let phi = realArg(c, c.arg(1));
+        let (re, im, e) = cRect(t, rv, phi);
+        return cxResult(c, re, im, e);
+    });
+    mm.function("isfinite", ["z", "/"], func(c: ExtCall): Value {
+        let (x, y) = cxArg(c, c.arg(0));
+        return Value.VBool(b_ = isFiniteF(x) and isFiniteF(y));
+    });
+    mm.function("isnan", ["z", "/"], func(c: ExtCall): Value {
+        let (x, y) = cxArg(c, c.arg(0));
+        return Value.VBool(b_ = isNanF(x) or isNanF(y));
+    });
+    mm.function("isinf", ["z", "/"], func(c: ExtCall): Value {
+        let (x, y) = cxArg(c, c.arg(0));
+        return Value.VBool(b_ = isInfF(x) or isInfF(y));
+    });
+    mm.function("isclose", ["a", "b", "*", "rel_tol=1e-09", "abs_tol=0.0"], func(c: ExtCall): Value {
+        return iscloseFunc(c);
+    });
+}

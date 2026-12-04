@@ -4,7 +4,9 @@
 ## grammar for the supported subset, and runs a scope-analysis pass over every
 ## function body so the runtime knows which names are local.
 
-from lexer import (Token, Tokens, SyntaxErr, tokenize, decodeEscapes, hexValue, skipStringLiteral, stringPrefixAt, specEnd, Chars,
+from synwarn import (SynWarnings);
+from symcheck import (SymCheck);
+from lexer import (Token, Tokens, SyntaxErr, tokenize, tokenizeSource, decodeEscapes, hexValue, skipStringLiteral, stringPrefixAt, specEnd, Chars,
     TK_NAME, TK_INT, TK_FLOAT, TK_IMAG, TK_STRING, TK_FSTRING, TK_RFSTRING, TK_BYTES, TK_TSTRING, TK_RTSTRING,
     TK_OP, TK_NEWLINE, TK_INDENT, TK_DEDENT, TK_EOF);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
@@ -359,7 +361,7 @@ class Analyzer {
                 this.expr(v);
                 this.optExpr(spec);
             },
-            Expr.NamedExpr(name, v) => {
+            Expr.NamedExpr(name, v, _) => {
                 this.assigned.add(name);
                 this.expr(v);
             },
@@ -374,6 +376,14 @@ class Analyzer {
             Expr.Await(v, _) => {
                 this.flags.add("await");
                 this.expr(v);
+            },
+            Expr.Lambda(fd) => {
+                # Its defaults run in the enclosing code.
+                for (p in fd.params) {
+                    match p {
+                        Param.P(_, dflt, _) => { this.optExpr(dflt); },
+                    }
+                }
             },
             _ => {},
         }
@@ -529,6 +539,33 @@ pub func compIsAsync(elt: Expr, value: Option[Expr], gens: list[CompFor]): bool 
     return an.flags.contains("await");
 }
 
+## A comprehension's own scope (all but its first iterator) contains
+## `yield` or `yield from`: a SyntaxError in CPython.
+pub func compHasYield(elt: Expr, value: Option[Expr], gens: list[CompFor]): bool {
+    let an = Analyzer();
+    an.expr(elt);
+    an.optExpr(value);
+    var i = 0;
+    for (g in gens) {
+        match g {
+            CompFor.For(_, iter, ifs) => {
+                if (i > 0) {
+                    an.expr(iter);
+                }
+                an.exprs(ifs);
+            },
+            CompFor.AsyncFor(_, iter, ifs) => {
+                if (i > 0) {
+                    an.expr(iter);
+                }
+                an.exprs(ifs);
+            },
+        }
+        i += 1;
+    }
+    return an.flags.contains("gen");
+}
+
 ## Wraps every statement of a generator body that contains `yield` in
 ## Stmt.YieldStmt, recursing into the bodies of compound statements.
 pub func markYields(body: list[Stmt]): list[Stmt] {
@@ -621,6 +658,141 @@ pub func makeFuncDef(name: string, params: list[Param], rawBody: list[Stmt], isL
     return fd;
 }
 
+## CPython's SyntaxError for an expression a scope of its own cannot hold
+## (scope: "an annotation", PEP 649, "a TypeVar bound", "a type alias",
+## ...): yield, await, := and asynchronous comprehensions are refused even
+## where the enclosing code could use them. Lambdas are not looked into.
+func checkScopeExpr(e: Expr, scope: string, ln: int): void {
+    match e {
+        Expr.Yield(_, _) => { throw SyntaxErr(i"yield expression cannot be used within {$ scope $}", ln); },
+        Expr.YieldFrom(_, _) => { throw SyntaxErr(i"yield expression cannot be used within {$ scope $}", ln); },
+        Expr.Await(_, _) => { throw SyntaxErr(i"await expression cannot be used within {$ scope $}", ln); },
+        Expr.NamedExpr(_, _, nl) => { throw SyntaxErr(i"named expression cannot be used within {$ scope $}", if (nl > 0) { nl } else { ln }); },
+        Expr.Comp(kind, elt, value, gens, _) => {
+            if (kind != COMP_GEN) {
+                for (g in gens) {
+                    match g {
+                        CompFor.AsyncFor(_, _, _) => {
+                            throw SyntaxErr("asynchronous comprehension outside of an asynchronous function", ln);
+                        },
+                        _ => {},
+                    }
+                }
+            }
+            checkScopeExpr(elt, scope, ln);
+            match value {
+                Some(v) => { checkScopeExpr(v, scope, ln); },
+                None => {},
+            }
+            for (g in gens) {
+                match g {
+                    CompFor.For(t, it, ifs) => {
+                        checkScopeExpr(it, scope, ln);
+                        for (c in ifs) {
+                            checkScopeExpr(c, scope, ln);
+                        }
+                    },
+                    CompFor.AsyncFor(t, it, ifs) => {
+                        checkScopeExpr(it, scope, ln);
+                        for (c in ifs) {
+                            checkScopeExpr(c, scope, ln);
+                        }
+                    },
+                }
+            }
+        },
+        Expr.BinOp(_, l, r, _) => {
+            checkScopeExpr(l, scope, ln);
+            checkScopeExpr(r, scope, ln);
+        },
+        Expr.UnaryOp(_, x, _) => { checkScopeExpr(x, scope, ln); },
+        Expr.BoolOp(_, xs) => {
+            for (x in xs) {
+                checkScopeExpr(x, scope, ln);
+            }
+        },
+        Expr.Compare(l, _, rs, _) => {
+            checkScopeExpr(l, scope, ln);
+            for (x in rs) {
+                checkScopeExpr(x, scope, ln);
+            }
+        },
+        Expr.Call(callee, args, _) => {
+            checkScopeExpr(callee, scope, ln);
+            for (a in args) {
+                match a {
+                    Arg.Pos(x) => { checkScopeExpr(x, scope, ln); },
+                    Arg.Star(x) => { checkScopeExpr(x, scope, ln); },
+                    Arg.Kw(_, x) => { checkScopeExpr(x, scope, ln); },
+                    Arg.DStar(x) => { checkScopeExpr(x, scope, ln); },
+                }
+            }
+        },
+        Expr.Attribute(x, _, _) => { checkScopeExpr(x, scope, ln); },
+        Expr.Subscript(x, i, _) => {
+            checkScopeExpr(x, scope, ln);
+            checkScopeExpr(i, scope, ln);
+        },
+        Expr.Slice(lo, hi, st) => {
+            for (part in [lo, hi, st]) {
+                match part {
+                    Some(x) => { checkScopeExpr(x, scope, ln); },
+                    None => {},
+                }
+            }
+        },
+        Expr.ListLit(xs) => {
+            for (x in xs) {
+                checkScopeExpr(x, scope, ln);
+            }
+        },
+        Expr.TupleLit(xs) => {
+            for (x in xs) {
+                checkScopeExpr(x, scope, ln);
+            }
+        },
+        Expr.SetLit(xs) => {
+            for (x in xs) {
+                checkScopeExpr(x, scope, ln);
+            }
+        },
+        Expr.DictLit(items) => {
+            for (it in items) {
+                match it {
+                    DictItem.Pair(k, v) => {
+                        checkScopeExpr(k, scope, ln);
+                        checkScopeExpr(v, scope, ln);
+                    },
+                    DictItem.Splat(x) => { checkScopeExpr(x, scope, ln); },
+                }
+            }
+        },
+        Expr.Starred(x) => { checkScopeExpr(x, scope, ln); },
+        Expr.IfExp(t, b, o) => {
+            checkScopeExpr(t, scope, ln);
+            checkScopeExpr(b, scope, ln);
+            checkScopeExpr(o, scope, ln);
+        },
+        Expr.FString(parts) => {
+            for (x in parts) {
+                checkScopeExpr(x, scope, ln);
+            }
+        },
+        Expr.Formatted(x, _, spec) => {
+            checkScopeExpr(x, scope, ln);
+            match spec {
+                Some(sp) => { checkScopeExpr(sp, scope, ln); },
+                None => {},
+            }
+        },
+        _ => {},
+    }
+}
+
+func checkAnnotation(e: Expr, ln: int): void {
+    checkScopeExpr(e, "an annotation", ln);
+}
+
 ## The kinds of PEP 695 type parameter (lib/_typing.py's _make_type_param
 ## takes the same numbers): `T`, `*Ts` and `**P`.
 const TP_VAR: int = 0;
@@ -667,9 +839,29 @@ func lazyPart(name: string, e: Option[Expr], ln: int): Expr {
     }
 }
 
+## CPython's errors for a type parameter's bound, constraints or default
+## holding yield, await or := (each is a scope of its own).
+func checkTypeParams(tps: list[TypeParamItem]): void {
+    for (tp in tps) {
+        match tp.bound {
+            Some(b) => { checkScopeExpr(b, if (tp.constraints) { "a TypeVar constraint" } else { "a TypeVar bound" }, tp.line); },
+            None => {},
+        }
+        match tp.dflt {
+            Some(d) => {
+                let what = if (tp.kind == TP_TUPLE) { "a TypeVarTuple default" } else if (tp.kind == TP_SPEC) { "a ParamSpec default" }
+                    else { "a TypeVar default" };
+                checkScopeExpr(d, what, tp.line);
+            },
+            None => {},
+        }
+    }
+}
+
 ## The statements of an annotation scope that make its type parameters:
 ## `T = .typing._make_type_param("T", kind, bound, constraints, default)`.
 func typeParamStmts(tps: list[TypeParamItem]): list[Stmt] {
+    checkTypeParams(tps);
     var out: list[Stmt] = [];
     for (tp in tps) {
         var bound: Option[Expr] = None;
@@ -696,6 +888,27 @@ func typeParamStmts(tps: list[TypeParamItem]): list[Stmt] {
         out.push(Stmt.Assign(targets_ = [Expr.Name(id_ = tp.name, line_ = tp.line)], value_ = made, line_ = tp.line));
     }
     return out;
+}
+
+## CPython's del targets: names, attributes, subscripts, and tuples and
+## lists of them (the AST parser gives CPython's error for another).
+func checkDelTarget(e: Expr, ln: int): void {
+    match e {
+        Expr.Name(_, _) => {},
+        Expr.Attribute(_, _, _) => {},
+        Expr.Subscript(_, _, _) => {},
+        Expr.TupleLit(es) => {
+            for (x in es) {
+                checkDelTarget(x, ln);
+            }
+        },
+        Expr.ListLit(es) => {
+            for (x in es) {
+                checkDelTarget(x, ln);
+            }
+        },
+        _ => { throw SyntaxErr("cannot delete expression", ln); },
+    }
 }
 
 ## The tuple of the type parameters' names, (T, Ts, P).
@@ -733,6 +946,9 @@ func decorate(decorators: list[Expr], value: Expr, ln: int): Expr {
 }
 
 pub class Parser {
+    ## Whether the next argument list may be a sole bare generator
+    ## expression (parseArgList; false for a class's bases).
+    pub var bareGenOk: bool = true;
     ## The lexer's tokens, shared rather than copied (lexer.loup, Tokens).
     let toks: Tokens;
     var annNames: list[string] = [];
@@ -741,17 +957,25 @@ pub class Parser {
     let keywords: set[string];
     ## The positional-only count of the parameter list parsed last.
     var lastPosOnly: int = 0;
+    ## The position of the first context expression of the `with`
+    ## statement being parsed (0 until parseWithItem records it).
+    var withSpan: int = 0;
     ## How deep the statement being parsed is inside function bodies, class
     ## bodies and try statements (PEP 810 allows lazy imports in none).
     var funcDepth: int = 0;
     var classDepth: int = 0;
     var tryDepth: int = 0;
+    ## Loops around the current statement in its function or class body
+    ## (break and continue need one).
+    var loopDepth: int = 0;
     ## The qualified name of the scope being parsed, one part per enclosing
     ## def ("f.<locals>") and class ("C"), for `type` statements.
     var quals: list[string] = [];
     ## The classes whose bodies are being parsed, innermost last: their
     ## private names are mangled (mangleName).
     pub var mangleClasses: list[string] = [];
+    ## `from __future__ import annotations` was seen (PEP 563).
+    var futureAnn: bool = false;
 
     new(toks: Tokens) {
         this.toks = toks;
@@ -770,6 +994,68 @@ pub class Parser {
 
     func line(): int {
         return this.toks.items[this.p].line;
+    }
+
+    ## The packed position (ast.loup) of the tokens from index s to the
+    ## last one consumed: what a node parsed from there spans.
+    func span(s: int): int {
+        return this.toks.span(s, this.p - 1);
+    }
+
+    ## The packed position of the expression e parsed from token s: without
+    ## the parentheses around all of it, which an AST node's position leaves
+    ## out (a tuple's and a generator expression's keep theirs).
+    func exprSpan(s: int, e: Expr): int {
+        let keeps = match e {
+            Expr.TupleLit(_) => true,
+            Expr.Comp(_, _, _, _, _) => true,
+            _ => false,
+        };
+        var a = s;
+        var b = this.p - 1;
+        while (!keeps and b > a + 1 and this.isOp(a, "(") and this.isOp(b, ")") and this.parenCloses(a, b)) {
+            a += 1;
+            b -= 1;
+        }
+        return this.toks.span(a, b);
+    }
+
+    func isOp(i: int, text: string): bool {
+        let t = this.toks.items[i];
+        return t.kind == TK_OP and t.text == text;
+    }
+
+    ## Whether the parenthesis at token a is closed by the one at token b.
+    func parenCloses(a: int, b: int): bool {
+        var depth = 0;
+        var i = a;
+        while (i <= b) {
+            if (this.isOp(i, "(")) {
+                depth += 1;
+            } else if (this.isOp(i, ")")) {
+                depth -= 1;
+                if (depth == 0) {
+                    return i == b;
+                }
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    ## The packed position of an except clause that starts at token s and
+    ## whose body was just parsed: from `except` to the end of the body's
+    ## last statement, CPython's excepthandler location.
+    func handlerSpan(s: int): int {
+        var e = this.p - 1;
+        while (e > s) {
+            let t = this.toks.items[e];
+            if (t.kind != TK_NEWLINE and t.kind != TK_INDENT and t.kind != TK_DEDENT and !(t.kind == TK_OP and t.text == ";")) {
+                break;
+            }
+            e -= 1;
+        }
+        return this.toks.span(s, e);
     }
 
     func kind(): int {
@@ -888,6 +1174,7 @@ pub class Parser {
                 body.push(s);
             }
         }
+        checkFutureImports(body);
         return body;
     }
 
@@ -998,20 +1285,22 @@ pub class Parser {
 
     modifier func parseSmall(): Stmt {
         let ln = this.line();
+        let s0 = this.p;
         if (this.atKw("type") and this.isTypeStatement()) {
             return this.parseTypeAlias(ln);
         }
         if (this.atKw("lazy") and (this.nextIsKw("import") or this.nextIsKw("from"))) {
             # PEP 810: `lazy` is a soft keyword only before import/from.
             this.advance();
+            let what = if (this.atKw("from")) { "lazy from ... import" } else { "lazy import" };
             if (this.funcDepth > 0) {
-                throw SyntaxErr("lazy import not allowed inside functions", ln);
+                throw SyntaxErr(i"{$ what $} not allowed inside functions", ln);
             }
             if (this.classDepth > 0) {
-                throw SyntaxErr("lazy import not allowed inside classes", ln);
+                throw SyntaxErr(i"{$ what $} not allowed inside classes", ln);
             }
             if (this.tryDepth > 0) {
-                throw SyntaxErr("lazy import not allowed inside try/except blocks", ln);
+                throw SyntaxErr(i"{$ what $} not allowed inside try/except blocks", ln);
             }
             let inner = this.parseSmall();
             match inner {
@@ -1031,27 +1320,40 @@ pub class Parser {
                 },
                 _ => {},
             }
-            return Stmt.LazyImport(stmt_ = inner, line_ = ln);
+            return Stmt.LazyImport(stmt_ = inner, line_ = this.span(s0));
         }
         if (this.acceptKw("pass")) { return Stmt.Pass(line_ = ln); }
-        if (this.acceptKw("break")) { return Stmt.Break(line_ = ln); }
-        if (this.acceptKw("continue")) { return Stmt.Continue(line_ = ln); }
+        if (this.acceptKw("break")) {
+            if (this.loopDepth == 0) {
+                throw SyntaxErr("'break' outside loop", ln);
+            }
+            return Stmt.Break(line_ = ln);
+        }
+        if (this.acceptKw("continue")) {
+            if (this.loopDepth == 0) {
+                throw SyntaxErr("'continue' not properly in loop", ln);
+            }
+            return Stmt.Continue(line_ = ln);
+        }
         if (this.acceptKw("return")) {
+            if (this.quals.len() == 0 or !this.quals[this.quals.len() - 1].endsWith(".<locals>")) {
+                throw SyntaxErr("'return' outside function", ln);
+            }
             if (this.kind() == TK_NEWLINE or this.kind() == TK_EOF or this.at(";")) {
                 return Stmt.Return(value_ = None, line_ = ln);
             }
-            return Stmt.Return(value_ = Some(this.parseTestlistStar()), line_ = ln);
+            return Stmt.Return(value_ = Some(this.parseStarExprs()), line_ = ln);
         }
         if (this.acceptKw("raise")) {
             if (this.kind() == TK_NEWLINE or this.kind() == TK_EOF or this.at(";")) {
-                return Stmt.Raise(exc_ = None, cause_ = None, line_ = ln);
+                return Stmt.Raise(exc_ = None, cause_ = None, line_ = this.span(s0));
             }
             let exc = this.parseTest();
             if (this.acceptKw("from")) {
                 let cause = this.parseTest();
-                return Stmt.Raise(exc_ = Some(exc), cause_ = Some(cause), line_ = ln);
+                return Stmt.Raise(exc_ = Some(exc), cause_ = Some(cause), line_ = this.span(s0));
             }
-            return Stmt.Raise(exc_ = Some(exc), cause_ = None, line_ = ln);
+            return Stmt.Raise(exc_ = Some(exc), cause_ = None, line_ = this.span(s0));
         }
         if (this.acceptKw("global")) {
             return Stmt.Global(names_ = this.parseNameList(), line_ = ln);
@@ -1067,15 +1369,21 @@ pub class Parser {
                 }
                 targets.push(this.parseExprOrStar());
             }
-            return Stmt.Delete(targets_ = targets, line_ = ln);
+            for (t in targets) {
+                checkDelTarget(t, ln);
+            }
+            return Stmt.Delete(targets_ = targets, line_ = this.span(s0));
         }
         if (this.acceptKw("assert")) {
+            # The statement's position is its test's, as in CPython.
+            let st = this.p;
             let test = this.parseTest();
+            let tsp = this.exprSpan(st, test);
             if (this.accept(",")) {
                 let msg = this.parseTest();
-                return Stmt.Assert(test_ = test, msg_ = Some(msg), line_ = ln);
+                return Stmt.Assert(test_ = test, msg_ = Some(msg), line_ = tsp);
             }
-            return Stmt.Assert(test_ = test, msg_ = None, line_ = ln);
+            return Stmt.Assert(test_ = test, msg_ = None, line_ = tsp);
         }
         if (this.acceptKw("import")) {
             var names: list[ImportName] = [];
@@ -1092,7 +1400,7 @@ pub class Parser {
                     break;
                 }
             }
-            return Stmt.Import(names_ = names, line_ = ln);
+            return Stmt.Import(names_ = names, line_ = this.span(s0));
         }
         if (this.acceptKw("from")) {
             var level = 0;
@@ -1108,7 +1416,7 @@ pub class Parser {
             var names: list[ImportName] = [];
             if (this.accept("*")) {
                 names.push(ImportName.N(name_ = "*", asname_ = ""));
-                return Stmt.ImportFrom(module_ = module, names_ = names, level_ = level, line_ = ln);
+                return Stmt.ImportFrom(module_ = module, names_ = names, level_ = level, line_ = this.span(s0));
             }
             let paren = this.accept("(");
             while (true) {
@@ -1128,36 +1436,69 @@ pub class Parser {
             if (paren) {
                 this.expect(")");
             }
-            return Stmt.ImportFrom(module_ = module, names_ = names, level_ = level, line_ = ln);
+            if (module == "__future__" and level == 0) {
+                for (n in names) {
+                    match n {
+                        ImportName.N(fname, _) => {
+                            if (fname == "annotations") {
+                                this.futureAnn = true;
+                            }
+                        },
+                    }
+                }
+            }
+            return Stmt.ImportFrom(module_ = module, names_ = names, level_ = level, line_ = this.span(s0));
         }
         return this.parseExprStatement();
     }
 
     modifier func parseExprStatement(): Stmt {
         let ln = this.line();
-        let first = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
+        let s0 = this.p;
+        let first = if (this.atKw("yield")) { this.parseYield() } else { this.parseStarExprs() };
+        let firstSpan = this.span(s0);
         if (this.at(":")) {
+            match first {
+                Expr.TupleLit(_) => { throw SyntaxErr("only single target (not tuple) can be annotated", ln); },
+                Expr.ListLit(_) => { throw SyntaxErr("only single target (not list) can be annotated", ln); },
+                _ => {},
+            }
             this.advance();
             let ann = this.parseTest();
+            checkAnnotation(ann, ln);
             this.checkTarget(first, ln);
-            if (this.accept("=")) {
-                let value = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
-                return Stmt.AnnAssign(target_ = first, ann_ = ann, value_ = Some(value), line_ = ln);
+            match first {
+                Expr.Attribute(_, aname, _) => {
+                    if (aname == "__debug__") {
+                        throw SyntaxErr("cannot assign to __debug__", ln);
+                    }
+                },
+                _ => {},
             }
-            return Stmt.AnnAssign(target_ = first, ann_ = ann, value_ = None, line_ = ln);
+            if (this.accept("=")) {
+                let value = if (this.atKw("yield")) { this.parseYield() } else { this.parseStarExprs() };
+                return Stmt.AnnAssign(target_ = first, ann_ = ann, value_ = Some(value), line_ = this.span(s0));
+            }
+            return Stmt.AnnAssign(target_ = first, ann_ = ann, value_ = None, line_ = this.span(s0));
         }
         let aug = this.augOp();
         if (aug != 0) {
             this.advance();
+            match first {
+                Expr.Name(_, _) => {},
+                Expr.Attribute(_, _, _) => {},
+                Expr.Subscript(_, _, _) => {},
+                _ => { throw SyntaxErr("illegal expression for augmented assignment", ln); },
+            }
             this.checkTarget(first, ln);
-            let value = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
-            return Stmt.AugAssign(target_ = first, op_ = aug, value_ = value, line_ = ln);
+            let value = if (this.atKw("yield")) { this.parseYield() } else { this.parseStarExprs() };
+            return Stmt.AugAssign(target_ = first, op_ = aug, value_ = value, line_ = this.span(s0));
         }
         if (this.at("=")) {
             var targets: list[Expr] = [first];
             var value = first;
             while (this.accept("=")) {
-                let next = if (this.atKw("yield")) { this.parseYield() } else { this.parseTestlistStar() };
+                let next = if (this.atKw("yield")) { this.parseYield() } else { this.parseStarExprs() };
                 if (this.at("=")) {
                     targets.push(next);
                 } else {
@@ -1167,9 +1508,17 @@ pub class Parser {
             for (t in targets) {
                 this.checkTarget(t, ln);
             }
-            return Stmt.Assign(targets_ = targets, value_ = value, line_ = ln);
+            # An unpacking assignment's position is its target's, where
+            # CPython reports a wrong number of values.
+            let unpacks = match first {
+                Expr.TupleLit(_) => true,
+                Expr.ListLit(_) => true,
+                _ => false,
+            };
+            let asp = if (unpacks) { firstSpan } else { this.span(s0) };
+            return Stmt.Assign(targets_ = targets, value_ = value, line_ = asp);
         }
-        return Stmt.ExprS(e_ = first, line_ = ln);
+        return Stmt.ExprS(e_ = first, line_ = this.span(s0));
     }
 
     func augOp(): int {
@@ -1369,6 +1718,9 @@ pub class Parser {
             var rest = "";
             while (!this.at("}")) {
                 if (this.accept("**")) {
+                    if (this.tok().text == "_") {
+                        throw SyntaxErr("invalid syntax", this.line());
+                    }
                     rest = this.mangle(this.expectName());
                     this.accept(",");
                     break;
@@ -1384,7 +1736,8 @@ pub class Parser {
             this.expect("}");
             return Pattern.PMap(keys_ = keys, vals_ = vals, rest_ = rest);
         }
-        if (t.kind == TK_INT or t.kind == TK_FLOAT or t.kind == TK_IMAG or t.kind == TK_STRING or this.at("-")) {
+        if (t.kind == TK_INT or t.kind == TK_FLOAT or t.kind == TK_IMAG or t.kind == TK_STRING or t.kind == TK_BYTES
+            or this.at("-") or this.at("+")) {
             return Pattern.PLit(e_ = this.parseArith(), ident_ = false);
         }
         if (t.kind == TK_NAME) {
@@ -1452,7 +1805,9 @@ pub class Parser {
         this.advance();
         let test = this.parseNamedTest();
         this.expect(":");
+        this.loopDepth += 1;
         let body = this.parseSuite();
+        this.loopDepth -= 1;
         var orelse: list[Stmt] = [];
         if (this.acceptKw("else")) {
             this.expect(":");
@@ -1462,14 +1817,20 @@ pub class Parser {
     }
 
     modifier func parseFor(isAsync: bool): Stmt {
-        let ln = this.line();
+        let ln0 = this.line();
         this.advance();
         let target = this.parseTargetList();
-        this.checkTarget(target, ln);
+        this.checkTarget(target, ln0);
         this.expectKw("in");
-        let iter = this.parseTestlistStar();
+        let si = this.p;
+        let iter = this.parseStarExprs();
+        # The loop's position is its iterable's, where CPython places the
+        # GET_ITER and FOR_ITER instructions (PEP 657).
+        let ln = this.span(si);
         this.expect(":");
+        this.loopDepth += 1;
         let body = this.parseSuite();
+        this.loopDepth -= 1;
         var orelse: list[Stmt] = [];
         if (this.acceptKw("else")) {
             this.expect(":");
@@ -1498,6 +1859,7 @@ pub class Parser {
         var sawPlain = false;
         while (this.atKw("except")) {
             let hln = this.line();
+            let hs = this.p;
             this.advance();
             # except* (PEP 654): the handler's type is wrapped in Expr.Starred,
             # which marks the clause for the interpreter (isStarHandlers).
@@ -1543,7 +1905,7 @@ pub class Parser {
                 checkStarBody(hbody, false);
                 typ = Some(Expr.Starred(value_ = typ.unwrap()));
             }
-            handlers.push(Handler.H(typ_ = typ, name_ = name, body_ = hbody, line_ = hln));
+            handlers.push(Handler.H(typ_ = typ, name_ = name, body_ = hbody, line_ = this.handlerSpan(hs)));
         }
         var orelse: list[Stmt] = [];
         if (this.acceptKw("else")) {
@@ -1562,9 +1924,17 @@ pub class Parser {
     }
 
     modifier func parseWithItem(ln: int): WithItem {
+        let s0 = this.p;
         let ctx = this.parseTest();
+        if (this.withSpan == 0) {
+            this.withSpan = this.span(s0);
+        }
         var target: Option[Expr] = None;
         if (this.acceptKw("as")) {
+            if (this.at("*")) {
+                # (CPython's compiler error: its grammar takes a starred target.)
+                throw SyntaxErr("starred assignment target must be in a list or tuple", ln);
+            }
             let t = this.parseTargetAtom();
             this.checkTarget(t, ln);
             target = Some(t);
@@ -1599,20 +1969,25 @@ pub class Parser {
     }
 
     modifier func parseWith(isAsync: bool): Stmt {
-        let ln = this.line();
+        let ln0 = this.line();
         this.advance();
         var items: list[WithItem] = [];
+        this.withSpan = 0;
         if (this.at("(")) {
-            items = this.parseParenWithItems(ln);
+            items = this.parseParenWithItems(ln0);
         }
         if (items.len() == 0) {
+            this.withSpan = 0;
             while (true) {
-                items.push(this.parseWithItem(ln));
+                items.push(this.parseWithItem(ln0));
                 if (!this.accept(",")) {
                     break;
                 }
             }
         }
+        # The statement's position is its first context expression's,
+        # where CPython reports __enter__ and __exit__ (PEP 657).
+        let ln = if (this.withSpan != 0) { this.withSpan } else { ln0 };
         this.expect(":");
         let body = this.parseSuite();
         if (isAsync) {
@@ -1655,6 +2030,7 @@ pub class Parser {
         this.expect(")");
         if (this.accept("->")) {
             let ret = this.parseTest();
+            checkAnnotation(ret, this.line());
             this.annNames.push("return");
             this.annExprs.push(ret);
         }
@@ -1663,7 +2039,10 @@ pub class Parser {
         this.expect(":");
         this.funcDepth += 1;
         this.quals.push(name + ".<locals>");
+        let outerLoops = this.loopDepth;
+        this.loopDepth = 0;
         let body = withCleanDoc(this.parseSuite());
+        this.loopDepth = outerLoops;
         let popped = this.quals.pop();
         this.funcDepth -= 1;
         # A generic def's defaults are evaluated outside its annotation scope
@@ -1692,6 +2071,9 @@ pub class Parser {
         var fd = makeFuncDef(name, inner, body, false, ln);
         if (annNames.len() > 0) {
             safe { fd.setAnnotations(annNames, annExprs); }
+        }
+        if (this.futureAnn) {
+            safe { fd.setFutureAnn(true); }
         }
         if (isAsync) {
             safe { fd.setAsync(true); }
@@ -1786,6 +2168,8 @@ pub class Parser {
         let tps = this.parseTypeParams();
         this.expect("=");
         let value = this.parseTest();
+        checkTypeParams(tps);
+        checkScopeExpr(value, "a type alias", ln);
         var parts = this.quals;
         parts.push(name);
         let qualname = parts.join(".");
@@ -1809,8 +2193,20 @@ pub class Parser {
         var kwonly = false;
         var sawDefault = false;
         var posOnly = 0;
+        var sawSlash = false;
+        var sawStar = false;
         while (!this.at(closer)) {
             if (this.accept("/")) {
+                if (sawSlash) {
+                    throw SyntaxErr("/ may appear only once", this.line());
+                }
+                if (sawStar) {
+                    throw SyntaxErr("/ must be ahead of *", this.line());
+                }
+                if (params.len() == 0) {
+                    throw SyntaxErr("at least one parameter must precede /", this.line());
+                }
+                sawSlash = true;
                 posOnly = params.len();
                 if (!this.accept(",")) {
                     break;
@@ -1822,6 +2218,7 @@ pub class Parser {
                 if (annotations and this.accept(":")) {
                     let annx = this.parseTest();
                     this.annNames.push(name);
+                    checkAnnotation(annx, this.line());
                     this.annExprs.push(annx);
                 }
                 params.push(Param.P(name_ = name, dflt_ = None, kind_ = PARAM_DSTAR));
@@ -1829,9 +2226,16 @@ pub class Parser {
                 break;
             }
             if (this.accept("*")) {
+                if (sawStar) {
+                    throw SyntaxErr("* may appear only once", this.line());
+                }
+                sawStar = true;
                 kwonly = true;
                 if (this.at(",")) {
                     this.advance();
+                    if (this.at("**") or this.at(closer)) {
+                        throw SyntaxErr("named parameters must follow bare *", this.line());
+                    }
                     continue;
                 }
                 let name = this.mangle(this.expectName());
@@ -1844,6 +2248,7 @@ pub class Parser {
                     let base = this.parseTest();
                     let annx = if (starred) { typingCall("_unpack", [base], this.line()) } else { base };
                     this.annNames.push(name);
+                    checkAnnotation(annx, this.line());
                     this.annExprs.push(annx);
                 }
                 params.push(Param.P(name_ = name, dflt_ = None, kind_ = PARAM_STAR));
@@ -1854,12 +2259,13 @@ pub class Parser {
             }
             let name = this.mangle(this.expectName());
             if (seen.contains(name)) {
-                throw SyntaxErr(i"duplicate argument '{$ name $}' in function definition", this.line());
+                throw SyntaxErr(i"duplicate parameter '{$ name $}' in function definition", this.line());
             }
             seen.add(name);
             if (annotations and this.accept(":")) {
                 let annx = this.parseTest();
                 this.annNames.push(name);
+                checkAnnotation(annx, this.line());
                 this.annExprs.push(annx);
             }
             var dflt: Option[Expr] = None;
@@ -1886,6 +2292,9 @@ pub class Parser {
         var bases: list[Expr] = [];
         var keywords: list[Arg] = [];
         if (this.accept("(")) {
+            # (A class's bases are no call: not even a sole bare generator
+            # expression.)
+            this.bareGenOk = false;
             for (a in this.parseArgList()) {
                 match a {
                     Arg.Pos(e) => { bases.push(e); },
@@ -1904,7 +2313,10 @@ pub class Parser {
         this.classDepth += 1;
         this.quals.push(name);
         this.mangleClasses.push(name);
+        let outerLoops = this.loopDepth;
+        this.loopDepth = 0;
         let body = withCleanDoc(this.parseSuite());
+        this.loopDepth = outerLoops;
         let mpopped = this.mangleClasses.pop();
         let popped = this.quals.pop();
         this.classDepth -= 1;
@@ -1914,6 +2326,10 @@ pub class Parser {
         }
         # class C[T](...): the annotation scope makes T, then the class, with
         # Generic[T] after its bases and __type_params__ in its namespace.
+        checkTypeParams(tps);
+        for (b in bases) {
+            checkScopeExpr(b, "the definition of a generic", ln);
+        }
         let tpName = Expr.Name(id_ = ".type_params", line_ = ln);
         var cbody: list[Stmt] = [];
         var k = 0;
@@ -1989,6 +2405,31 @@ pub class Parser {
             or this.at(";") or this.augOp() != 0 or this.atKw("in");
     }
 
+    ## star_expressions: as parseTestlistStar, without a bare assignment
+    ## expression (a statement, an assignment's value, return, yield, a for
+    ## loop's iterable), as in CPython's grammar.
+    modifier func parseStarExprs(): Expr {
+        let first = this.parseStarExpr();
+        if (!this.at(",")) {
+            return first;
+        }
+        var elts: list[Expr] = [first];
+        while (this.accept(",")) {
+            if (this.endsList()) {
+                break;
+            }
+            elts.push(this.parseStarExpr());
+        }
+        return Expr.TupleLit(elts_ = elts);
+    }
+
+    modifier func parseStarExpr(): Expr {
+        if (this.accept("*")) {
+            return Expr.Starred(value_ = this.parseExpr());
+        }
+        return this.parseTest();
+    }
+
     modifier func parseTestOrStar(): Expr {
         if (this.accept("*")) {
             return Expr.Starred(value_ = this.parseExpr());
@@ -2033,16 +2474,17 @@ pub class Parser {
             or this.at("}") or this.at(";") or this.at("=")) {
             return Expr.Yield(value_ = None, line_ = ln);
         }
-        return Expr.Yield(value_ = Some(this.parseTestlistStar()), line_ = ln);
+        return Expr.Yield(value_ = Some(this.parseStarExprs()), line_ = ln);
     }
 
     modifier func parseNamedTest(): Expr {
         let t = this.tok();
         if (t.kind == TK_NAME and this.atNext(":=") and !this.keywords.contains(t.text)) {
+            let ln = this.line();
             this.advance();
             this.advance();
             let value = this.parseTest();
-            return Expr.NamedExpr(name_ = this.mangle(t.text), value_ = value);
+            return Expr.NamedExpr(name_ = this.mangle(t.text), value_ = value, line_ = ln);
         }
         return this.parseTest();
     }
@@ -2109,9 +2551,10 @@ pub class Parser {
 
     modifier func parseNot(): Expr {
         if (this.atKw("not")) {
-            let ln = this.line();
+            let s0 = this.p;
             this.advance();
-            return Expr.UnaryOp(op_ = UOP_NOT, operand_ = this.parseNot(), line_ = ln);
+            let operand = this.parseNot();
+            return Expr.UnaryOp(op_ = UOP_NOT, operand_ = operand, line_ = this.span(s0));
         }
         return this.parseComparison();
     }
@@ -2158,7 +2601,7 @@ pub class Parser {
     }
 
     modifier func parseComparison(): Expr {
-        let ln = this.line();
+        let s0 = this.p;
         let left = this.parseExpr();
         var ops: list[int] = [];
         var rights: list[Expr] = [];
@@ -2173,67 +2616,68 @@ pub class Parser {
         if (ops.len() == 0) {
             return left;
         }
-        return Expr.Compare(left_ = left, ops_ = ops, rights_ = rights, line_ = ln);
+        return Expr.Compare(left_ = left, ops_ = ops, rights_ = rights, line_ = this.span(s0));
     }
 
     pub modifier func parseExpr(): Expr {
+        let s0 = this.p;
         var left = this.parseXor();
         while (this.at("|")) {
-            let ln = this.line();
             this.advance();
             let right = this.parseXor();
-            left = Expr.BinOp(op_ = OP_BITOR, left_ = left, right_ = right, line_ = ln);
+            left = Expr.BinOp(op_ = OP_BITOR, left_ = left, right_ = right, line_ = this.span(s0));
         }
         return left;
     }
 
     modifier func parseXor(): Expr {
+        let s0 = this.p;
         var left = this.parseBitAnd();
         while (this.at("^")) {
-            let ln = this.line();
             this.advance();
             let right = this.parseBitAnd();
-            left = Expr.BinOp(op_ = OP_BITXOR, left_ = left, right_ = right, line_ = ln);
+            left = Expr.BinOp(op_ = OP_BITXOR, left_ = left, right_ = right, line_ = this.span(s0));
         }
         return left;
     }
 
     modifier func parseBitAnd(): Expr {
+        let s0 = this.p;
         var left = this.parseShift();
         while (this.at("&")) {
-            let ln = this.line();
             this.advance();
             let right = this.parseShift();
-            left = Expr.BinOp(op_ = OP_BITAND, left_ = left, right_ = right, line_ = ln);
+            left = Expr.BinOp(op_ = OP_BITAND, left_ = left, right_ = right, line_ = this.span(s0));
         }
         return left;
     }
 
     modifier func parseShift(): Expr {
+        let s0 = this.p;
         var left = this.parseArith();
         while (this.at("<<") or this.at(">>")) {
-            let ln = this.line();
             let op = if (this.at("<<")) { OP_LSHIFT } else { OP_RSHIFT };
             this.advance();
             let right = this.parseArith();
-            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = ln);
+            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = this.span(s0));
         }
         return left;
     }
 
     modifier func parseArith(): Expr {
+        let s0 = this.p;
         var left = this.parseTerm();
         while (this.at("+") or this.at("-")) {
-            let ln = this.line();
             let op = if (this.at("+")) { OP_ADD } else { OP_SUB };
             this.advance();
             let right = this.parseTerm();
-            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = ln);
+            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = this.span(s0));
         }
         return left;
     }
 
     modifier func parseTerm(): Expr {
+        let s0 = this.p;
         var left = this.parseFactor();
         while (true) {
             let op = if (this.at("*")) { OP_MUL } else if (this.at("/")) { OP_DIV }
@@ -2242,36 +2686,38 @@ pub class Parser {
             if (op == 0) {
                 break;
             }
-            let ln = this.line();
             this.advance();
             let right = this.parseFactor();
-            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = ln);
+            left = Expr.BinOp(op_ = op, left_ = left, right_ = right, line_ = this.span(s0));
         }
         return left;
     }
 
     modifier func parseFactor(): Expr {
-        let ln = this.line();
+        let s0 = this.p;
         if (this.accept("-")) {
             let operand = this.parseFactor();
             # Fold negative literals so -9223372036854775808 and -1 stay simple.
             match operand {
                 Expr.IntLit(v) => { return Expr.IntLit(v_ = 0 - v); },
                 Expr.FloatLit(f) => { return Expr.FloatLit(f_ = -f); },
-                _ => { return Expr.UnaryOp(op_ = UOP_NEG, operand_ = operand, line_ = ln); },
+                _ => { return Expr.UnaryOp(op_ = UOP_NEG, operand_ = operand, line_ = this.span(s0)); },
             }
         }
         if (this.accept("+")) {
-            return Expr.UnaryOp(op_ = UOP_POS, operand_ = this.parseFactor(), line_ = ln);
+            let operand = this.parseFactor();
+            return Expr.UnaryOp(op_ = UOP_POS, operand_ = operand, line_ = this.span(s0));
         }
         if (this.accept("~")) {
-            return Expr.UnaryOp(op_ = UOP_INVERT, operand_ = this.parseFactor(), line_ = ln);
+            let operand = this.parseFactor();
+            return Expr.UnaryOp(op_ = UOP_INVERT, operand_ = operand, line_ = this.span(s0));
         }
         return this.parsePower();
     }
 
     modifier func parsePower(): Expr {
         let ln = this.line();
+        let s0 = this.p;
         if (this.atKw("await")) {
             # power: await_primary ['**' factor]
             this.advance();
@@ -2279,33 +2725,33 @@ pub class Parser {
             let aw = Expr.Await(value_ = operand, line_ = ln);
             if (this.accept("**")) {
                 let exp1 = this.parseFactor();
-                return Expr.BinOp(op_ = OP_POW, left_ = aw, right_ = exp1, line_ = ln);
+                return Expr.BinOp(op_ = OP_POW, left_ = aw, right_ = exp1, line_ = this.span(s0));
             }
             return aw;
         }
         let base = this.parseAtomExpr();
         if (this.accept("**")) {
             let exp = this.parseFactor();
-            return Expr.BinOp(op_ = OP_POW, left_ = base, right_ = exp, line_ = ln);
+            return Expr.BinOp(op_ = OP_POW, left_ = base, right_ = exp, line_ = this.span(s0));
         }
         return base;
     }
 
     modifier func parseAtomExpr(): Expr {
+        let s0 = this.p;
         var e = this.parseAtom();
         while (true) {
-            let ln = this.line();
             if (this.accept("(")) {
                 let args = this.parseArgList();
                 this.expect(")");
-                e = Expr.Call(callee_ = e, args_ = args, line_ = ln);
+                e = Expr.Call(callee_ = e, args_ = args, line_ = this.span(s0));
             } else if (this.accept("[")) {
                 let index = this.parseSubscriptList();
                 this.expect("]");
-                e = Expr.Subscript(obj_ = e, index_ = index, line_ = ln);
+                e = Expr.Subscript(obj_ = e, index_ = index, line_ = this.span(s0));
             } else if (this.accept(".")) {
                 let name = this.mangle(this.expectName());
-                e = Expr.Attribute(obj_ = e, name_ = name, line_ = ln);
+                e = Expr.Attribute(obj_ = e, name_ = name, line_ = this.span(s0));
             } else {
                 break;
             }
@@ -2314,23 +2760,58 @@ pub class Parser {
     }
 
     modifier func parseArgList(): list[Arg] {
+        let genOk = this.bareGenOk;
+        this.bareGenOk = true;
         var args: list[Arg] = [];
+        # A positional argument may not follow a keyword argument, nor `*x`
+        # follow `**x` (the AST parser gives CPython's error).
+        var sawKw = false;
+        var sawDStar = false;
         while (!this.at(")")) {
             if (this.accept("**")) {
+                sawDStar = true;
                 args.push(Arg.DStar(e_ = this.parseTest()));
             } else if (this.accept("*")) {
-                args.push(Arg.Star(e_ = this.parseTest()));
+                if (sawDStar) {
+                    throw SyntaxErr("iterable argument unpacking follows keyword argument unpacking", this.line());
+                }
+                let ln = this.line();
+                let se = this.parseTest();
+                if (this.atCompFor()) {
+                    # PEP 798: f(*a for a in b), a sole argument.
+                    let first = args.len() == 0;
+                    let gens = this.parseCompFor();
+                    if (!first or !this.at(")") or !genOk) {
+                        throw SyntaxErr("Generator expression must be parenthesized", ln);
+                    }
+                    args.push(Arg.Pos(e_ = Expr.Comp(kind_ = COMP_GEN, elt_ = Expr.Starred(value_ = se), value_ = None, gens_ = gens, line_ = ln)));
+                } else {
+                    args.push(Arg.Star(e_ = se));
+                }
             } else {
                 let t = this.tok();
                 if (t.kind == TK_NAME and this.atNext("=") and !this.keywords.contains(t.text)) {
                     this.advance();
                     this.advance();
+                    sawKw = true;
                     args.push(Arg.Kw(name_ = t.text, e_ = this.parseTest()));
                 } else {
                     let ln = this.line();
+                    if (sawDStar) {
+                        throw SyntaxErr("positional argument follows keyword argument unpacking", ln);
+                    }
+                    if (sawKw) {
+                        throw SyntaxErr("positional argument follows keyword argument", ln);
+                    }
                     let e = this.parseNamedTest();
                     if (this.atCompFor()) {
+                        let first = args.len() == 0;
                         let gens = this.parseCompFor();
+                        if (!first or !this.at(")") or !genOk) {
+                            # Only a sole argument may be a bare generator
+                            # expression.
+                            throw SyntaxErr("Generator expression must be parenthesized", ln);
+                        }
                         args.push(Arg.Pos(e_ = Expr.Comp(kind_ = COMP_GEN, elt_ = e, value_ = None, gens_ = gens, line_ = ln)));
                     } else {
                         args.push(Arg.Pos(e_ = e));
@@ -2347,6 +2828,12 @@ pub class Parser {
     modifier func parseSubscriptList(): Expr {
         let first = this.parseSubscript();
         if (!this.at(",")) {
+            # x[*a] is x[(*a,)], as in CPython's grammar (slices: a lone
+            # starred expression is a one-element tuple).
+            match first {
+                Expr.Starred(_) => { return Expr.TupleLit(elts_ = [first]); },
+                _ => {},
+            }
             return first;
         }
         var elts: list[Expr] = [first];
@@ -2362,9 +2849,18 @@ pub class Parser {
     modifier func parseSubscript(): Expr {
         var lower: Option[Expr] = None;
         if (!this.at(":")) {
+            let bareNamed = this.kind() == TK_NAME and this.atNext(":=");
             let e = this.parseTestOrStar();
             if (!this.at(":")) {
                 return e;
+            }
+            var isStar = false;
+            match e {
+                Expr.Starred(_) => { isStar = true; },
+                _ => {},
+            }
+            if (isStar or bareNamed) {
+                throw SyntaxErr("invalid syntax", this.line());
             }
             lower = Some(e);
         }
@@ -2424,7 +2920,7 @@ pub class Parser {
                 throw SyntaxErr(i"invalid syntax: unexpected keyword '{$ t.text $}'", ln);
             }
             this.advance();
-            return Expr.Name(id_ = this.mangle(t.text), line_ = ln);
+            return Expr.Name(id_ = this.mangle(t.text), line_ = this.span(this.p - 1));
         }
         if (t.kind == TK_INT) {
             this.advance();
@@ -2453,6 +2949,18 @@ pub class Parser {
                 let y = this.parseYield();
                 this.expect(")");
                 return y;
+            }
+            if (this.at("*")) {
+                # PEP 798: a generator's element is '*' expression.
+                let save = this.p;
+                this.advance();
+                let sv = this.parseTest();
+                if (this.atCompFor()) {
+                    let gens = this.parseCompFor();
+                    this.expect(")");
+                    return Expr.Comp(kind_ = COMP_GEN, elt_ = Expr.Starred(value_ = sv), value_ = None, gens_ = gens, line_ = ln);
+                }
+                this.p = save;
             }
             let first = this.parseTestOrStar();
             if (this.atCompFor()) {
@@ -2509,10 +3017,37 @@ pub class Parser {
             return Expr.DictLit(items_ = []);
         }
         if (this.accept("**")) {
-            let first = this.parseExpr();
+            let save = this.p;
+            var first = this.parseExpr();
+            if (this.atKw("if")) {
+                # A dict comprehension's element is '**' expression (PEP
+                # 798): {**a if c else b for ...}; a display's is not.
+                this.p = save;
+                first = this.parseTest();
+                if (!this.atCompFor()) {
+                    throw SyntaxErr("invalid syntax", ln);
+                }
+            }
+            if (this.atCompFor()) {
+                # PEP 798: {**d for d in ds} (no value: d is unpacked).
+                let gens = this.parseCompFor();
+                this.expect("}");
+                return Expr.Comp(kind_ = COMP_DICT, elt_ = first, value_ = None, gens_ = gens, line_ = ln);
+            }
             return this.parseDictRest(DictItem.Splat(e_ = first));
         }
+        # A dict key is no bare assignment expression ({(y := 1): 2} is),
+        # nor a starred one.
+        let bareNamed = this.kind() == TK_NAME and this.atNext(":=");
         let first = this.parseTestOrStar();
+        var starredKey = false;
+        match first {
+            Expr.Starred(_) => { starredKey = true; },
+            _ => {},
+        }
+        if ((bareNamed or starredKey) and this.at(":")) {
+            throw SyntaxErr("invalid syntax", ln);
+        }
         if (this.accept(":")) {
             let value = this.parseTest();
             if (this.atCompFor()) {
@@ -2749,6 +3284,47 @@ func templateCall(parts: list[Expr], texts: list[string], ln: int): Expr {
     return Expr.Call(callee_ = hook, args_ = args, line_ = ln);
 }
 
+## The characters s to e of an f-string field without its comments (a `#`
+## outside a string, to the end of its line), as CPython keeps a field's
+## text.
+func withoutComments(chars: Chars, s: int, e: int): string {
+    var out: list[string] = [];
+    var i = s;
+    while (i < e) {
+        let c = chars.cs[i];
+        if (c == "'" or c == "\"") {
+            var end = skipStringLiteral(chars, i, stringPrefixAt(chars, i));
+            if (end < 0 or end > e) {
+                end = e;
+            }
+            while (i < end) {
+                out.push(chars.cs[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if (c == "#") {
+            while (i < e and chars.cs[i] != "\n") {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    let r: string = out.join("");
+    return r;
+}
+
+## text without the spaces and line continuations at its end.
+func trimCodeEnd(text: string): string {
+    var t = text.trim_end();
+    while (t.ends_with("\\")) {
+        t = t.slice(0, t.len() - 1).trim_end();
+    }
+    return t;
+}
+
 ## parseFString, with the source text of each replacement field's
 ## expression (the text before a self-documenting `=`), for t-strings.
 pub func parseFStringText(body: string, raw: bool, line: int, cls: string): (list[Expr], list[string]) {
@@ -2773,6 +3349,25 @@ pub func parseFStringText(body: string, raw: bool, line: int, cls: string): (lis
         if (c == "}") {
             throw SyntaxErr("f-string: single '}' is not allowed", line);
         }
+        if (c == "\\" and !raw and i + 1 < cs.len()) {
+            # An escaped backslash, and a \N{name} escape, whose braces
+            # are no replacement field, stay literal text for
+            # decodeEscapes.
+            var k = i + 2;
+            if (cs[i + 1] == "N" and k < cs.len() and cs[k] == "{") {
+                while (k < cs.len() and cs[k] != "}") {
+                    k += 1;
+                }
+                k = if (k < cs.len()) { k + 1 } else { k };
+            } else if (cs[i + 1] != "\\") {
+                k = i + 1;
+            }
+            while (i < k) {
+                lit.push(cs[i]);
+                i += 1;
+            }
+            continue;
+        }
         if (c != "{") {
             lit.push(c);
             i += 1;
@@ -2787,10 +3382,12 @@ pub func parseFStringText(body: string, raw: bool, line: int, cls: string): (lis
         if (exprEnd >= cs.len()) {
             throw SyntaxErr("f-string: expecting '}'", line);
         }
-        var exprText: string = cs.slice(exprStart, exprEnd).join("");
+        # The field's text without its comments; a self-documenting `=` may
+        # be followed by spaces and line continuations.
+        var exprText = withoutComments(chars, exprStart, exprEnd);
         var conv = "";
         var selfDoc = false;
-        let trimmed = exprText.trim_end();
+        let trimmed = trimCodeEnd(exprText);
         if (trimmed.ends_with("=") and !trimmed.ends_with("==") and !trimmed.ends_with("!=")
             and !trimmed.ends_with("<=") and !trimmed.ends_with(">=")) {
             selfDoc = true;
@@ -2803,15 +3400,21 @@ pub func parseFStringText(body: string, raw: bool, line: int, cls: string): (lis
         }
         let value = parseFieldExpression(exprText, line, cls);
         var j = exprEnd;
+        var explicitConv = false;
         if (cs[j] == "!") {
             if (j + 1 >= cs.len()) {
                 throw SyntaxErr("f-string: expecting '}'", line);
             }
+            explicitConv = true;
             conv = cs[j + 1];
             if (conv != "r" and conv != "s" and conv != "a") {
                 throw SyntaxErr("f-string: invalid conversion character: expected 's', 'r', or 'a'", line);
             }
             j += 2;
+            # Whitespace may follow the conversion.
+            while (j < cs.len() and (cs[j] == " " or cs[j] == "\t" or cs[j] == "\n")) {
+                j += 1;
+            }
         }
         var spec: Option[Expr] = None;
         if (j < cs.len() and cs[j] == ":") {
@@ -2822,7 +3425,7 @@ pub func parseFStringText(body: string, raw: bool, line: int, cls: string): (lis
             }
             let specBody = cs.slice(j + 1, k).join("");
             spec = Some(Expr.FString(parts_ = parseFString(specBody, raw, line, cls)));
-            if (selfDoc) {
+            if (selfDoc and !explicitConv) {
                 conv = "";
             }
             j = k;
@@ -2926,6 +3529,7 @@ pub class NameUses {
                 this.paramDefaults(fd.params);
                 let (_, free, _) = scopeVarsOf(fd, this.outer);
                 this.addNested(free);
+                this.annotationUses(fd);
             },
             Stmt.ClassDefS(cd, decorators, _) => {
                 this.exprs(decorators);
@@ -2942,15 +3546,24 @@ pub class NameUses {
                 # from the enclosing functions.
                 let cw = NameUses(this.outer);
                 cw.stmts(cd.body);
+                for (cs in cd.body) {
+                    match cs {
+                        Stmt.AnnAssign(_, ann, _, _) => { cw.expr(ann); },
+                        _ => {},
+                    }
+                }
                 let an = Analyzer();
                 an.stmts(cd.body);
                 for (n in cw.direct) {
-                    if (!an.assigned.contains(n)) {
+                    if (!an.assigned.contains(n) and n != "__class__") {
                         this.nested.add(n);
                     }
                 }
                 for (n in cw.nested) {
-                    this.nested.add(n);
+                    # The class gives its own methods their __class__.
+                    if (n != "__class__") {
+                        this.nested.add(n);
+                    }
                 }
             },
             Stmt.Try(body, handlers, orelse, finalbody, _) => {
@@ -3011,6 +3624,20 @@ pub class NameUses {
                     this.optExpr(target);
                 },
             }
+        }
+    }
+
+    ## A function's annotations are evaluated later, in the scope that
+    ## defines it (PEP 649), so the names they use count as used by a
+    ## nested scope.
+    pub func annotationUses(fd: FuncDef): void {
+        let aw = NameUses(this.outer);
+        aw.exprs(fd.annExprs);
+        for (n in aw.direct) {
+            this.nested.add(n);
+        }
+        for (n in aw.nested) {
+            this.nested.add(n);
         }
     }
 
@@ -3124,8 +3751,15 @@ pub class NameUses {
 
     pub func expr(e: Expr): void {
         match e {
-            Expr.Name(id, _) => { this.direct.add(id); },
-            Expr.NamedExpr(name, v) => {
+            Expr.Name(id, _) => {
+                this.direct.add(id);
+                if (id == "super") {
+                    # super() reads the implicit __class__ cell (as CPython's
+                    # symtable records it).
+                    this.direct.add("__class__");
+                }
+            },
+            Expr.NamedExpr(name, v, _) => {
                 this.direct.add(name);
                 this.expr(v);
             },
@@ -3133,6 +3767,7 @@ pub class NameUses {
                 this.paramDefaults(fd.params);
                 let (_, free, _) = scopeVarsOf(fd, this.outer);
                 this.addNested(free);
+                this.annotationUses(fd);
             },
             Expr.Comp(kind, elt, value, gens, _) => { this.comp(kind, elt, value, gens); },
             Expr.BinOp(_, l, r, _) => {
@@ -3631,6 +4266,10 @@ pub class AsyncChecker {
                 }
                 this.expr(elt, ictx, !isGenExp);
                 this.optExpr(value, ictx, !isGenExp);
+                if (compHasYield(elt, value, gens)) {
+                    let what = if (kind == COMP_LIST) { "list comprehension" } else if (kind == COMP_SET) { "set comprehension" } else if (kind == COMP_DICT) { "dict comprehension" } else { "generator expression" };
+                    throw SyntaxErr("'yield' inside " + what, line);
+                }
             },
             Expr.Lambda(fd) => {
                 # A lambda, or a def the PEP 695 code makes in an annotation
@@ -3695,7 +4334,7 @@ pub class AsyncChecker {
                 this.expr(v, ctx, comp);
                 this.optExpr(spec, ctx, comp);
             },
-            Expr.NamedExpr(_, v) => { this.expr(v, ctx, comp); },
+            Expr.NamedExpr(_, v, _) => { this.expr(v, ctx, comp); },
             _ => {},
         }
     }
@@ -3748,13 +4387,304 @@ pub func docOf(body: list[Stmt]): Option[string] {
     return None;
 }
 
+## True when the module starts with `from __future__ import annotations`
+## (after its docstring and other future imports): PEP 563.
+pub func futureAnnotations(body: list[Stmt]): bool {
+    var k = 0;
+    for (st in body) {
+        match st {
+            Stmt.ExprS(e, _) => {
+                match e {
+                    Expr.StrLit(_) => {
+                        if (k > 0) {
+                            return false;
+                        }
+                    },
+                    _ => { return false; },
+                }
+            },
+            Stmt.ImportFrom(module, names, level, _) => {
+                if (module != "__future__" or level != 0) {
+                    return false;
+                }
+                for (n in names) {
+                    match n {
+                        ImportName.N(fname, _) => {
+                            if (fname == "annotations") {
+                                return true;
+                            }
+                        },
+                    }
+                }
+            },
+            _ => { return false; },
+        }
+        k += 1;
+    }
+    return false;
+}
+
+## Source for eval mode (eval(), compile(..., "eval")): its first string
+## literal is an expression's value, not a docstring, so it is not cleaned.
+pub func parseEvalProgram(text: string, filename: string): Module {
+    let toks = tokenizeSource(text);
+    let ps = Parser(toks);
+    var body: list[Stmt] = [];
+    safe {
+        body = ps.parseModule();
+        AsyncChecker().stmts(body, AC_MODULE, false);
+        SymCheck().module(body);
+    }
+    return withWarnings(Module(body = body, filename = filename), toks);
+}
+
+## The line a statement starts on.
+func stmtStart(st: Stmt): int {
+    let p = match st {
+        Stmt.ExprS(_, l) => l,
+        Stmt.Assign(_, _, l) => l,
+        Stmt.AugAssign(_, _, _, l) => l,
+        Stmt.AnnAssign(_, _, _, l) => l,
+        Stmt.If(_, _, _, l) => l,
+        Stmt.While(_, _, _, l) => l,
+        Stmt.For(_, _, _, _, l) => l,
+        Stmt.Break(l) => l,
+        Stmt.Continue(l) => l,
+        Stmt.Pass(l) => l,
+        Stmt.Return(_, l) => l,
+        Stmt.FuncDefS(_, _, l) => l,
+        Stmt.ClassDefS(_, _, l) => l,
+        Stmt.Try(_, _, _, _, l) => l,
+        Stmt.Raise(_, _, l) => l,
+        Stmt.Global(_, l) => l,
+        Stmt.Nonlocal(_, l) => l,
+        Stmt.Import(_, l) => l,
+        Stmt.ImportFrom(_, _, _, l) => l,
+        Stmt.LazyImport(_, l) => l,
+        Stmt.Assert(_, _, l) => l,
+        Stmt.Delete(_, l) => l,
+        Stmt.With(_, _, l) => l,
+        Stmt.AsyncFor(_, _, _, _, l) => l,
+        Stmt.AsyncWith(_, _, l) => l,
+        Stmt.Match(_, _, l) => l,
+        Stmt.YieldStmt(_, l) => l,
+    };
+    return p & 0xFFFFF;
+}
+
+## compile(..., "single") takes one statement (simple statements joined
+## by `;` are one), as CPython's interactive mode.
+pub func checkSingle(body: list[Stmt]): void {
+    if (body.len() < 2) {
+        return;
+    }
+    let first = stmtStart(body[0]);
+    var k = 1;
+    while (k < body.len()) {
+        if (stmtStart(body[k]) > first) {
+            throw SyntaxErr("multiple statements found while compiling a single statement", first);
+        }
+        k += 1;
+    }
+}
+
+## compile() with PyCF_ALLOW_TOP_LEVEL_AWAIT (the asyncio REPL, `python -m
+## asyncio`): source whose module level awaits (`await`, `async for`,
+## `async with`, an asynchronous comprehension) is CPython's CO_COROUTINE
+## module code, which eval() and FunctionType(code, globals)() turn into a
+## coroutine. loup-python makes it `async def <module>()`: every name the
+## module level binds is declared global, so it binds them in the globals
+## as module code does, and it is an annotation scope (FuncDef.annScope),
+## so the functions and classes it defines have the qualified names of
+## module-level ones. mode "eval" returns the expression's value; mode
+## "single" passes each expression statement's value to sys.displayhook.
+## None when the module level does not await: the source is ordinary
+## module code.
+pub func parseTopLevelAwait(text: string, filename: string, mode: string): Option[FuncDef] {
+    let _unused = filename;
+    return tokensTopLevelAwait(tokenizeSource(text), mode);
+}
+
+## parseTopLevelAwait() of a token stream (compile() of a syntax tree,
+## which _pyrepl's console compiles each statement as).
+pub func tokensTopLevelAwait(toks: Tokens, mode: string): Option[FuncDef] {
+    let ps = Parser(toks);
+    var body: list[Stmt] = [];
+    var awaits = false;
+    safe {
+        body = ps.parseModule();
+        if (mode != "eval") {
+            body = withCleanDoc(body);
+        }
+        try {
+            AsyncChecker().stmts(body, AC_MODULE, false);
+        } catch (SyntaxErr as se) {
+            # The module level awaits if that is all that is wrong with it.
+            let _unused = se;
+            AsyncChecker().stmts(body, AC_ASYNC, false);
+            awaits = true;
+        }
+    }
+    if (!awaits) {
+        return None;
+    }
+    safe {
+        SymCheck().module(body);
+    }
+    if (mode == "eval" and body.len() != 1) {
+        return None;
+    }
+    if (mode == "single") {
+        checkSingle(body);
+    }
+    return Some(moduleAsFunction(body, mode, true));
+}
+
+## Module code as the function `<module>` (parseTopLevelAwait, and
+## types.FunctionType(code, globals) of compile()'s module code, which
+## CPython runs with the globals as its namespace): every name the body
+## binds is declared global, and it is an annotation scope, so what it
+## defines has module-level qualified names. mode "eval" returns the
+## expression's value; mode "single" passes each expression statement's
+## value to sys.displayhook; isAsync makes it a coroutine function.
+pub func moduleAsFunction(body: list[Stmt], mode: string, isAsync: bool): FuncDef {
+    var wrapped: list[Stmt] = [];
+    for (st in body) {
+        match st {
+            Stmt.ExprS(e, ln) => {
+                if (mode == "eval") {
+                    wrapped.push(Stmt.Return(value_ = Some(e), line_ = ln));
+                    continue;
+                }
+                if (mode == "single") {
+                    let ex = ln & 0xFFFFF;
+                    let sysMod = Expr.Call(callee_ = Expr.Name(id_ = "__import__", line_ = ex),
+                        args_ = [Arg.Pos(e_ = Expr.StrLit(s_ = "sys"))], line_ = ex);
+                    let hook = Expr.Attribute(obj_ = sysMod, name_ = "displayhook", line_ = ex);
+                    wrapped.push(Stmt.ExprS(e_ = Expr.Call(callee_ = hook, args_ = [Arg.Pos(e_ = e)], line_ = ex), line_ = ln));
+                    continue;
+                }
+                wrapped.push(st);
+            },
+            _ => { wrapped.push(st); },
+        }
+    }
+    let an = Analyzer();
+    an.stmts(wrapped);
+    var globalNames: set[string] = {};
+    for (n in an.assigned) {
+        if (n != "*") {
+            globalNames.add(n);
+        }
+    }
+    for (n in an.globalsDecl) {
+        globalNames.add(n);
+    }
+    let marked = if (an.flags.contains("gen") or an.flags.contains("await")) { markYields(wrapped) } else { wrapped };
+    var noLocals: set[string] = {};
+    var noNonlocals: set[string] = {};
+    let fd = FuncDef(
+        name = "<module>",
+        params = [],
+        body = marked,
+        isLambda = false,
+        isGen = false,
+        locals = noLocals,
+        globalsDecl = globalNames,
+        nonlocalsDecl = noNonlocals,
+        line = 1
+    );
+    safe {
+        fd.setAsync(isAsync);
+        fd.setAnnScope(true);
+    }
+    return fd;
+}
+
+## The features `from __future__ import` knows (Lib/__future__.py).
+const FUTURE_NAMES: list[string] = ["nested_scopes", "generators", "division", "absolute_import", "with_statement",
+    "print_function", "unicode_literals", "barry_as_FLUFL", "generator_stop", "annotations"];
+
+## CPython's compile-time checks of a module's `from __future__ import`
+## statements (future.c): known features only, and only at the start of
+## the module, after its docstring.
+func checkFutureImports(body: list[Stmt]): void {
+    var i = 0;
+    var atStart = true;
+    while (i < body.len()) {
+        var isFuture = false;
+        match body[i] {
+            Stmt.ImportFrom(module, names, level, line) => {
+                if (module == "__future__" and level == 0) {
+                    isFuture = true;
+                    if (!atStart) {
+                        throw SyntaxErr("from __future__ imports must occur at the beginning of the file", line);
+                    }
+                    for (n in names) {
+                        match n {
+                            ImportName.N(name, _) => {
+                                if (name == "braces") {
+                                    throw SyntaxErr("not a chance", line);
+                                }
+                                if (!FUTURE_NAMES.contains(name)) {
+                                    throw SyntaxErr(i"future feature {$ name $} is not defined", line);
+                                }
+                            },
+                        }
+                    }
+                }
+            },
+            Stmt.ExprS(e, _) => {
+                match e {
+                    Expr.StrLit(_) => { isFuture = i == 0; },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        if (!isFuture) {
+            atStart = false;
+        }
+        i += 1;
+    }
+}
+
 pub func parseProgram(text: string, filename: string): Module {
-    let toks = tokenize(text);
+    return parseTokens(tokenizeSource(text), filename);
+}
+
+## Parses a token stream that did not come from source text: compile() of
+## an ast tree (astcompile.loup) writes the tree out as tokens.
+pub func parseTokens(toks: Tokens, filename: string): Module {
     let ps = Parser(toks);
     var body: list[Stmt] = [];
     safe {
         body = withCleanDoc(ps.parseModule());
         AsyncChecker().stmts(body, AC_MODULE, false);
+        SymCheck().module(body);
     }
-    return Module(body = body, filename = filename);
+    return withWarnings(Module(body = body, filename = filename), toks);
+}
+
+## The module with the lexer's SyntaxWarnings and then the compiler's.
+func withWarnings(m: Module, toks: Tokens): Module {
+    var msgs: list[string] = toks.warnings;
+    var lines: list[int] = toks.warnLines;
+    let sw = SynWarnings();
+    safe {
+        sw.stmts(m.body, false, false);
+    }
+    var k = 0;
+    while (k < sw.msgs.len()) {
+        msgs.push(sw.msgs[k]);
+        lines.push(sw.lines[k]);
+        k += 1;
+    }
+    if (msgs.len() > 0) {
+        let mm = m;
+        safe {
+            mm.setWarnings(msgs, lines);
+        }
+    }
+    return m;
 }

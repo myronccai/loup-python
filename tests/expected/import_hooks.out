@@ -1,0 +1,57 @@
+-- specs
+hpkg SourceFileLoader True
+<root>/hpkg/inner.py hpkg.inner hpkg
+os True built-in
+True None
+ModuleNotFoundError __path__ attribute not found on 'os.path' while trying to find 'os.path.nothing'
+-- meta_path
+Loader for meta_real Loader for meta_one Loader for hpkg.virtual hpkg
+True textwrap
+ModuleNotFoundError import of blocked_mod halted; None in sys.modules
+ImportError finder refused boom
+-- path hooks
+mem::one Hook []
+-- namespace packages
+NamespacePath ['<root>/p1/hns', '<root>/p2/hns'] None 3
+<module 'hns' (namespace) from ['<root>/p1/hns', '<root>/p2/hns']>
+3 3
+-- zip archive
+zmodule zipimporter <root>/arch.zip/zmodule.py zp.deep ['<root>/arch.zip/zp']
+WHO = __name__
+ deep
+-- module subclasses
+Mod computed custom fallback other 1 its doc True
+Mod computed plain
+module False
+TypeError __class__ assignment only supported for mutable types or ModuleType subclasses
+-- importlib.util
+hello from loose_alias True SourceFileLoader False
+hpkg.sib a
+b
+c
+
+bare None bare None
+-- builtins.__import__
+('posixpath', '[1]')
+hpkg
+('textwrap', None, 0, 'dict', True)
+('os.path', None, 0, 'dict', True)
+('collections', ('abc', 'OrderedDict'), 0, 'dict', True)
+('os.path', None, 0, 'dict', False)
+('json', ('dumps',), 0, 'dict', False)
+('hpkg.rel', None, 0, 'dict', True)
+('', ('inner',), 1, 'dict', True)
+('inner', ('PARENT',), 1, 'dict', True)
+textwrap posixpath collections.abc OrderedDict
+ImportError blocked json
+string
+posixpath json
+-- ImportError's attributes, fromlist entries a finder does not find
+'y' 'p' 'm' None q
+ImportError() got an unexpected keyword argument 'foo'
+find_spec fakepkg.not_here
+fakepkg
+find_spec fakepkg.absent
+fakepkg
+Item in ``from list'' must be str, not bytes
+--- exit 0

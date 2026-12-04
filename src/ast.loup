@@ -51,6 +51,55 @@ pub const PARAM_STAR: int = 1;
 pub const PARAM_KWONLY: int = 2;
 pub const PARAM_DSTAR: int = 3;
 
+# Source positions (PEP 657) packed into one int, as the line_ fields of
+# Expr and Stmt hold them: the line in bits 0-19, the column + 1 in bits
+# 20-34, the end column + 1 in bits 35-49 and the end line minus the line in
+# bits 50-61. Columns are UTF-8 byte offsets, as in CPython. A position
+# without columns is just its line.
+
+## A packed position (just the line when a part does not fit).
+pub func mkPos(line: int, col: int, endLine: int, endCol: int): int {
+    if (line <= 0 or line > 0xFFFFF or col < 0 or col >= 0x7FFF or endCol < 0 or endCol >= 0x7FFF
+        or endLine < line or endLine - line > 0xFFF) {
+        return if (line > 0 and line <= 0xFFFFF) { line } else { 0 };
+    }
+    return line | ((col + 1) << 20) | ((endCol + 1) << 35) | ((endLine - line) << 50);
+}
+
+pub func posLine(p: int): int {
+    return p & 0xFFFFF;
+}
+
+pub func posHasCols(p: int): bool {
+    return (p >> 20) != 0;
+}
+
+pub func posCol(p: int): int {
+    return ((p >> 20) & 0x7FFF) - 1;
+}
+
+pub func posEndCol(p: int): int {
+    return ((p >> 35) & 0x7FFF) - 1;
+}
+
+pub func posEndLine(p: int): int {
+    return (p & 0xFFFFF) + ((p >> 50) & 0xFFF);
+}
+
+## The packed position of an expression that records one, else 0.
+pub func exprPos(e: Expr): int {
+    return match e {
+        Expr.Name(_, p) => p,
+        Expr.BinOp(_, _, _, p) => p,
+        Expr.UnaryOp(_, _, p) => p,
+        Expr.Compare(_, _, _, p) => p,
+        Expr.Call(_, _, p) => p,
+        Expr.Attribute(_, _, p) => p,
+        Expr.Subscript(_, _, p) => p,
+        _ => 0,
+    };
+}
+
 pub enum Expr {
     Name(id_: string, line_: int),
     IntLit(v_: int),
@@ -82,7 +131,8 @@ pub enum Expr {
     Comp(kind_: int, elt_: Expr, value_: Option[Expr], gens_: list[CompFor], line_: int),
     FString(parts_: list[Expr]),
     Formatted(value_: Expr, conv_: string, spec_: Option[Expr]),
-    NamedExpr(name_: string, value_: Expr),
+    ## `name := value`; line_ is the line of the name.
+    NamedExpr(name_: string, value_: Expr, line_: int),
     Yield(value_: Option[Expr], line_: int),
     YieldFrom(value_: Expr, line_: int),
     ## `await value` (async functions only; parser.checkAsync enforces it).
@@ -193,11 +243,12 @@ pub class FuncDef {
     ## order; evaluated when __annotations__ is first read.
     pub var annNames: list[string] = [];
     pub var annExprs: list[Expr] = [];
-    ## Bytecode VM (prototype): 0 = not compiled yet, -1 = runs on the tree
-    ## walker, k > 0 = Interp.vmCodes[k - 1].
+    ## Its bytecode: 0 = not compiled yet, -1 = runs on the tree walker,
+    ## k > 0 = Interp.vmCodes[k - 1].
     pub var vmIdx: int = 0;
-    ## Generator functions: 0 = not compiled yet, k > 0 = Interp.genCodes[k - 1].
-    pub var genIdx: int = 0;
+    ## Its number in the module cache file it was last written to or read
+    ## from (astcodec.loup, codecache.loup), -1 for none.
+    pub var cacheIdx: int = -1;
     ## `async def`: calling it makes a coroutine, or an async generator when
     ## isGen is also set.
     pub var isAsync: bool = false;
@@ -213,6 +264,13 @@ pub class FuncDef {
     ## The name a def statement binds when it differs from name (__name__):
     ## a private name mangled inside a class (Parser.mangle), else "".
     pub var bindName: string = "";
+    ## Compiled under `from __future__ import annotations` (PEP 563): the
+    ## annotations are strings.
+    pub var futureAnn: bool = false;
+
+    pub modifier func setFutureAnn(b: bool): void {
+        this.futureAnn = b;
+    }
 
     pub modifier func setBindName(n: string): void {
         this.bindName = n;
@@ -232,8 +290,8 @@ pub class FuncDef {
         this.vmIdx = k;
     }
 
-    pub modifier func setGenIdx(k: int): void {
-        this.genIdx = k;
+    pub modifier func setCacheIdx(k: int): void {
+        this.cacheIdx = k;
     }
 
     pub modifier func setAsync(a: bool): void {
@@ -265,10 +323,16 @@ pub class ClassDef {
     ## __static_attributes__, worked out on the first run of the statement.
     pub var staticAttrs: list[string] = [];
     pub var staticDone: bool = false;
+    ## Its number in the module cache file (as FuncDef.cacheIdx).
+    pub var cacheIdx: int = -1;
 
     pub modifier func setStaticAttrs(names: list[string]): void {
         this.staticAttrs = names;
         this.staticDone = true;
+    }
+
+    pub modifier func setCacheIdx(k: int): void {
+        this.cacheIdx = k;
     }
 }
 
@@ -276,4 +340,13 @@ pub class ClassDef {
 pub class Module {
     pub let body: list[Stmt];
     pub let filename: string;
+    ## The SyntaxWarnings of the source and their lines (lexer.loup,
+    ## synwarn.loup), for the caller to emit through the warnings module.
+    pub var warnings: list[string] = [];
+    pub var warnLines: list[int] = [];
+
+    pub modifier func setWarnings(msgs: list[string], lines: list[int]): void {
+        this.warnings = msgs;
+        this.warnLines = lines;
+    }
 }

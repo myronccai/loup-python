@@ -1,0 +1,119 @@
+function {'a': 'int', 'b': "'q'", 'c': 'dict[str, (int, ...)]', 'd': 'a.b[1:2, ::3]', 'return': 'lambda: 1'}
+function annotate {'a': 'int', 'b': "'q'", 'c': 'dict[str, (int, ...)]', 'd': 'a.b[1:2, ::3]', 'return': 'lambda: 1'}
+module {'x': 'List[int]'}
+module attr {'x': 'List[int]'}
+module annotate None
+class dict {'p': 'Undefined', 'q': '1 + 2 * 3 ** (-x)', 'r': "'nested'"}
+class annotate None
+method {'other': 'A', 'return': 'A'}
+type hints {'other': <class '__main__.A'>, 'return': <class '__main__.A'>}
+'...' -> ...
+"'s'" -> 's'
+"b'\\xa3'" -> b'\xa3'
+'None' -> None
+'True' -> True
+'1' -> 1
+'1.0' -> 1.0
+'1j' -> 1j
+'-1' -> -1
+'1e1000' -> 1e309
+'-1e1000' -> -1e309
+'1e1000j' -> 1e309j
+'3+1e1000j' -> 3 + 1e309j
+'0xff' -> 255
+'1_000' -> 1000
+'123456789012345678901234567890' -> 123456789012345678901234567890
+'0x1ffffffffffffffffffff' -> 2417851639229258349412351
+'a and b or c' -> a and b or c
+'a and (b or c)' -> a and (b or c)
+'(a or b) and c' -> (a or b) and c
+'not not a' -> not not a
+'~a' -> ~a
+'+a' -> +a
+'++a' -> ++a
+'a + b + (c + d)' -> a + b + (c + d)
+'(a ** b) ** c ** d' -> (a ** b) ** c ** d
+'(-1) ** 2' -> (-1) ** 2
+'2 ** -1' -> 2 ** (-1)
+'a + (not b)' -> a + (not b)
+'a < b <= c != d is not e in f not in g' -> a < b <= c != d is not e in f not in g
+'a @ b // c % d' -> a @ b // c % d
+'lambda: None' -> lambda: None
+'lambda a, b=1, *c, d, e=2, **f: a' -> lambda a, b=1, *c, d, e=2, **f: a
+'lambda x, /, y=1, *, z: x' -> lambda x, /, y=1, *, z: x
+'lambda *a: a' -> lambda*a: a
+'lambda *, b: b' -> lambda*, b: b
+'lambda **k: k' -> lambda**k: k
+'lambda x: lambda y: x + y' -> lambda x: lambda y: x + y
+'1 if a else 2' -> 1 if a else 2
+'(1 if a else 2) if b else 3' -> (1 if a else 2) if b else 3
+'0 if not x else 1 if x > 0 else -1' -> 0 if not x else 1 if x > 0 else -1
+"{'a': b, **c}" -> {'a': b, **c}
+'{*a, *b}' -> {*a, *b}
+'()' -> ()
+'(a,)' -> (a,)
+'(a, b)' -> (a, b)
+'(*a, *b)' -> (*a, *b)
+'[]' -> []
+'[*a, b]' -> [*a, b]
+'{i for i in (1, 2)}' -> {i for i in (1, 2)}
+'[i ** 2 for i, _ in x if i]' -> [i ** 2 for i, _ in x if i]
+'(i for i in x)' -> (i for i in x)
+'{k: v for k, v in x}' -> {k: v for k, v in x}
+'[(x,) for x, in (a,)]' -> [(x,) for x, in (a,)]
+'call()' -> call()
+"call(a, *b, c, k='v', **kw, k2=2)" -> call(a, *b, c, k='v', **kw, k2=2)
+'f(x for x in a)' -> f(x for x in a)
+'f((x for x in a), 2)' -> f((x for x in a), 2)
+'a.b.c' -> a.b.c
+'1 .real' -> 1 .real
+'1.0.real' -> 1.0.real
+'....__class__' -> ....__class__
+'list[str]' -> list[str]
+'dict[str, int]' -> dict[str, int]
+'set[str,]' -> set[str,]
+'tuple[()]' -> tuple[()]
+'tuple[str, ...]' -> tuple[str, ...]
+'tuple[str, *types]' -> tuple[str, *types]
+'x[*a]' -> x[*a,]
+'slice[0:1:2]' -> slice[0:1:2]
+'slice[:]' -> slice[:]
+'slice[::-1]' -> slice[::-1]
+'slice[:,]' -> slice[:,]
+'slice[1:2, 3]' -> slice[1:2, 3]
+'slice[a, b:c, d:e:f]' -> slice[a, b:c, d:e:f]
+'slice[(x for x in a)]' -> slice[(x for x in a)]
+"f'plain'" -> f'plain'
+"f'{{no}}'" -> f'{{no}}'
+"f'{a} {b():.2f} {c.d!r}'" -> f'{a} {b():.2f} {c.d!r}'
+'f"{f\'{n} inner\'} outer"' -> f"{f'{n} inner'} outer"
+"f'{ {a for a in b}}'" -> f'{ {a for a in b}}'
+"f'{(lambda x: x)}'" -> f'{(lambda x: x)}'
+"f'{x=}'" -> f'x={x!r}'
+"f'{x=!s:*^20}'" -> f'x={x!s:*^20}'
+"f'{x=:.2f}'" -> f'x={x:.2f}'
+"f'{a!r:>{w}}'" -> f'{a!r:>{w}}'
+"t''" -> t''
+"t'{a    +  b}'" -> t'{a    +  b}'
+"t'{a!s}'" -> t'{a!s}'
+"t'{a:b}'" -> t'{a:b}'
+"'it''s'" -> 'its'
+'\'a"b\'' -> 'a"b'
+'"a\'b"' -> "a'b"
+"'\\n'" -> '\n'
+'(((a)))' -> a
+'(((a, b)))' -> (a, b)
+variadic {'args': '*tuple[int, str]'}
+variadic hints {'args': *tuple[int, str]}
+'import os\nfrom __future__ import annotations\n' raises SyntaxError from __future__ imports must occur at the beginning of the file (<string>, line 2)
+"'''doc'''\nfrom __future__ import annotations\n" None
+"'''doc'''\n'other'\nfrom __future__ import annotations\n" raises SyntaxError from __future__ imports must occur at the beginning of the file (<string>, line 3)
+'from __future__ import braces\n' raises SyntaxError not a chance (<string>, line 1)
+'from __future__ import nested_scopes, rested_snopes\n' raises SyntaxError future feature rested_snopes is not defined (<string>, line 1)
+'from __future__ import annotations\nobject.__debug__: int\n' raises SyntaxError cannot assign to __debug__ (<string>, line 2)
+'from __future__ import annotations\nx: (yield)\n' raises SyntaxError yield expression cannot be used within an annotation (<string>, line 2)
+'from __future__ import annotations\ndef f(x: (y := 1)): pass\n' raises SyntaxError named expression cannot be used within an annotation (<string>, line 2)
+module hints ({'x': 'list[int]', 'y': 'None'}, {'x': list[int], 'y': <class 'NoneType'>})
+generic hints {'x': Spam, 'y': list[T], 'return': <class 'NoneType'>}
+wrapper loop wrapper loop when unwrapping
+--- exit 0

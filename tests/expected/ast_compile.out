@@ -1,0 +1,42 @@
+code <tree>
+6765 88 three ZeroDivisionError P(5)
+[0, 2, 4, 6]
+single 2
+42
+42
+3
+257
+wrong mode TypeError expected Expression node, got Module
+not a mod TypeError expected Module node, got Name
+missing field TypeError required field "value" missing from Expr
+missing lineno TypeError required field "lineno" missing from stmt
+store in load ValueError expression must have Load context but has Store instead
+load target ValueError expression must have Store context but has Load instead
+empty body ValueError empty body on If
+bad constant TypeError got an invalid type in Constant: list
+wrong type TypeError Module field "type_ignores" must be a list, not a int
+bad name ValueError identifier field can't represent 'None' constant
+empty targets ValueError empty targets on Assign
+compare ValueError Compare with no comparators
+bad pattern ValueError patterns may only match literals and attribute lookups
+bad import level ValueError Negative ImportFrom level
+empty with ValueError empty items on With
+starred dict ValueError Dict doesn't have the same number of keys as values
+ok ok
+Module(body=[Assign(targets=[Name(id='x', ctx=Store())], value=JoinedStr(values=[FormattedValue(value=Name(id='a'), conversion=115), Constant(value='|'), FormattedValue(value=Name(id='b'), conversion=114, format_spec=Constant(value='4')), Constant(value='|'), FormattedValue(value=Constant(value='é'), conversion=97, format_spec=Constant(value='.1')), Constant(value=' %')]))])
+A|[1] |' %
+1 Module(body=[Expr(value=Constant(value='Doc.', lineno=1, col_offset=0, end_lineno=1, end_col_offset=10), lineno=1, col_offset=0, end_lineno=1, end_col_offset=10), Expr(value=Constant(value='Two.', lineno=2, col_offset=0, end_lineno=2, end_col_offset=10), lineno=2, col_offset=0, end_lineno=2, end_col_offset=10), Assign(targets=[Name(id='x', ctx=Store(), lineno=3, col_offset=0, end_lineno=3, end_col_offset=1)], value=Constant(value=1, lineno=3, col_offset=4, end_lineno=3, end_col_offset=5), lineno=3, col_offset=0, end_lineno=3, end_col_offset=5)])
+2 Module(body=[Expr(value=JoinedStr(values=[Constant(value='Two.', lineno=2, col_offset=0, end_lineno=2, end_col_offset=10)], lineno=2, col_offset=0, end_lineno=2, end_col_offset=10), lineno=2, col_offset=0, end_lineno=2, end_col_offset=10), Assign(targets=[Name(id='x', ctx=Store(), lineno=3, col_offset=0, end_lineno=3, end_col_offset=1)], value=Constant(value=1, lineno=3, col_offset=4, end_lineno=3, end_col_offset=5), lineno=3, col_offset=0, end_lineno=3, end_col_offset=5)])
+True
+['x']
+1 Module(body=[FunctionDef(name='f', args=arguments(), body=[Expr(value=Constant(value='D', lineno=2, col_offset=4, end_lineno=2, end_col_offset=7), lineno=2, col_offset=4, end_lineno=2, end_col_offset=7), Expr(value=Constant(value='E', lineno=3, col_offset=4, end_lineno=3, end_col_offset=7), lineno=3, col_offset=4, end_lineno=3, end_col_offset=7)], lineno=1, col_offset=0, end_lineno=3, end_col_offset=7)])
+2 Module(body=[FunctionDef(name='f', args=arguments(), body=[Expr(value=JoinedStr(values=[Constant(value='E', lineno=3, col_offset=4, end_lineno=3, end_col_offset=7)], lineno=3, col_offset=4, end_lineno=3, end_col_offset=7), lineno=3, col_offset=4, end_lineno=3, end_col_offset=7)], lineno=1, col_offset=0, end_lineno=3, end_col_offset=7)])
+True
+['f']
+1 Module(body=[ClassDef(name='C', body=[Expr(value=Constant(value='D', lineno=2, col_offset=4, end_lineno=2, end_col_offset=7), lineno=2, col_offset=4, end_lineno=2, end_col_offset=7)], lineno=1, col_offset=0, end_lineno=2, end_col_offset=7)])
+2 Module(body=[ClassDef(name='C', body=[Pass(lineno=2, col_offset=4, end_lineno=2, end_col_offset=8)], lineno=1, col_offset=0, end_lineno=2, end_col_offset=7)])
+True
+['C']
+Module(body=[Assign(targets=[Name(id='y', ctx=Store(), lineno=1, col_offset=0, end_lineno=1, end_col_offset=1)], value=JoinedStr(values=[FormattedValue(value=Name(id='p', lineno=1, col_offset=16, end_lineno=1, end_col_offset=17), conversion=115, lineno=1, col_offset=16, end_lineno=1, end_col_offset=17), Constant(value=':', lineno=-1, col_offset=-1, end_lineno=-1, end_col_offset=-1), FormattedValue(value=Name(id='q', lineno=1, col_offset=19, end_lineno=1, end_col_offset=20), conversion=115, format_spec=Constant(value='>5', lineno=-1, col_offset=-1, end_lineno=-1, end_col_offset=-1), lineno=1, col_offset=19, end_lineno=1, end_col_offset=20)], lineno=1, col_offset=4, end_lineno=1, end_col_offset=21), lineno=1, col_offset=0, end_lineno=1, end_col_offset=21)])
+'1:    2'
+--- exit 0

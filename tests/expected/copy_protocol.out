@@ -1,0 +1,153 @@
+-- object.__reduce_ex__ and __getstate__
+A rex2 ((<class '__main__.A'>,), {'x': [1, 2], 'y': {'k': (3, [4])}}, None, None)
+A rex1 (<function _reconstructor>, (<class '__main__.A'>, <class 'object'>, None), {'x': [1, 2], 'y': {'k': (3, [4])}})
+A red ((<class '__main__.A'>, <class 'object'>, None), {'x': [1, 2], 'y': {'k': (3, [4])}})
+A gs {'x': [1, 2], 'y': {'k': (3, [4])}}
+plain gs None
+plain rex ((<class 'object'>,), None, None, None)
+S gs (None, {'a': 1})
+S rex2 ((<class '__main__.S'>,), (None, {'a': 1}), None, None)
+S rex0 -> TypeError: a class that defines __slots__ without defining __getstate__ cannot be pickled
+S slotnames ['a', 'b']
+Sub gs (None, {'c': 3, 'b': 2})
+SD gs ({'z': 3}, {'a': 5})
+NA rex2 (<class '__main__.NA'>, 1)
+NAX rex2 __newobj_ex__
+NAX rex4 (<function __newobj_ex__>, (<class '__main__.NAX'>, (), {'k': 1}))
+BadArgs -> TypeError: __getnewargs__ should return a tuple, not 'list'
+BadArgsEx -> TypeError: second item of the tuple returned by __getnewargs_ex__ must be a dict, not 'list'
+R rex (<class '__main__.R'>, (4,))
+rex arg -> TypeError: object.__reduce_ex__() takes exactly one argument (0 given)
+rex str -> TypeError: 'str' object cannot be interpreted as an integer
+gs arg -> TypeError: object.__getstate__() takes no arguments (1 given)
+I rex2 ((<class '__main__.I'>, 5), None, None, None)
+L rex2 ((<class '__main__.L'>,), None)
+D rex2 ((<class '__main__.D'>,), None)
+-- builtin reduce methods
+int (<function __newobj__>, (<class 'int'>, 5), None, None, None)
+int0 -> TypeError: cannot pickle 'int' object
+bool (<function __newobj__>, (<class 'bool'>, 1), None, None, None)
+float (1.5,)
+complex -> TypeError: cannot pickle 'complex' object
+str (<function __newobj__>, (<class 'str'>, 'ab'), None, None, None)
+bytes (<function __newobj__>, (<class 'bytes'>, b'ab'), None, None, None)
+bytes0 -> TypeError: cannot pickle 'bytes' object
+tuple ((1, 2),)
+list ((<class 'list'>,), None, <list_iterator object>, None)
+list0 -> TypeError: cannot pickle 'list' object
+dict ((<class 'dict'>,), None, None)
+set (<class 'set'>, ([1, 2],), None)
+frozenset (<class 'frozenset'>, ([1],), None)
+bytearray (<class 'bytearray'>, ('ab', 'latin-1'), None)
+bytearray2 (<class 'bytearray'>, ('ab', 'latin-1'), None)
+bytearray3 (<class 'bytearray'>, (b'ab',), None)
+range (<class 'range'>, (1, 5, 2))
+slice (<class 'slice'>, (1, 5, 2))
+frozendict (<function __newobj__>, (<class 'frozendict'>, {'a': 1}), None, None, None)
+None (<function __newobj__>, (<class 'NoneType'>,), None, None, None)
+NotImplemented NotImplemented
+Ellipsis Ellipsis
+len len
+append (<built-in function getattr>, ([1], 'append'))
+enumerate (<class 'enumerate'>, (<str_ascii_iterator object>, 3))
+reversed (<class 'reversed'>, ([1, 2],), 1)
+zip (<class 'zip'>, (<list_iterator object>, <list_iterator object>), True)
+map (<class 'map'>, (<built-in function abs>, <list_iterator object>))
+filter (<class 'filter'>, (None, <list_iterator object>))
+list iter (<built-in function iter>, ([1, 2],), 0)
+range iter (<built-in function iter>, (range(0, 3),), None)
+str iter (<built-in function iter>, ('ab',), 0)
+dict iter (<built-in function iter>, ([1],))
+exception (<class 'ValueError'>, (1, 2))
+exception dict (<class 'ValueError'>, (1,), {'foo': 3})
+exception setstate 4
+exception bad state -> TypeError: state is not a dictionary
+OSError (<class 'FileNotFoundError'>, (2, 'nf', 'f.txt'))
+type -> TypeError: object.__reduce_ex__() takes exactly one argument (0 given)
+function -> TypeError: cannot pickle 'function' object
+module -> TypeError: cannot pickle 'module' object
+generator -> TypeError: cannot pickle 'generator' object
+memoryview -> TypeError: cannot pickle memoryview objects
+property -> TypeError: cannot pickle 'property' object
+weakref -> TypeError: cannot pickle 'weakref.ReferenceType' object
+weakref1 -> TypeError: cannot pickle 'ReferenceType' object
+weakref copy True
+proxy (<class '__main__.A'>,)
+proxy class (<class '__main__.A'>, 'A')
+partial (<class 'functools.partial'>, (<built-in function max>,), (<built-in function max>, (1,), {'key': <built-in function abs>}, None))
+deque (<class 'collections.deque'>, ((), 3), None)
+namespace (<class 'types.SimpleNamespace'>, (), {'a': 1})
+descriptor -> TypeError: descriptor '__reduce__' for 'set' objects doesn't apply to a 'list' object
+-- iterator state
+[3, 4]
+[1, 2, 3]
+[7, 8, 9]
+[2, 1]
+setstate type -> TypeError: an integer is required
+-- copy.copy and copy.deepcopy
+True False True True False
+1 True True False
+5 3
+6 4
+1 False True
+setstate called with 0
+FalseState
+__deepcopy__ called, memo is a dict: True
+__deepcopy__ called, memo is a dict: True
+2 copied
+5 7
+3
+L [1, [2]] 9 False
+D {'a': [1]} 1 True
+True 2
+True False
+OrderedDict({'a': [1]}) deque([1, 2], maxlen=3)
+defaultdict(<class 'list'>, {'a': [1]}) Counter({'a': 2, 'b': 1, 'c': 1})
+(1,) namespace(a=[1])
+range(0, 3) slice(1, 2, None) True True
+1j frozenset({1}) 5 I
+ValueError(1, [2]) False 3
+FileNotFoundError f.txt (2, 'nf')
+1 [1, 2]
+TypeError cannot pickle 'generator' object
+TypeError cannot pickle memoryview objects
+namespace(a=2)
+-- __class__ assignment
+ok B
+ok BB
+ok A
+TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+TypeError: __class__ must be set to a class, not 'int' object
+TypeError: __class__ assignment: 'S1' object layout differs from 'A'
+ok S2
+TypeError: __class__ assignment: 'S3' object layout differs from 'S1'
+TypeError: __class__ assignment: 'S4' object layout differs from 'S1'
+TypeError: __class__ assignment: 'SD' object layout differs from 'S1'
+ok L2
+TypeError: __class__ assignment: 'A' object layout differs from 'L'
+ok E2
+ok E3
+ok K
+TypeError: __class__ assignment: 'E4' object layout differs from 'E1'
+TypeError: __class__ assignment: 'A' object layout differs from 'E1'
+TypeError: __class__ assignment: 'A' object layout differs from 'I'
+TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+TypeError: can't delete __class__ attribute
+Q 1 Q True False Q
+-- __dict__ assignment
+1 {'z': 1}
+TypeError: __dict__ must be set to a dictionary, not a 'int'
+TypeError: __dict__ must be set to a dictionary, not a 'NoneType'
+{}
+AttributeError: 'S1' object has no attribute '__dict__' and no __dict__ for setting new attributes
+-- module __class__
+M mymod 42 hi mymod True
+5 5 None None
+M 42 1 hi plain
+module False
+TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+bad init -> TypeError: module() missing required argument 'name' (pos 1)
+--- exit 0

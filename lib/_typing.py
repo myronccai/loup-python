@@ -87,8 +87,8 @@ def _union_or(left: object, right: object) -> object:
 
 def _variance_prefix(tv: object) -> str:
     """
-        The repr prefix of a TypeVar or ParamSpec: none when its variance
-        is inferred, else +, - or ~.
+        The repr prefix of a TypeVar, ParamSpec or TypeVarTuple: none when
+        its variance is inferred, else +, - or ~.
 
         :param tv: The type variable.
 
@@ -105,7 +105,8 @@ def _variance_prefix(tv: object) -> str:
 
 def _check_variance(covariant: bool, contravariant: bool, infer_variance: bool) -> None:
     """
-        The variance arguments' checks of TypeVar and ParamSpec.
+        The variance arguments' checks of TypeVar, ParamSpec and
+        TypeVarTuple.
 
         :raises: ValueError
     """
@@ -225,6 +226,9 @@ class TypeVar:
             raise TypeError("A single constraint is not allowed")
         if len(constraints) > 0 and bound is not None:
             raise TypeError("Constraints cannot be combined with bound=...")
+        if bound is not None:
+            # CPython's typevar_new checks the bound with typing._type_check.
+            bound = _typing_call("_type_check", bound, "Bound must be a type.")
         self.__name__ = name
         self.__covariant__ = bool(covariant)
         self.__contravariant__ = bool(contravariant)
@@ -380,6 +384,7 @@ class ParamSpec:
                  infer_variance: bool = False, default: object = NoDefault):
         _check_name(kind="ParamSpec", name=name)
         _check_variance(covariant=covariant, contravariant=contravariant, infer_variance=infer_variance)
+        # (A ParamSpec's bound is kept as given, unchecked, as in CPython.)
         self.__name__ = name
         self.__covariant__ = bool(covariant)
         self.__contravariant__ = bool(contravariant)
@@ -462,16 +467,28 @@ class TypeVarTuple:
                 return (*tup[1:], tup[0])
     """
 
-    def __init__(self, name: str, *, default: object = NoDefault):
+    def __init__(self, name: str, *, bound: object = None, covariant: bool = False, contravariant: bool = False,
+                 infer_variance: bool = False, default: object = NoDefault):
         _check_name(kind="TypeVarTuple", name=name)
+        _check_variance(covariant=covariant, contravariant=contravariant, infer_variance=infer_variance)
         self.__name__ = name
+        self.__covariant__ = bool(covariant)
+        self.__contravariant__ = bool(contravariant)
+        self.__infer_variance__ = bool(infer_variance)
         self._lazy = _LazyParts()
+        # CPython 3.15 keeps a TypeVarTuple's bound as given (no type check).
+        self._lazy.given(key="bound", value=bound)
         if default is not NoDefault:
             self._lazy.given(key="default", value=default)
         self.__module__ = _caller_module(depth=1)
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         _not_a_base(name="TypeVarTuple")
+
+    @property
+    def __bound__(self) -> object:
+        result = _parts_of(obj=self).get(key="bound", missing=None)
+        return result
 
     @property
     def __default__(self) -> object:
@@ -494,7 +511,8 @@ class TypeVarTuple:
         return result
 
     def __repr__(self) -> str:
-        return self.__name__
+        text = _variance_prefix(tv=self) + self.__name__
+        return text
 
     def __reduce__(self) -> str:
         return self.__name__
@@ -712,7 +730,7 @@ def _make_type_param(name: str, kind: int, bound: object, constraints: object, d
         :returns: The type parameter.
     """
     if kind == _KIND_TYPEVARTUPLE:
-        result = TypeVarTuple(name)
+        result = TypeVarTuple(name, infer_variance=True)
     elif kind == _KIND_PARAMSPEC:
         result = ParamSpec(name, infer_variance=True)
     else:

@@ -1,0 +1,375 @@
+@mode(host.native)
+
+## The global interpreter lock and the OS threads behind Python threads,
+## after CPython's default (GIL) build: Python/ceval_gil.c and
+## Python/thread_pthread.h.
+##
+## A thread must hold the GIL to run interpreter code, that is to touch
+## anything of loup-python's heap. The GIL is a libdispatch semaphore with
+## one permit: an uncontended acquire or release is an atomic operation,
+## and a release while a thread is blocked waiting hands the permit to it.
+## A thread that has waited one switch interval (sys.setswitchinterval,
+## 5 ms by default) sets the drop request; the holder sees it at the
+## interpreter's next check point (gilCheck, from
+## Builtins.signalCheckpoint: every SIG_BUDGET backward jumps, calls or
+## tree-walker blocks) and lets the GIL go. Blocking calls (sleeps, reads,
+## writes, waits on sockets, processes and locks) run without it
+## (gilRelease, then gilReacquire): only the blocking C call, never the
+## scratch-file reads that bring its results back (posixnative.loup),
+## which every thread shares.
+##
+## The interpreter keeps the running thread's state (its frame stack,
+## the exceptions it handles, ...) in its own fields. Each Python thread
+## has a number (1 is the main thread); gilOwner is the thread whose
+## state those fields hold. A thread that takes the GIL while they hold
+## another's calls GilClient.switchTo, which saves them for that thread
+## and loads its own (Interp.switchTo). A thread that only waited
+## in a blocking call and takes the GIL back finds its own state there:
+## single-threaded code never pays for a switch.
+##
+## OS threads are made with pthread_create(), not Loup's Thread.spawn,
+## because a thread needs a large stack for the interpreter's recursion:
+## 16 MiB by default, as CPython's on macOS (Thread.spawn takes the
+## platform's 512 KiB). The thread runs gilThreadMain, whose address
+## addressOf() gives, and which reaches the interpreter through the
+## module-level gilClient (module bindings are shared by every thread).
+## The program has no Thread.spawn: one would make every reference count
+## update an atomic one (Loup's emitter uses plain counts in a program
+## that spawns no thread), and single-threaded code ~5% slower. As in
+## CPython, the GIL is what keeps the counts, the allocator and Loup's
+## registries consistent: only its holder runs Loup code that allocates,
+## frees or counts. Code that runs without it (gilAcquire's wait, the C
+## call between gilRelease and gilReacquire, a lock's semaphore wait)
+## handles only integers and C memory.
+##
+## Locks (lib/_thread.py's lock and RLock, threads.loup) wait on a
+## semaphore of the waiting thread (semGet), released by whoever releases
+## the lock.
+##
+## Under `loup run`, which cannot call the C library, nothing here starts:
+## gilSem stays 0 and every GIL operation is a no-op.
+
+@symbol("dispatch_semaphore_create") extern native "c" func gSemCreate(n: int): int;
+@symbol("dispatch_semaphore_wait") extern native "c" func gSemWait(s: int, deadline: int): int;
+@symbol("dispatch_semaphore_signal") extern native "c" func gSemSignal(s: int): int;
+@symbol("dispatch_time") extern native "c" func gDispatchTime(when: int, delta: int): int;
+@symbol("malloc") extern native "c" func gMalloc(n: int): int;
+@symbol("free") extern native "c" func gFree(p: int): void;
+@symbol("memcpy") extern native "c" func gMemcpy(dst: int, src: int, n: int): int;
+@symbol("__error") extern native "c" func gErrnoPtr(): int;
+@symbol("getpid") extern native "c" func gGetpid(): int32;
+@symbol("pthread_attr_init") extern native "c" func gAttrInit(a: int): int32;
+@symbol("pthread_attr_setstacksize") extern native "c" func gAttrSetStack(a: int, n: int): int32;
+@symbol("pthread_attr_setdetachstate") extern native "c" func gAttrSetDetach(a: int, s: int32): int32;
+@symbol("pthread_attr_destroy") extern native "c" func gAttrDestroy(a: int): int32;
+@symbol("pthread_create") extern native "c" func gPthreadCreate(t: int, a: int, f: int, arg: int): int32;
+@symbol("pthread_self") extern native "c" func gPthreadSelf(): int;
+@symbol("pthread_threadid_np") extern native "c" func gThreadIdNp(t: int, out: int): int32;
+@symbol("pthread_setname_np") extern native "c" func gSetName(name: int): int32;
+@symbol("pthread_getname_np") extern native "c" func gGetName(t: int, buf: int, n: int): int32;
+
+## PTHREAD_CREATE_DETACHED: nobody joins the OS thread (a Python join
+## waits for the thread's handle instead, lib/_thread.py).
+const PTHREAD_DETACHED: int = 2;
+## The size of Darwin's pthread_attr_t.
+const ATTR_SIZE: int = 64;
+## DISPATCH_TIME_NOW and DISPATCH_TIME_FOREVER.
+const TIME_NOW: int = 0;
+const TIME_FOREVER: int = -1;
+
+## What the interpreter does for the GIL: save and load a thread's state
+## when the GIL changes hands, and run a new thread's Python code.
+pub interface GilClient {
+    func switchTo(me: int): void;
+    func runThread(tnum: int): void;
+}
+
+## Holds the client (an Option of an interface type leaks natively:
+## usersguide/loup-notes.md #21).
+pub class GilBox {
+    pub let client: GilClient;
+
+    new(client: GilClient) {
+        this.client = client;
+    }
+}
+
+## The GIL's semaphore; 0 until threads start (every operation is then a
+## no-op).
+var gilSem: int = 0;
+## The thread holding the GIL (0 while nobody does).
+var gilHolder: int = 0;
+## The thread whose state the interpreter's fields hold (0: nobody's).
+var gilOwner: int = 0;
+## Set by a thread that waited a switch interval for the GIL.
+var gilDropReq: int = 0;
+## The switch interval, in nanoseconds.
+var gilSwitchNs: int = 5000000;
+## The main thread's number (the thread that forked, in a child).
+var gilMainTnum: int = 1;
+## Set at exit: a thread other than the main one that takes the GIL then
+## stops for good, as daemon threads do in CPython.
+var gilFinalizing: bool = false;
+## Semaphores of threads that ended, for new threads.
+var gilPool: list[int] = [];
+var gilClient: Option[GilBox] = None;
+
+## Whether the C library can be called (not under `loup run`).
+pub func gilNative(): bool {
+    try {
+        let p = gGetpid() as int;
+        return p > 0;
+    } catch (TypeError as e) {
+        return false;
+    }
+}
+
+## Whether threads have started (the GIL exists).
+pub func gilActive(): bool {
+    return gilSem != 0;
+}
+
+## Makes the GIL, held by thread mainTnum, the caller.
+pub func gilStart(mainTnum: int, box: GilBox): void {
+    gilClient = Some(box);
+    gilMainTnum = mainTnum;
+    gilSem = gSemCreate(0);
+    gilHolder = mainTnum;
+    gilOwner = mainTnum;
+}
+
+## The running thread's number.
+pub func gilCurrent(): int {
+    return if (gilSem == 0) { gilMainTnum } else { gilHolder };
+}
+
+## Whether the running thread is the main thread.
+pub func gilIsMain(): bool {
+    return gilSem == 0 or gilHolder == gilMainTnum;
+}
+
+## The main thread's number.
+pub func gilMain(): int {
+    return gilMainTnum;
+}
+
+## The thread whose state the interpreter's fields hold.
+pub func gilStateOwner(): int {
+    return gilOwner;
+}
+
+pub func gilSetStateOwner(tnum: int): void {
+    gilOwner = tnum;
+}
+
+## The switch interval in nanoseconds (at least 1).
+pub func gilSetSwitchNs(ns: int): void {
+    gilSwitchNs = if (ns < 1) { 1 } else { ns };
+}
+
+## From now on threads other than the main one stop when they take the
+## GIL (interpreter exit).
+pub func gilFinalize(): void {
+    gilFinalizing = true;
+}
+
+## Lets the GIL go; returns the caller's thread number, for gilAcquire or
+## gilReacquire (0 when threads have not started).
+pub func gilRelease(): int {
+    if (gilSem == 0) {
+        return 0;
+    }
+    let me = gilHolder;
+    gilHolder = 0;
+    let r = gSemSignal(gilSem);
+    return me;
+}
+
+## Takes the GIL for thread me (0: nothing to do), setting the drop
+## request each switch interval it waits, and loads its state when the
+## interpreter's fields hold another thread's.
+pub safe func gilAcquire(me: int): void {
+    if (me == 0 or gilSem == 0) {
+        return;
+    }
+    while (gSemWait(gilSem, gDispatchTime(TIME_NOW, gilSwitchNs)) != 0) {
+        gilDropReq = 1;
+    }
+    gilHolder = me;
+    gilDropReq = 0;
+    if (gilFinalizing and me != gilMainTnum) {
+        gilHolder = 0;
+        let r = gSemSignal(gilSem);
+        gilPark();
+    }
+    if (gilOwner != me) {
+        match gilClient {
+            Some(b) => { b.client.switchTo(me); },
+            None => {},
+        }
+    }
+}
+
+## gilAcquire after a blocking C call, keeping the call's errno.
+pub safe func gilReacquire(me: int): void {
+    if (me == 0) {
+        return;
+    }
+    let save = gMalloc(8);
+    let a = gMemcpy(save, gErrnoPtr(), 4);
+    gilAcquire(me);
+    let b = gMemcpy(gErrnoPtr(), save, 4);
+    gFree(save);
+}
+
+## The check point's part (Builtins.signalCheckpoint): lets a thread that
+## asked for the GIL have it.
+pub safe func gilCheck(): void {
+    if (gilDropReq == 0 or gilSem == 0) {
+        return;
+    }
+    let me = gilRelease();
+    gilAcquire(me);
+}
+
+## Blocks the calling thread for good.
+func gilPark(): void {
+    let s = gSemCreate(0);
+    while (true) {
+        let r = gSemWait(s, TIME_FOREVER);
+    }
+}
+
+## pthread_self() of the calling thread (threading.get_ident()), or 1
+## under `loup run`.
+pub func gilSelfIdent(): int {
+    try {
+        return gPthreadSelf();
+    } catch (TypeError as e) {
+        return 1;
+    }
+}
+
+## The address of a buffer holding the calling thread's 64-bit system id
+## (pthread_threadid_np), which the caller reads and frees; 0 on failure.
+pub func gilNativeIdBuf(): int {
+    let buf = gMalloc(8);
+    if ((gThreadIdNp(0, buf) as int) != 0) {
+        gFree(buf);
+        return 0;
+    }
+    return buf;
+}
+
+## pthread_setname_np() with the NUL-terminated name at p: 0 or an errno.
+pub func gilSetName(p: int): int {
+    return gSetName(p) as int;
+}
+
+## The address of a 64-byte buffer holding the calling thread's name
+## (NUL-terminated), which the caller reads and frees; 0 on failure.
+pub func gilNameBuf(): int {
+    let buf = gMalloc(64);
+    if ((gGetName(gPthreadSelf(), buf, 64) as int) != 0) {
+        gFree(buf);
+        return 0;
+    }
+    return buf;
+}
+
+pub func gilFree(p: int): void {
+    gFree(p);
+}
+
+pub func gilMalloc(n: int): int {
+    return gMalloc(n);
+}
+
+## Whether pthread_attr_setstacksize() accepts n bytes (threading.stack_size).
+pub func gilStackSizeOk(n: int): bool {
+    let attr = gMalloc(ATTR_SIZE);
+    let a = gAttrInit(attr);
+    let ok = (gAttrSetStack(attr, n) as int) == 0;
+    let d = gAttrDestroy(attr);
+    gFree(attr);
+    return ok;
+}
+
+## Starts an OS thread with a stack of stackSize bytes that runs Python
+## thread tnum (GilClient.runThread once it holds the GIL): the
+## pthread_create() result (0, or an errno) and the address of the
+## pthread_t it wrote, which the caller reads and frees.
+pub func gilSpawn(tnum: int, stackSize: int): (int, int) {
+    let attr = gMalloc(ATTR_SIZE);
+    let tid = gMalloc(16);
+    let a = gAttrInit(attr);
+    let s = gAttrSetStack(attr, stackSize);
+    let d = gAttrSetDetach(attr, PTHREAD_DETACHED as int32);
+    let rc = gPthreadCreate(tid, attr, addressOf(gilThreadMain) as int, tnum) as int;
+    let x = gAttrDestroy(attr);
+    gFree(attr);
+    return (rc, tid);
+}
+
+## The OS thread's body: waits for the GIL, runs the Python thread, and
+## lets the GIL go for good.
+pub safe func gilThreadMain(arg: int): int {
+    gilAcquire(arg);
+    try {
+        match gilClient {
+            Some(b) => { b.client.runThread(arg); },
+            None => {},
+        }
+    } catch (Exception as e) {
+    }
+    gilOwner = 0;
+    gilHolder = 0;
+    let r = gSemSignal(gilSem);
+    return 0;
+}
+
+## A semaphore with no permit for a thread to wait on (from the pool of
+## ended threads' when there is one, emptied of any stale permit).
+pub func semGet(): int {
+    let n = gilPool.len();
+    if (n > 0) {
+        let s = gilPool[n - 1];
+        gilPool.pop();
+        while (gSemWait(s, TIME_NOW) == 0) {
+        }
+        return s;
+    }
+    return gSemCreate(0);
+}
+
+## Gives an ended thread's semaphore back to the pool.
+pub func semPut(s: int): void {
+    gilPool.push(s);
+}
+
+## Waits for a permit of semaphore s, at most ns nanoseconds (negative:
+## forever); whether one came.
+pub func semWait(s: int, ns: int): bool {
+    let deadline = if (ns < 0) { TIME_FOREVER } else { gDispatchTime(TIME_NOW, ns) };
+    return gSemWait(s, deadline) == 0;
+}
+
+## Adds a permit to semaphore s.
+pub func semPost(s: int): void {
+    let r = gSemSignal(s);
+}
+
+## In a forked child, where only the calling thread (tnum) lives: a new
+## GIL, held by it, and no pooled semaphores (the child has none of the
+## parent's kernel semaphores). Returns the thread's new semaphore.
+pub func gilAfterFork(tnum: int): int {
+    gilPool = [];
+    gilMainTnum = tnum;
+    gilDropReq = 0;
+    if (gilSem != 0) {
+        gilSem = gSemCreate(0);
+        gilHolder = tnum;
+        gilOwner = tnum;
+    }
+    return gSemCreate(0);
+}

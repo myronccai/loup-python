@@ -1,0 +1,22 @@
+counter 40000
+appends 4000 4000
+rlock never interleaves True 6
+rlock release: cannot release un-acquired lock
+released by another thread False
+timed acquire False True
+non-blocking acquire False
+acquire released later True
+condition go [0, 1, 2, 3]
+condition wait timeout False
+semaphore peak 2
+bounded: Semaphore released too many times
+event wait timeout False False
+event set by another thread True
+barrier [0, 1, 2] ['action']
+barrier timed out, broken: True
+consumed 20 1900
+queue get timed out
+sleeps overlap True
+lock waits overlap True
+busy thread shares the GIL True True
+--- exit 0

@@ -1,0 +1,25 @@
+squares [(0, 0), (1, 1), (2, 4), (3, 9), (4, 16), (5, 25), (6, 36), (7, 49)]
+alive after join [False, False, False, False, False, False, False, False]
+names ['sq-0', 'sq-1', 'sq-2']
+main MainThread True
+main ident True
+who [('who-0', (True, True, True)), ('who-1', (True, True, True)), ('who-2', (True, True, True))]
+distinct idents True True True
+subclass total 499500
+start_new_thread [6] True
+hooked [('ValueError', "invalid literal for int() with base 10: 'x'", 'bad')]
+SystemExit in thread ends it False
+after a short join True
+after a full join False
+join before start: cannot join thread before it is started
+
+second start: threads can only be started once
+join self: cannot join current thread
+start_new_thread: 2nd arg must be a tuple
+exc_info per thread [(0, 'KeyError(0)'), (1, 'KeyError(1)'), (2, 'KeyError(2)')]
+main exc_info (None, None, None)
+deep recursion in a thread [800]
+daemon True True 2
+done
+--- exit 0
+ZeroDivisionError: division by zero

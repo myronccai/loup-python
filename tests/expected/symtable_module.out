@@ -1,0 +1,635 @@
+['CELL', 'DEF_ANNOT', 'DEF_BOUND', 'DEF_COMP_CELL', 'DEF_COMP_ITER', 'DEF_FREE_CLASS', 'DEF_GLOBAL', 'DEF_IMPORT', 'DEF_LOCAL', 'DEF_NONLOCAL', 'DEF_PARAM', 'DEF_TYPE_PARAM', 'FREE', 'GLOBAL_EXPLICIT', 'GLOBAL_IMPLICIT', 'LOCAL', 'SCOPE_MASK', 'SCOPE_OFF', 'TYPE_ANNOTATION', 'TYPE_CLASS', 'TYPE_FUNCTION', 'TYPE_MODULE', 'TYPE_TYPE_ALIAS', 'TYPE_TYPE_PARAMETERS', 'TYPE_TYPE_VARIABLE', 'USE', 'symtable']
+[('USE', 16), ('DEF_GLOBAL', 1), ('DEF_NONLOCAL', 8), ('DEF_LOCAL', 2), ('DEF_PARAM', 4), ('DEF_TYPE_PARAM', 1024), ('DEF_FREE_CLASS', 64), ('DEF_IMPORT', 128), ('DEF_ANNOT', 256), ('DEF_COMP_ITER', 512), ('DEF_COMP_CELL', 2048)] 134 12 15
+[(0, 'FUNCTION'), (1, 'CLASS'), (2, 'MODULE'), (3, 'ANNOTATION'), (4, 'TYPE_ALIAS'), (5, 'TYPE_PARAMETERS'), (6, 'TYPE_VARIABLE')] [(1, 'LOCAL'), (2, 'GLOBAL_EXPLICIT'), (3, 'GLOBAL_IMPLICIT'), (4, 'FREE'), (5, 'CELL')]
+symtable entry builtins <class 'symtable entry'>
+True True True
+['children', 'id', 'lineno', 'name', 'nested', 'symbols', 'type', 'varnames']
+AttributeError readonly attribute
+AttributeError readonly attribute
+AttributeError 'symtable entry' object has no attribute 'spam' and no __dict__ for setting new attributes
+TypeError cannot create 'symtable entry' instances
+{'y': 4098}
+{'y': 4098}
+{'y': 12304}
+{'z': 12304}
+ValueError symtable() arg 3 must be 'exec' or 'eval' or 'single'
+TypeError symtable() arg 1 must be a string or bytes object
+TypeError expected str, bytes or os.PathLike object, not int
+TypeError expected str, bytes or os.PathLike object, not bytearray
+TypeError symtable() argument 3 must be str, not int
+TypeError symtable() argument 'module' must be str or None, not int
+SyntaxError source code string cannot contain null bytes
+ValueError embedded null character
+ValueError embedded null character
+== 'import os.path, sys as s\nfrom a import b as c\nfrom d import *\nx = 1\ndel y\nz += 1\n'
+MODULE top line=0 nested=0 varnames=[]
+    c LOCAL:DEF_IMPORT
+    os LOCAL:DEF_IMPORT
+    s LOCAL:DEF_IMPORT
+    x LOCAL:DEF_LOCAL
+    y LOCAL:DEF_LOCAL
+    z LOCAL:DEF_LOCAL
+== '42'
+MODULE top line=0 nested=0 varnames=[]
+== 'x = 1'
+MODULE top line=0 nested=0 varnames=[]
+    x LOCAL:DEF_LOCAL
+== 'def f(a, /, b, *c, d=1, e, **g):\n    global G\n    G = a\n    h = b\n    return c\n'
+MODULE top line=0 nested=0 varnames=[]
+    G GLOBAL_EXPLICIT:DEF_GLOBAL
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=['a', 'b', 'd', 'e', 'c', 'g']
+      G GLOBAL_EXPLICIT:DEF_GLOBAL|DEF_LOCAL
+      a LOCAL:USE|DEF_PARAM
+      b LOCAL:USE|DEF_PARAM
+      c LOCAL:USE|DEF_PARAM
+      d LOCAL:DEF_PARAM
+      e LOCAL:DEF_PARAM
+      g LOCAL:DEF_PARAM
+      h LOCAL:DEF_LOCAL
+== 'def f():\n    x = 1\n    y = 2\n    def g():\n        nonlocal y\n        y = 3\n        return x\n    return g\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      g LOCAL:USE|DEF_LOCAL
+      x CELL:DEF_LOCAL
+      y CELL:DEF_LOCAL
+    ANNOTATION __annotate__ line=4 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+    FUNCTION g line=4 nested=1 varnames=[]
+        x FREE:USE
+        y FREE:DEF_NONLOCAL|DEF_LOCAL
+== 'def f():\n    x = 1\n    class A:\n        x = 2\n        def method(self):\n            return x\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      A LOCAL:DEF_LOCAL
+      x CELL:DEF_LOCAL
+    CLASS A line=3 nested=1 varnames=[]
+        method LOCAL:DEF_LOCAL
+        x LOCAL:DEF_LOCAL|DEF_FREE_CLASS
+      ANNOTATION __annotate__ line=5 nested=1 varnames=['.format']
+          .format LOCAL:USE|DEF_PARAM
+          __classdict__ FREE:USE
+      FUNCTION method line=5 nested=1 varnames=['self']
+          self LOCAL:DEF_PARAM
+          x FREE:USE
+== 'class C:\n    def m(self):\n        return super().m()\n    def n(self):\n        return __class__\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  CLASS C line=1 nested=0 varnames=[]
+      m LOCAL:DEF_LOCAL
+      n LOCAL:DEF_LOCAL
+    ANNOTATION __annotate__ line=2 nested=0 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        __classdict__ FREE:USE
+    FUNCTION m line=2 nested=0 varnames=['self']
+        __class__ FREE:USE
+        self LOCAL:DEF_PARAM
+        super GLOBAL_IMPLICIT:USE
+    ANNOTATION __annotate__ line=4 nested=0 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        __classdict__ FREE:USE
+    FUNCTION n line=4 nested=0 varnames=['self']
+        __class__ FREE:USE
+        self LOCAL:DEF_PARAM
+== 'lambda x, y=z: lambda: x + w'
+MODULE top line=0 nested=0 varnames=[]
+    z GLOBAL_IMPLICIT:USE
+  FUNCTION <lambda> line=1 nested=0 varnames=['x', 'y']
+      x CELL:DEF_PARAM
+      y LOCAL:DEF_PARAM
+    FUNCTION <lambda> line=1 nested=1 varnames=[]
+        w GLOBAL_IMPLICIT:USE
+        x FREE:USE
+== '@deco\nclass C(Base, metaclass=M):\n    attr = 1\n'
+MODULE top line=0 nested=0 varnames=[]
+    Base GLOBAL_IMPLICIT:USE
+    C LOCAL:DEF_LOCAL
+    M GLOBAL_IMPLICIT:USE
+    deco GLOBAL_IMPLICIT:USE
+  CLASS C line=2 nested=0 varnames=[]
+      attr LOCAL:DEF_LOCAL
+== 'async def f():\n    async with a as b:\n        pass\n    async for x in y:\n        await z\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      a GLOBAL_IMPLICIT:USE
+      b LOCAL:DEF_LOCAL
+      x LOCAL:DEF_LOCAL
+      y GLOBAL_IMPLICIT:USE
+      z GLOBAL_IMPLICIT:USE
+== 'def f():\n    yield 1\n    yield from g\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      g GLOBAL_IMPLICIT:USE
+== 'try:\n    pass\nexcept E as e:\n    pass\nwith a as (b, c):\n    pass\nfor i in r:\n    pass\n'
+MODULE top line=0 nested=0 varnames=[]
+    E GLOBAL_IMPLICIT:USE
+    a GLOBAL_IMPLICIT:USE
+    b LOCAL:DEF_LOCAL
+    c LOCAL:DEF_LOCAL
+    e LOCAL:DEF_LOCAL
+    i LOCAL:DEF_LOCAL
+    r GLOBAL_IMPLICIT:USE
+== "match x:\n    case [a, *b, {'k': c, **d}, C(e, f=g), h as i] if j:\n        pass\n    case (1 | 2) as k:\n        pass\n"
+MODULE top line=0 nested=0 varnames=[]
+    C GLOBAL_IMPLICIT:USE
+    a LOCAL:DEF_LOCAL
+    b LOCAL:DEF_LOCAL
+    c LOCAL:DEF_LOCAL
+    d LOCAL:DEF_LOCAL
+    e LOCAL:DEF_LOCAL
+    g LOCAL:DEF_LOCAL
+    h LOCAL:DEF_LOCAL
+    i LOCAL:DEF_LOCAL
+    j GLOBAL_IMPLICIT:USE
+    k LOCAL:DEF_LOCAL
+    x GLOBAL_IMPLICIT:USE
+== "f'{a!r:{b}}'\nt'{c}'\na[1:2:3]\n(x if y else z)\n{**m, 'k': v}\n(p < q < r)\nf(*args, kw=1, **kws)\n"
+MODULE top line=0 nested=0 varnames=[]
+    a GLOBAL_IMPLICIT:USE
+    args GLOBAL_IMPLICIT:USE
+    b GLOBAL_IMPLICIT:USE
+    c GLOBAL_IMPLICIT:USE
+    f GLOBAL_IMPLICIT:USE
+    kws GLOBAL_IMPLICIT:USE
+    m GLOBAL_IMPLICIT:USE
+    p GLOBAL_IMPLICIT:USE
+    q GLOBAL_IMPLICIT:USE
+    r GLOBAL_IMPLICIT:USE
+    v GLOBAL_IMPLICIT:USE
+    x GLOBAL_IMPLICIT:USE
+    y GLOBAL_IMPLICIT:USE
+    z GLOBAL_IMPLICIT:USE
+== '[x for x in y]'
+MODULE top line=0 nested=0 varnames=[]
+    x LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+    y GLOBAL_IMPLICIT:USE
+== '(x for x in y)'
+MODULE top line=0 nested=0 varnames=[]
+    y GLOBAL_IMPLICIT:USE
+  FUNCTION <genexpr> line=1 nested=0 varnames=['.0']
+      .0 LOCAL:DEF_PARAM
+      x LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+== '{k: v for k, v in z if k}\n{s for s in t}\n'
+MODULE top line=0 nested=0 varnames=[]
+    k LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+    s LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+    t GLOBAL_IMPLICIT:USE
+    v LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+    z GLOBAL_IMPLICIT:USE
+== '[(lambda: x) for x in [1]]'
+MODULE top line=0 nested=0 varnames=[]
+    x CELL:DEF_LOCAL|DEF_COMP_ITER|DEF_COMP_CELL
+  FUNCTION <lambda> line=1 nested=1 varnames=[]
+      x FREE:USE
+== 'def f(xs, k):\n    local = 1\n    return [x + k + local for x in xs]\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=['xs', 'k']
+      k LOCAL:USE|DEF_PARAM
+      local LOCAL:USE|DEF_LOCAL
+      x LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+      xs LOCAL:USE|DEF_PARAM
+== 'def f():\n    return [[x + y for x in a] for y in b]\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      a GLOBAL_IMPLICIT:USE
+      b GLOBAL_IMPLICIT:USE
+      x LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+      y LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+== 'def f():\n    [y := 1 for x in z]\n    return y\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      x LOCAL:DEF_LOCAL|DEF_COMP_ITER
+      y LOCAL:USE|DEF_LOCAL
+      z GLOBAL_IMPLICIT:USE
+== '[y := 1 for x in z]'
+MODULE top line=0 nested=0 varnames=[]
+    x LOCAL:DEF_LOCAL|DEF_COMP_ITER
+    y GLOBAL_EXPLICIT:DEF_GLOBAL
+    z GLOBAL_IMPLICIT:USE
+== 'def f():\n    global g\n    [g := 1 for x in z]\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+    g GLOBAL_EXPLICIT:DEF_GLOBAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      g GLOBAL_EXPLICIT:DEF_GLOBAL|DEF_LOCAL
+      x LOCAL:DEF_LOCAL|DEF_COMP_ITER
+      z GLOBAL_IMPLICIT:USE
+== 'class C:\n    k = 1\n    values = [k for _ in ()]\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  CLASS C line=1 nested=0 varnames=[]
+      _ LOCAL:DEF_LOCAL|DEF_COMP_ITER
+      k LOCAL:DEF_LOCAL
+      values LOCAL:DEF_LOCAL
+== 'def outer(k):\n    class C:\n        k = 1\n        values = [k for _ in ()]\n'
+MODULE top line=0 nested=0 varnames=[]
+    outer LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION outer line=1 nested=0 varnames=['k']
+      C LOCAL:DEF_LOCAL
+      k CELL:DEF_PARAM
+    CLASS C line=2 nested=1 varnames=[]
+        _ LOCAL:DEF_LOCAL|DEF_COMP_ITER
+        k LOCAL:DEF_LOCAL|DEF_FREE_CLASS
+        values LOCAL:DEF_LOCAL
+== 'class C:\n    [super() for x in y]\n    def f(self):\n        return [__class__ for x in y]\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  CLASS C line=1 nested=0 varnames=[]
+      __class__ GLOBAL_IMPLICIT:USE
+      f LOCAL:DEF_LOCAL
+      super GLOBAL_IMPLICIT:USE
+      x LOCAL:DEF_LOCAL|DEF_COMP_ITER
+      y GLOBAL_IMPLICIT:USE
+    ANNOTATION __annotate__ line=3 nested=0 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        __classdict__ FREE:USE
+    FUNCTION f line=3 nested=0 varnames=['self']
+        __class__ FREE:USE
+        self LOCAL:DEF_PARAM
+        x LOCAL:DEF_LOCAL|DEF_COMP_ITER
+        y GLOBAL_IMPLICIT:USE
+== 'async def f():\n    return [x async for x in y]\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      x LOCAL:USE|DEF_LOCAL|DEF_COMP_ITER
+      y GLOBAL_IMPLICIT:USE
+== "x: int\ny: str = 'a'\n"
+MODULE top line=0 nested=0 varnames=[]
+    __conditional_annotations__ GLOBAL_IMPLICIT:USE
+    x LOCAL:DEF_LOCAL|DEF_ANNOT
+    y LOCAL:DEF_LOCAL|DEF_ANNOT
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+      int GLOBAL_IMPLICIT:USE
+      str GLOBAL_IMPLICIT:USE
+== 'class C:\n    x: int\n    if a:\n        y: str\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  CLASS C line=1 nested=0 varnames=[]
+      __conditional_annotations__ GLOBAL_IMPLICIT:USE
+      a GLOBAL_IMPLICIT:USE
+      x LOCAL:DEF_LOCAL|DEF_ANNOT
+      y LOCAL:DEF_LOCAL|DEF_ANNOT
+    ANNOTATION __annotate__ line=2 nested=0 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        __classdict__ FREE:USE
+        int GLOBAL_IMPLICIT:USE
+        str GLOBAL_IMPLICIT:USE
+== 'def f():\n    x: int\n    y: list[int] = []\n'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+  FUNCTION f line=1 nested=0 varnames=[]
+      x LOCAL:DEF_LOCAL|DEF_ANNOT
+      y LOCAL:DEF_LOCAL|DEF_ANNOT
+    ANNOTATION __annotate__ line=2 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+== 'def f(a: int, *b: str, c: float = 1, **d: dict) -> None: pass'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+      dict GLOBAL_IMPLICIT:USE
+      float GLOBAL_IMPLICIT:USE
+      int GLOBAL_IMPLICIT:USE
+      str GLOBAL_IMPLICIT:USE
+  FUNCTION f line=1 nested=0 varnames=['a', 'c', 'b', 'd']
+      a LOCAL:DEF_PARAM
+      b LOCAL:DEF_PARAM
+      c LOCAL:DEF_PARAM
+      d LOCAL:DEF_PARAM
+== 'class C:\n    def f(self, a: int) -> T: pass\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  CLASS C line=1 nested=0 varnames=[]
+      f LOCAL:DEF_LOCAL
+    ANNOTATION __annotate__ line=2 nested=0 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        T GLOBAL_IMPLICIT:USE
+        __classdict__ FREE:USE
+        int GLOBAL_IMPLICIT:USE
+    FUNCTION f line=2 nested=0 varnames=['self', 'a']
+        a LOCAL:DEF_PARAM
+        self LOCAL:DEF_PARAM
+== 'x.y: int\n(z): int\n'
+MODULE top line=0 nested=0 varnames=[]
+    __conditional_annotations__ GLOBAL_IMPLICIT:USE
+    x GLOBAL_IMPLICIT:USE
+  ANNOTATION __annotate__ line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+      int GLOBAL_IMPLICIT:USE
+== 'from __future__ import annotations\nx: int\ndef f(a: int) -> str: pass\nclass C:\n    y: int\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+    __conditional_annotations__ GLOBAL_IMPLICIT:USE
+    annotations LOCAL:DEF_IMPORT
+    f LOCAL:DEF_LOCAL
+    x LOCAL:DEF_LOCAL|DEF_ANNOT
+  FUNCTION f line=3 nested=0 varnames=['a']
+      a LOCAL:DEF_PARAM
+  CLASS C line=4 nested=0 varnames=[]
+      y LOCAL:DEF_LOCAL|DEF_ANNOT
+== 'type A = int\ntype B[T] = list[T]\n'
+MODULE top line=0 nested=0 varnames=[]
+    A LOCAL:DEF_LOCAL
+    B LOCAL:DEF_LOCAL
+  TYPE_ALIAS A line=1 nested=0 varnames=['.format']
+      .format LOCAL:USE|DEF_PARAM
+      int GLOBAL_IMPLICIT:USE
+  TYPE_PARAMETERS B line=2 nested=0 varnames=[]
+      T CELL:DEF_LOCAL|DEF_TYPE_PARAM
+    TYPE_ALIAS B line=2 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        T FREE:USE
+        list GLOBAL_IMPLICIT:USE
+== 'def f[T: (int, str), U = int, *V = (), **W = []](a: T) -> U: pass'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  TYPE_PARAMETERS f line=1 nested=0 varnames=['.defaults']
+      .defaults LOCAL:DEF_PARAM
+      T CELL:DEF_LOCAL|DEF_TYPE_PARAM
+      U CELL:DEF_LOCAL|DEF_TYPE_PARAM
+      V LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+      W LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+    TYPE_VARIABLE T line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        int GLOBAL_IMPLICIT:USE
+        str GLOBAL_IMPLICIT:USE
+    TYPE_VARIABLE U line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        int GLOBAL_IMPLICIT:USE
+    TYPE_VARIABLE V line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+    TYPE_VARIABLE W line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+    ANNOTATION __annotate__ line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        T FREE:USE
+        U FREE:USE
+    FUNCTION f line=1 nested=1 varnames=['a']
+        a LOCAL:DEF_PARAM
+== 'class C[T: int, U: (int, str) = int]:\n    pass\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  TYPE_PARAMETERS C line=1 nested=0 varnames=[]
+      .generic_base LOCAL:USE|DEF_LOCAL
+      .type_params CELL:USE|DEF_LOCAL
+      T LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+      U LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+    TYPE_VARIABLE T line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        int GLOBAL_IMPLICIT:USE
+    TYPE_VARIABLE U line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        int GLOBAL_IMPLICIT:USE
+        str GLOBAL_IMPLICIT:USE
+    TYPE_VARIABLE U line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        int GLOBAL_IMPLICIT:USE
+    CLASS C line=1 nested=1 varnames=[]
+        .type_params FREE:USE
+        __type_params__ LOCAL:DEF_LOCAL
+== 'class C:\n    type A[T] = list[T]\n    def f[T: x](self): pass\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  CLASS C line=1 nested=0 varnames=[]
+      A LOCAL:DEF_LOCAL
+      f LOCAL:DEF_LOCAL
+    TYPE_PARAMETERS A line=2 nested=0 varnames=[]
+        T CELL:DEF_LOCAL|DEF_TYPE_PARAM
+        __classdict__ FREE:USE|DEF_FREE_CLASS
+      TYPE_ALIAS A line=2 nested=1 varnames=['.format']
+          .format LOCAL:USE|DEF_PARAM
+          T FREE:USE
+          __classdict__ FREE:USE
+          list GLOBAL_IMPLICIT:USE
+    TYPE_PARAMETERS f line=3 nested=0 varnames=['.defaults']
+        .defaults LOCAL:DEF_PARAM
+        T LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+        __classdict__ FREE:USE|DEF_FREE_CLASS
+      TYPE_VARIABLE T line=3 nested=1 varnames=['.format']
+          .format LOCAL:USE|DEF_PARAM
+          __classdict__ FREE:USE
+          x GLOBAL_IMPLICIT:USE
+      ANNOTATION __annotate__ line=3 nested=1 varnames=['.format']
+          .format LOCAL:USE|DEF_PARAM
+          __classdict__ FREE:USE
+      FUNCTION f line=3 nested=1 varnames=['self']
+          self LOCAL:DEF_PARAM
+== 'def f[T](*, a=1): pass'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+  TYPE_PARAMETERS f line=1 nested=0 varnames=['.defaults', '.kwdefaults']
+      .defaults LOCAL:DEF_PARAM
+      .kwdefaults LOCAL:DEF_PARAM
+      T LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+    ANNOTATION __annotate__ line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+    FUNCTION f line=1 nested=1 varnames=['a']
+        a LOCAL:DEF_PARAM
+== 'class __A:\n    __x = 1\n    def __m(self, __y):\n        __z = self.__x\n        return __y\n'
+MODULE top line=0 nested=0 varnames=[]
+    __A LOCAL:DEF_LOCAL
+  CLASS __A line=1 nested=0 varnames=[]
+      _A__m LOCAL:DEF_LOCAL
+      _A__x LOCAL:DEF_LOCAL
+    ANNOTATION __annotate__ line=3 nested=0 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+        __classdict__ FREE:USE
+    FUNCTION __m line=3 nested=0 varnames=['self', '_A__y']
+        _A__y LOCAL:USE|DEF_PARAM
+        _A__z LOCAL:DEF_LOCAL
+        self LOCAL:USE|DEF_PARAM
+== 'class C[__T]:\n    def f(self, __a: __T): __b = __T\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+  TYPE_PARAMETERS C line=1 nested=0 varnames=[]
+      .generic_base LOCAL:USE|DEF_LOCAL
+      .type_params CELL:USE|DEF_LOCAL
+      _C__T CELL:DEF_LOCAL|DEF_TYPE_PARAM
+    CLASS C line=1 nested=1 varnames=[]
+        .type_params FREE:USE
+        _C__T FREE:
+        __type_params__ LOCAL:DEF_LOCAL
+        f LOCAL:DEF_LOCAL
+      ANNOTATION __annotate__ line=2 nested=1 varnames=['.format']
+          .format LOCAL:USE|DEF_PARAM
+          _C__T FREE:USE
+          __classdict__ FREE:USE
+      FUNCTION f line=2 nested=1 varnames=['self', '_C__a']
+          _C__T FREE:USE
+          _C__a LOCAL:DEF_PARAM
+          _C__b LOCAL:DEF_LOCAL
+          self LOCAL:DEF_PARAM
+== 'class _:\n    __x = 1\nclass C:\n    import __os\n    __dunder__ = 1\n'
+MODULE top line=0 nested=0 varnames=[]
+    C LOCAL:DEF_LOCAL
+    _ LOCAL:DEF_LOCAL
+  CLASS _ line=1 nested=0 varnames=[]
+      __x LOCAL:DEF_LOCAL
+  CLASS C line=3 nested=0 varnames=[]
+      _C__os LOCAL:DEF_IMPORT
+      __dunder__ LOCAL:DEF_LOCAL
+<SymbolTable for module ?> module top 0 False False True
+['Mine', '__conditional_annotations__', 'bar', 'glob', 'some_var', 'spam', 'sys'] ['<SymbolTable for __annotate__ in ?>', '<Class SymbolTable for Mine in ?>', '<SymbolTable for __annotate__ in ?>', '<Function SymbolTable for spam in ?>']
+<Function SymbolTable for spam in ?> ['a', 'b', 'kw', 'var'] ['a', 'b', 'internal', 'kw', 'var', 'x'] ['bar', 'glob']
+() ('x',) ('x',) True
+<symbol 'glob': GLOBAL_IMPLICIT, USE>
+<symbol 'bar': GLOBAL_EXPLICIT, DEF_GLOBAL|DEF_LOCAL>
+<symbol 'a': LOCAL, DEF_PARAM>
+<symbol 'internal': LOCAL, USE|DEF_LOCAL>
+<symbol 'x': CELL, DEF_LOCAL>
+<symbol 'x': FREE, USE> True True
+True True
+<symbol 'x': LOCAL, USE|DEF_LOCAL|DEF_COMP_ITER>
+== 'def f(x):\n    global x'
+SyntaxError name 'x' is parameter and global (<case>, line 2) ("name 'x' is parameter and global",) <case> 2 5 2 13 None
+== 'def f(x):\n    nonlocal x'
+SyntaxError name 'x' is parameter and nonlocal (<case>, line 2) ("name 'x' is parameter and nonlocal",) <case> 2 5 2 15 None
+== 'def f():\n    x = 1\n    global x'
+SyntaxError name 'x' is assigned to before global declaration (<case>, line 3) ("name 'x' is assigned to before global declaration",) <case> 3 5 3 13 None
+== 'def f():\n    print(x)\n    global x'
+SyntaxError name 'x' is used prior to global declaration (<case>, line 3) ("name 'x' is used prior to global declaration",) <case> 3 5 3 13 None
+== 'def f():\n    x: int\n    global x'
+SyntaxError annotated name 'x' can't be global (<case>, line 3) ("annotated name 'x' can't be global",) <case> 3 5 3 13 None
+== 'def f():\n    def g():\n        x = 1\n        nonlocal x\n'
+SyntaxError name 'x' is assigned to before nonlocal declaration (<case>, line 4) ("name 'x' is assigned to before nonlocal declaration",) <case> 4 9 4 19 None
+== 'def f():\n    x = 1\n    def g():\n        print(x)\n        nonlocal x\n'
+SyntaxError name 'x' is used prior to nonlocal declaration (<case>, line 5) ("name 'x' is used prior to nonlocal declaration",) <case> 5 9 5 19 None
+== 'def f():\n    def g():\n        nonlocal x\n'
+SyntaxError no binding for nonlocal 'x' found (<case>, line 3) ("no binding for nonlocal 'x' found",) <case> 3 9 3 19 None
+== 'nonlocal x'
+SyntaxError nonlocal declaration not allowed at module level (<case>, line 1) ('nonlocal declaration not allowed at module level',) <case> 1 1 1 11 None
+== 'def f():\n    x = 1\n    def g():\n        global x\n        nonlocal x\n'
+SyntaxError name 'x' is nonlocal and global (<case>, line 4) ("name 'x' is nonlocal and global",) <case> 4 9 4 17 None
+== 'def f():\n    global x\n    x: int = 1\n'
+SyntaxError annotated name 'x' can't be global (<case>, line 3) ("annotated name 'x' can't be global",) <case> 3 5 3 15 None
+== 'def f():\n    x = 1\n    def g():\n        nonlocal x\n        x: int\n'
+SyntaxError annotated name 'x' can't be nonlocal (<case>, line 5) ("annotated name 'x' can't be nonlocal",) <case> 5 9 5 15 None
+== 'def f[T]():\n    def g():\n        nonlocal T\n'
+SyntaxError nonlocal binding not allowed for type parameter 'T' (<case>, line 3) ("nonlocal binding not allowed for type parameter 'T'",) <case> 3 9 3 19 None
+== 'def f():\n    from os import *'
+SyntaxError import * only allowed at module level (<case>, line 2) ('import * only allowed at module level',) <case> 2 20 2 21 None
+== 'def f(a, a): pass'
+SyntaxError duplicate parameter 'a' in function definition (<case>, line 1) ("duplicate parameter 'a' in function definition",) <case> 1 10 1 11 None
+== 'def f[T, T](): pass'
+SyntaxError duplicate type parameter 'T' (<case>, line 1) ("duplicate type parameter 'T'",) <case> 1 10 1 11 None
+== 'def f[__classdict__](): pass'
+SyntaxError reserved name '__classdict__' cannot be used for type parameter (<case>, line 1) ("reserved name '__classdict__' cannot be used for type parameter",) <case> 1 7 1 20 None
+== 'class C:\n    [y := 1 for x in z]'
+SyntaxError assignment expression within a comprehension cannot be used in a class body (<case>, line 2) ('assignment expression within a comprehension cannot be used in a class body',) <case> 2 6 2 7 None
+== 'def f[T](x=[y := 1 for z in w]): pass'
+MODULE top line=0 nested=0 varnames=[]
+    f LOCAL:DEF_LOCAL
+    w GLOBAL_IMPLICIT:USE
+    y GLOBAL_EXPLICIT:DEF_GLOBAL
+    z LOCAL:DEF_LOCAL|DEF_COMP_ITER
+  TYPE_PARAMETERS f line=1 nested=0 varnames=['.defaults']
+      .defaults LOCAL:DEF_PARAM
+      T LOCAL:DEF_LOCAL|DEF_TYPE_PARAM
+    ANNOTATION __annotate__ line=1 nested=1 varnames=['.format']
+        .format LOCAL:USE|DEF_PARAM
+    FUNCTION f line=1 nested=1 varnames=['x']
+        x LOCAL:DEF_PARAM
+== 'type A = [y := 1 for z in w]'
+SyntaxError assignment expression within a comprehension cannot be used in a type alias (<case>, line 1) ('assignment expression within a comprehension cannot be used in a type alias',) <case> 1 11 1 12 None
+== 'def f[T: [y := 1 for z in w]](): pass'
+SyntaxError assignment expression within a comprehension cannot be used in a TypeVar bound (<case>, line 1) ('assignment expression within a comprehension cannot be used in a TypeVar bound',) <case> 1 11 1 12 None
+== '[x := 1 for x in y]'
+SyntaxError assignment expression cannot rebind comprehension iteration variable 'x' (<case>, line 1) ("assignment expression cannot rebind comprehension iteration variable 'x'",) <case> 1 2 1 3 None
+== '[i for i in range(5) if (j := 0) for j in range(5)]'
+SyntaxError comprehension inner loop cannot rebind assignment expression target 'j' (<case>, line 1) ("comprehension inner loop cannot rebind assignment expression target 'j'",) <case> 1 38 1 39 None
+== '[x for x in (y := [1])]'
+SyntaxError assignment expression cannot be used in a comprehension iterable expression (<case>, line 1) ('assignment expression cannot be used in a comprehension iterable expression',) <case> 1 14 1 22 None
+== 'x: (y := 1)'
+SyntaxError named expression cannot be used within an annotation (<case>, line 1) ('named expression cannot be used within an annotation',) <case> 1 5 1 11 None
+== 'def f() -> (yield): pass'
+SyntaxError yield expression cannot be used within an annotation (<case>, line 1) ('yield expression cannot be used within an annotation',) <case> 1 13 1 18 None
+== 'type A = (await x)'
+SyntaxError await expression cannot be used within a type alias (<case>, line 1) ('await expression cannot be used within a type alias',) <case> 1 11 1 18 None
+== 'def f[T: (yield)](): pass'
+SyntaxError yield expression cannot be used within a TypeVar bound (<case>, line 1) ('yield expression cannot be used within a TypeVar bound',) <case> 1 11 1 16 None
+== 'def f[T: (a, (y := 1))](): pass'
+SyntaxError named expression cannot be used within a TypeVar constraint (<case>, line 1) ('named expression cannot be used within a TypeVar constraint',) <case> 1 15 1 21 None
+== 'def f[T = (yield)](): pass'
+SyntaxError yield expression cannot be used within a TypeVar default (<case>, line 1) ('yield expression cannot be used within a TypeVar default',) <case> 1 12 1 17 None
+== 'def f[*T = (yield)](): pass'
+SyntaxError yield expression cannot be used within a TypeVarTuple default (<case>, line 1) ('yield expression cannot be used within a TypeVarTuple default',) <case> 1 13 1 18 None
+== 'def f[**T = (yield)](): pass'
+SyntaxError yield expression cannot be used within a ParamSpec default (<case>, line 1) ('yield expression cannot be used within a ParamSpec default',) <case> 1 14 1 19 None
+== 'class C[T]((yield)): pass'
+SyntaxError yield expression cannot be used within the definition of a generic (<case>, line 1) ('yield expression cannot be used within the definition of a generic',) <case> 1 13 1 18 None
+== 'def f():\n    [(yield) for x in y]'
+SyntaxError 'yield' inside list comprehension (<case>, line 2) ("'yield' inside list comprehension",) <case> 2 7 2 12 None
+== 'def f():\n    {(yield) for x in y}'
+SyntaxError 'yield' inside set comprehension (<case>, line 2) ("'yield' inside set comprehension",) <case> 2 7 2 12 None
+== 'def f():\n    {(yield): 1 for x in y}'
+SyntaxError 'yield' inside dict comprehension (<case>, line 2) ("'yield' inside dict comprehension",) <case> 2 7 2 12 None
+== 'def f():\n    ((yield) for x in y)'
+SyntaxError 'yield' inside generator expression (<case>, line 2) ("'yield' inside generator expression",) <case> 2 7 2 12 None
+== 'await x'
+SyntaxError 'await' outside function (<case>, line 1) ("'await' outside function",) <case> 1 1 1 8 None
+== 'def f():\n    await x'
+SyntaxError 'await' outside async function (<case>, line 2) ("'await' outside async function",) <case> 2 5 2 12 None
+== 'async with a: pass'
+SyntaxError 'async with' outside async function (<case>, line 1) ("'async with' outside async function",) <case> 1 1 1 19 None
+== 'def f():\n    async for a in b: pass'
+SyntaxError 'async for' outside async function (<case>, line 2) ("'async for' outside async function",) <case> 2 5 2 27 None
+== 'def f():\n    [x async for x in y]'
+SyntaxError asynchronous comprehension outside of an asynchronous function (<case>, line 2) ('asynchronous comprehension outside of an asynchronous function',) <case> 2 5 2 25 None
+== '__debug__ = 1'
+SyntaxError cannot assign to __debug__ (<case>, line 1) ('cannot assign to __debug__',) <case> 1 1 1 10 None
+== 'del __debug__'
+SyntaxError cannot delete __debug__ (<case>, line 1) ('cannot delete __debug__',) <case> 1 5 1 14 None
+== 'def f(__debug__): pass'
+SyntaxError cannot assign to __debug__ (<case>, line 1) ('cannot assign to __debug__',) <case> 1 7 1 16 None
+== 'f(__debug__=1)'
+SyntaxError cannot assign to __debug__ (<case>, line 1) ('cannot assign to __debug__',) <case> 1 3 1 14 None
+== 'a.__debug__ = 1'
+SyntaxError cannot assign to __debug__ (<case>, line 1) ('cannot assign to __debug__',) <case> 1 1 1 12 None
+== 'match x:\n    case C(__debug__=1): pass'
+SyntaxError cannot assign to __debug__ (<case>, line 2) ('cannot assign to __debug__',) <case> 2 22 2 23 None
+== 'x = 1\nfrom __future__ import annotations'
+SyntaxError from __future__ imports must occur at the beginning of the file (<case>, line 2) ('from __future__ imports must occur at the beginning of the file',) <case> 2 1 2 35 None
+== 'def f():\n    lazy import x'
+SyntaxError lazy import not allowed inside functions (<case>, line 2) ('lazy import not allowed inside functions',) <case> 2 5 2 18 None
+== 'class C:\n    lazy from a import b'
+SyntaxError lazy from ... import not allowed inside classes (<case>, line 2) ('lazy from ... import not allowed inside classes',) <case> 2 5 2 25 None
+== 'try:\n    lazy import x\nexcept:\n    pass'
+SyntaxError lazy import not allowed inside try/except blocks (<case>, line 2) ('lazy import not allowed inside try/except blocks',) <case> 2 5 2 18 None
+== 'lazy from a import *'
+SyntaxError lazy from ... import * is not allowed (<case>, line 1) ('lazy from ... import * is not allowed',) <case> 1 1 1 21 None
+== 'def f(x): foo)('
+SyntaxError unmatched ')' (<case>, line 1) ("unmatched ')'", ('<case>', 1, 14, 'def f(x): foo)(', 1, 14)) <case> 1 14 1 14 def f(x): foo)(
+--- exit 0

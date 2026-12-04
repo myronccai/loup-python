@@ -1,0 +1,74 @@
+TIMEOUT_MAX 9223372036.0 9223372036.0
+error True True
+types True lock RLock
+names ['LockType', 'RLock', 'TIMEOUT_MAX', '_ExceptHookArgs', '_NAME_MAXLEN', '_ThreadHandle', '_count', '_excepthook', '_get_main_thread_ident', '_get_name', '_is_main_interpreter', '_local', '_make_thread_handle', '_shutdown', 'allocate', 'allocate_lock', 'daemon_threads_allowed', 'error', 'exit', 'exit_thread', 'get_ident', 'get_native_id', 'interrupt_main', 'lock', 'set_name', 'stack_size', 'start_joinable_thread', 'start_new', 'start_new_thread']
+<unlocked _thread.lock object at 0x...>
+acquire -> True
+<locked _thread.lock object at 0x...>
+acquire non-blocking -> False
+acquire timeout=0 -> False
+acquire timeout=0.01 -> False
+acquire(False, 1) -> ValueError can't specify a timeout for a non-blocking call
+acquire(timeout=-2) -> ValueError timeout value must be a non-negative number
+acquire(timeout=1e20) -> OverflowError timestamp out of range for C PyTime_t
+acquire(timeout='x') -> TypeError must be real number, not str
+locked -> True
+release -> None
+release again -> RuntimeError release unlocked lock
+lock(1) -> TypeError lock() takes no positional arguments
+with lock True
+after with False
+after _at_fork_reinit False
+<unlocked _thread.RLock object owner=0 count=0 at 0x...>
+rlock release -> RuntimeError cannot release un-acquired lock
+rlock acquire -> True
+rlock acquire again -> True
+<locked _thread.RLock object owner=IDENT count=2 at 0x...>
+owned True 2 True
+release_save 2 True False 0
+release_save again -> RuntimeError cannot release un-acquired lock
+acquire_restore 2
+acquire_restore(5) -> TypeError _acquire_restore() argument must be 2-item tuple, not int
+released False False
+main MainThread True False True
+ident True
+native id True
+enumerate ['MainThread'] 1 0
+join current thread -> RuntimeError cannot join current thread
+<_thread._ThreadHandle object: ident=0> 0 False
+join unstarted handle -> RuntimeError thread not started
+stack_size() -> 0
+stack_size(1000) -> ValueError size must be at least 53248 bytes
+stack_size(65536) -> 0
+stack_size(0) -> 65536
+start_new_thread(1, ()) -> TypeError first arg must be callable
+start_new_thread(print, (), []) -> TypeError optional 3rd arg must be a dictionary
+start_joinable_thread(print, handle=1) -> TypeError 'handle' must be a _ThreadHandle
+daemon_threads_allowed -> True
+_ExceptHookArgs -> _thread._ExceptHookArgs(exc_type=1, exc_value=2, exc_traceback=3, thread=4)
+_ExceptHookArgs short -> TypeError _thread._ExceptHookArgs() takes a 4-sequence (2-sequence given)
+exit -> SystemExit ()
+local 1 {'x': 1}
+deleted False
+local(1) -> TypeError Initialization arguments are not supported
+local subclass 5
+condition wait -> False
+condition wait_for -> True
+condition wait unowned -> RuntimeError cannot wait on un-acquired lock
+semaphore acquire -> True
+semaphore timeout -> False
+bounded release -> ValueError Semaphore released too many times
+event wait -> False
+event wait set -> True
+barrier of one -> 0
+queue get -> 1
+queue get timeout -> Empty 
+queue get_nowait -> Empty 
+held lock, timeout -> False
+waited True
+local del False {}
+dict swap True {'new': 2, 'more': 3} kept False
+slot deleted False {'new': 2, 'more': 3}
+dict not a dict -> TypeError __dict__ must be set to a dictionary, not a 'int'
+_threading_local {'z': 1} False
+--- exit 0

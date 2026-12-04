@@ -1,67 +1,77 @@
 @mode(host.native)
 
-## Bytecode compiler (prototype).
+## Bytecode compiler.
 ##
-## Turns the AST of a function or module body into a CodeObj for the VM in
-## interp.loup (Interp.vmRun). It follows CPython 3.15's design: a code object
-## holds the instructions, constants, names, fast-local slot names and a line
-## table, every instruction is an (opcode, argument) pair, and calls between
-## Python functions run in one interpreter loop on a shared value stack.
-## Opcode names follow CPython where one exists. Prototype departures from
-## 3.15's instruction set, to be settled in the full compiler:
-## - module bodies use LOAD_GLOBAL/STORE_GLOBAL (3.15: LOAD_NAME/STORE_NAME);
-## - BINARY_SUBSCR (3.14+: BINARY_OP with NB_SUBSCR) and one JUMP opcode
-##   (3.15: JUMP_FORWARD/JUMP_BACKWARD);
-## - CALL_METHOD (3.15: LOAD_ATTR with the method bit, then CALL) and
-##   JUMP_IF_FALSE_OR_POP/JUMP_IF_TRUE_OR_POP (3.15: COPY, TO_BOOL,
-##   POP_JUMP_IF_*, POP_TOP) are kept as fused instructions, because each
-##   dispatch costs about 1 us under `loup run`;
-## - BINARY_OP and COMPARE_OP arguments are loup-python's OP_*/CMP_* codes,
-##   not CPython's NB_* numbers.
+## Turns the AST of a module, a class body or a function (plain, generator,
+## coroutine or async generator, lambda, generator expression) into a
+## CodeObj for the VM in interp.loup (Interp.vmExec). It follows CPython
+## 3.15's design: a code object holds the instructions, constants, names,
+## fast-local slot names, a line table and an exception table, every
+## instruction is an (opcode, argument) pair, function locals live in fast
+## slots of the frame, and calls between Python functions run in one
+## interpreter loop on a shared value stack. A generator's frame is the same
+## kind of frame, paused at a yield with its value stack kept in the PyGen.
 ##
-## The prototype covers a subset of the language. compileFunction returns
-## None when a body uses anything outside it, and the caller keeps using the
-## tree walker for that function. compileModule hands each unsupported
-## top-level statement to the tree walker through EXEC_STMT.
+## A module is compiled whole, with the code of every function and class
+## body inside it (CodeObj.subcodes), as CPython does; a function the tree
+## walker makes (LOUP_PYTHON_VM=0, or code exec() runs on it) is compiled
+## on its first call, its names that are not its own looked up through its
+## closure's scopes at run time ("dynamic" code).
 ##
-## Generators (generator functions and generator expressions) always run
-## as bytecode: a generator is a paused frame (Interp.genRun), as in
-## CPython. Their code runs in a Scope rather than in fast locals, and is
-## "generator mode" code: the statements and expressions that contain no
-## `yield` run on the tree walker (G_EXEC, G_EVAL, G_STORE), and the compiler
-## builds the control flow around each yield: if/while/for, try/except/
-## finally through an exception table, with, match and return. Leaving a
-## block with break, continue or return runs its cleanup inline, as
-## CPython's compiler does with its fblock stack.
+## Names: a function's locals are fast slots, except its cell variables
+## (those a nested scope uses), which live in a Scope of the frame's own
+## that nested functions take as their closure; free variables are looked
+## up through the closure's scopes (LOAD_FREE); globals through the module's
+## scope. A class body and a module work on their namespace by name. List,
+## set and dict comprehensions are inlined (PEP 709): their loop variables
+## are hidden fast slots, or, when a nested scope captures one, a scope of
+## their own that the nested functions take as their closure. A generator
+## expression is a generator function of its own.
+##
+## Departures from CPython 3.15's instruction set, kept because each
+## dispatch costs about 1 us under `loup run`: CALL_METHOD (3.15: LOAD_ATTR
+## with the method bit, then CALL), JUMP_IF_FALSE_OR_POP and
+## JUMP_IF_TRUE_OR_POP, FOR_ITER over two stack entries (the iterable and a
+## cursor for ranges and lists), one JUMP opcode, BINARY_SUBSCR, and
+## BINARY_OP and COMPARE_OP arguments that are loup-python's OP_*/CMP_*
+## codes. Helper instructions run larger steps through the interpreter's own
+## functions: BUILD_CLASS, MATCH_CASE, the import instructions, ANNOTATE.
 
-from ast import (Expr, Stmt, Arg, DictItem, FuncDef, Param, Handler, WithItem, MatchCase, CompFor,
-    PARAM_NORMAL, UOP_NEG, UOP_NOT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN);
-from values import (Value, CodeObj);
-from parser import (exprHasYield, compIsAsync, compIter0);
+from ast import (Expr, Stmt, Arg, DictItem, FuncDef, ClassDef, Param, Handler, WithItem, MatchCase, CompFor, Pattern,
+    ImportName, PARAM_NORMAL, UOP_NEG, UOP_NOT, UOP_POS, UOP_INVERT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN, exprPos);
+from values import (Value, CodeObj, PyTuple);
+from parser import (compIsAsync, compIter0, NameUses, sortStrings, docOf);
 
-# Opcodes. The VM matches them in order of frequency, not by number.
+# Opcodes. The VM matches the frequent ones first, in its own order.
 pub const OPC_LOAD_FAST: int = 1;
 pub const OPC_LOAD_CONST: int = 2;
 pub const OPC_STORE_FAST: int = 3;
 pub const OPC_BINARY_OP: int = 4;
 pub const OPC_LOAD_GLOBAL: int = 5;
+## With int operands it also performs a POP_JUMP_IF_FALSE that follows it.
 pub const OPC_COMPARE_OP: int = 6;
 pub const OPC_POP_JUMP_IF_FALSE: int = 7;
+## callee, args... -> result (arg: argc).
 pub const OPC_CALL: int = 8;
 pub const OPC_RETURN_VALUE: int = 9;
+## iterable, cursor -> iterable, cursor, item; or pops both and jumps.
 pub const OPC_FOR_ITER: int = 10;
 pub const OPC_JUMP: int = 11;
-## CPython 3.7-3.10's name; 3.12 folds it into LOAD_ATTR + CALL. The argument
-## is nameIndex * 256 + argc.
+## obj, args... -> result (arg: nameIndex * 256 + argc).
 pub const OPC_CALL_METHOD: int = 12;
+## A cell variable, in the frame's scope (arg: name index).
+pub const OPC_LOAD_DEREF: int = 13;
 pub const OPC_POP_TOP: int = 14;
 pub const OPC_STORE_GLOBAL: int = 15;
 pub const OPC_LOAD_FAST_CHECK: int = 16;
 pub const OPC_POP_JUMP_IF_TRUE: int = 17;
 pub const OPC_BINARY_SUBSCR: int = 18;
+## value, container, index ->.
 pub const OPC_STORE_SUBSCR: int = 19;
 pub const OPC_LOAD_ATTR: int = 20;
+## value, obj ->.
 pub const OPC_STORE_ATTR: int = 21;
+## iterable -> iterable, cursor (FOR_ITER's pair).
 pub const OPC_GET_ITER: int = 22;
 pub const OPC_UNARY_NOT: int = 23;
 pub const OPC_UNARY_NEGATIVE: int = 24;
@@ -70,10 +80,68 @@ pub const OPC_BUILD_TUPLE: int = 26;
 pub const OPC_COPY: int = 27;
 pub const OPC_JUMP_IF_FALSE_OR_POP: int = 28;
 pub const OPC_JUMP_IF_TRUE_OR_POP: int = 29;
-## Runs code.stmts[arg] with the tree walker (module bodies only).
-pub const OPC_EXEC_STMT: int = 30;
-
-# Coroutine opcodes (generator mode).
+pub const OPC_STORE_DEREF: int = 30;
+## A free variable, looked up through the closure's scopes (arg: name index
+## * 2, + 1 to start above a class body's namespace).
+pub const OPC_LOAD_FREE: int = 31;
+pub const OPC_STORE_NONLOCAL: int = 32;
+## A class body's or exec'd code's name (arg: name index).
+pub const OPC_LOAD_NAME: int = 33;
+pub const OPC_STORE_NAME: int = 34;
+pub const OPC_DELETE_FAST: int = 35;
+pub const OPC_DELETE_DEREF: int = 36;
+pub const OPC_DELETE_NONLOCAL: int = 37;
+pub const OPC_DELETE_GLOBAL: int = 38;
+pub const OPC_DELETE_NAME: int = 39;
+pub const OPC_UNARY_POSITIVE: int = 40;
+pub const OPC_UNARY_INVERT: int = 41;
+## value -> the iterator `yield from` delegates to.
+pub const OPC_GET_YIELD_FROM_ITER: int = 42;
+## Pauses the frame: value -> (on resume) the sent value.
+pub const OPC_YIELD_VALUE: int = 43;
+## One step of the delegated-to iterator: iterator, sent -> iterator
+## (pausing here, and running again on resume), or -> result once it is
+## exhausted (CPython's SEND).
+pub const OPC_YIELD_FROM: int = 44;
+pub const OPC_SWAP: int = 45;
+pub const OPC_BUILD_SET: int = 46;
+## k1, v1, ... kn, vn -> dict (arg: n).
+pub const OPC_BUILD_MAP: int = 47;
+## exc, type -> exc, bool.
+pub const OPC_CHECK_EXC_MATCH: int = 48;
+## Jumps when the exception on top is not a Python exception (an internal
+## error, which no except clause catches).
+pub const OPC_JUMP_IF_INTERNAL_EXC: int = 49;
+## Marks the exception on top as being handled (sys.exception()).
+pub const OPC_PUSH_EXC_INFO: int = 50;
+pub const OPC_POP_EXCEPT: int = 51;
+## Adds the value on top to the list (set, dict) arg entries down once it
+## is popped.
+pub const OPC_LIST_APPEND: int = 52;
+pub const OPC_SET_ADD: int = 53;
+## Raises the exception on top of the frame's exception stack again. arg 1
+## marks a re-raise that CPython makes inside a cleanup handler (no except
+## clause matched; the end of a finally block during an exception), which
+## sys.monitoring reports as RERAISE, EXCEPTION_HANDLED, RERAISE.
+pub const OPC_RERAISE: int = 54;
+## Drops a handled exception: exc ->.
+pub const OPC_END_EXCEPT: int = 55;
+## mgr -> mgr, mgr.__enter__().
+pub const OPC_WITH_ENTER: int = 56;
+## mgr -> (after mgr.__exit__(None, None, None)).
+pub const OPC_WITH_EXIT: int = 57;
+## mgr, exc -> (jumping to arg) when mgr.__exit__ suppresses the
+## exception, else raises it again.
+pub const OPC_WITH_EXIT_EXC: int = 58;
+## key, value -> (dict arg entries down).
+pub const OPC_MAP_ADD: int = 59;
+## iterable -> (added to the list arg / 2 entries down; arg % 2 == 1 for
+## a class's bases, which name the error CPython's way).
+pub const OPC_LIST_EXTEND: int = 60;
+## mapping -> (merged into the dict on top: a dict display's **).
+pub const OPC_DICT_UPDATE: int = 61;
+## mapping -> (merged into the keyword dict on top: a call's **).
+pub const OPC_DICT_MERGE: int = 62;
 ## value -> the iterator an `await` delegates to (arg: 0 await, 1 the result
 ## of __aenter__, 2 of __aexit__, for the error message).
 pub const OPC_GET_AWAITABLE: int = 63;
@@ -94,76 +162,134 @@ pub const OPC_ASYNC_WITH_EXC: int = 69;
 ## mgr, exc, result -> nothing, jumping to arg, when result is true (the
 ## exception is suppressed); re-raises the exception otherwise.
 pub const OPC_ASYNC_WITH_EXC_END: int = 70;
-## iterator -> the frame of subcodes[arg / 16]: a coroutine that builds a
-## list, set or dict, or an (async) generator for a generator expression.
-## arg % 8 is the comprehension kind; arg & 8 marks an asynchronous frame.
-pub const OPC_MAKE_ASYNC_COMP: int = 71;
-## Adds the value on top (key and value for a dict) to the comprehension's
-## result, arg / 8 entries down once they are popped; arg % 8 is the kind.
-pub const OPC_COMP_ADD: int = 72;
+## value -> (into the keyword dict on top as consts[arg]).
+pub const OPC_DICT_SET_KW: int = 71;
+## DICT_SET_KW's argument: the key's constant index plus KW_METH times the
+## method's (cArgsEx).
+pub const KW_METH: int = 16777216;
+## list -> tuple (arg 1) or set (arg 2).
+pub const OPC_LIST_TO: int = 72;
+## callee, args..., keyword values... -> result (arg: kwIndex * 256 +
+## npos; consts[kwIndex] is the tuple of keyword names).
+pub const OPC_CALL_KW: int = 73;
+## obj, args..., keyword values... -> result (arg as CALL_KW; the tuple
+## starts with the method name).
+pub const OPC_CALL_METHOD_KW: int = 74;
+## callee, args list, keyword dict -> result.
+pub const OPC_CALL_EX: int = 75;
+## obj, args list, keyword dict -> result (arg: name index).
+pub const OPC_CALL_METHOD_EX: int = 76;
+## callee, args list, keyword dict -> result, for locals(), globals(),
+## vars(), dir(), eval(), exec(), compile() and __import__(), which read
+## the caller's scope.
+pub const OPC_CALL_SCOPED: int = 77;
+## callee -> super(...) of the function's class and first argument when
+## callee is super (arg: slot * 2, or name index * 2 + 1 for a cell; -1
+## when there is no first argument).
+pub const OPC_CALL_SUPER0: int = 78;
+## obj, args list, keyword dict -> obj._getframe(...): sys._getframe sees
+## the frame's locals.
+pub const OPC_GETFRAME_CALL: int = 79;
+## defaults... -> function (arg: funcs index * 65536 + the closure's comp
+## scope slot + 1, or 0 for the frame's scope).
+pub const OPC_MAKE_FUNCTION: int = 80;
+## bases list, keywords list -> class (arg as MAKE_FUNCTION, for classes).
+pub const OPC_BUILD_CLASS: int = 81;
+## value[, spec] -> str (arg: conversion * 2 + has spec; conversion 0
+## none, 1 !r, 2 !s, 3 !a).
+pub const OPC_FORMAT_VALUE: int = 82;
+pub const OPC_BUILD_STRING: int = 83;
+pub const OPC_BUILD_SLICE: int = 84;
+## seq -> items, the first on top (arg: n).
+pub const OPC_UNPACK_SEQUENCE: int = 85;
+## seq -> items with a starred list (arg: before * 256 + after).
+pub const OPC_UNPACK_EX: int = 86;
+## 0: re-raise, 1: exc ->, 2: exc, cause ->.
+pub const OPC_RAISE_VARARGS: int = 87;
+## [msg] -> raises AssertionError (arg: 1 with a message).
+pub const OPC_RAISE_ASSERT: int = 88;
+## -> module (arg: consts index of the name * 2, + 1 when the statement
+## binds the top-level package: `import a.b`).
+pub const OPC_IMPORT_NAME: int = 89;
+## -> absolute name, module of `from ... import` (arg: stmts index of the
+## statement, whose names a replaced __import__ is given).
+pub const OPC_IMPORT_FROM_MOD: int = 90;
+## name, mod -> name, mod, value (arg: consts index of the name).
+pub const OPC_IMPORT_FROM_NAME: int = 91;
+## name, mod -> (binds the public names in the frame's namespace).
+pub const OPC_IMPORT_STAR: int = 92;
+## PEP 810 lazy import of stmts[arg].
+pub const OPC_LAZY_IMPORT: int = 93;
+## Records the annotation exprs[arg] of the name exprs[arg + 1] (module
+## and class bodies).
+pub const OPC_ANNOTATE: int = 94;
+## subject, values... -> subject, captures..., True; or subject, False:
+## matches pats[arg] (its value, class and key expressions evaluated in
+## order before it), giving the names patNames[arg] binds.
+pub const OPC_MATCH_CASE: int = 95;
+pub const OPC_DELETE_ATTR: int = 96;
+pub const OPC_DELETE_SUBSCR: int = 97;
+## -> int(consts[arg]) (a literal too big for an int).
+pub const OPC_LOAD_BIGINT: int = 98;
+## value -> iter(value).
+pub const OPC_GET_ITER1: int = 99;
+## `:=` in a generator expression: binds the name in the scope that holds
+## it.
+pub const OPC_STORE_WALRUS: int = 100;
+## Makes the scope of a comprehension whose variables a nested scope
+## captures, in slot arg.
+pub const OPC_MAKE_COMPSCOPE: int = 101;
+## A captured comprehension variable (arg: slot * 65536 + name index).
+pub const OPC_LOAD_COMPCELL: int = 102;
+pub const OPC_STORE_COMPCELL: int = 103;
+## except*: exc -> exc, state (lib/_exceptiongroup.py's _StarState), and
+## the group is being handled.
+pub const OPC_STAR_INIT: int = 104;
+## state, type -> state, the matching part or None.
+pub const OPC_STAR_MATCH: int = 105;
+## state, raised -> state (what an except* block raised).
+pub const OPC_STAR_RAISED: int = 106;
+## exc, state -> (none left: on); raises what the clauses left otherwise.
+pub const OPC_STAR_RESULT: int = 107;
+pub const OPC_POP_JUMP_IF_NONE: int = 108;
+## The __class__ cell of a method: the class that defines it.
+pub const OPC_LOAD_CLASSCELL: int = 109;
+## Raises SyntaxError(consts[arg]).
+pub const OPC_RAISE_SYNTAX: int = 110;
+## Runs stmts[arg] with the tree walker in the frame's namespace (module
+## and class bodies only: a statement the compiler does not cover).
+pub const OPC_EXEC_STMT: int = 111;
+## A forward jump that is part of a statement's structure (over a try
+## statement's handlers, a `with` statement's exception path), where
+## CPython's code has none (it moves handlers to the end); also a no-op
+## that carries a line (`try:`, `while True:`), as CPython's NOP. Unlike
+## JUMP, it fires no sys.monitoring JUMP event.
+pub const OPC_JUMP_NI: int = 112;
+## Never compiled: sys.monitoring puts it in place of an instruction that
+## fires LINE, INSTRUCTION, JUMP or BRANCH events (CodeObj.monOrig keeps
+## the instruction; Interp.monInstr). Every opcode is below it.
+pub const OPC_MON: int = 200;
 
 ## Added to a BINARY_OP argument for the in-place form (`+=`), like CPython's
 ## NB_INPLACE_* arguments.
 pub const BINOP_INPLACE: int = 16;
 
-# Generator-mode opcodes (Interp.genRun). The stack effects are given as
-# "before -> after".
-## exprs[arg] evaluated by the tree walker: -> value.
-pub const OPC_G_EVAL: int = 40;
-## stmts[arg / 2] run by the tree walker. When arg is odd, four JUMPs follow:
-## where a break, a continue and a return (with the value pushed) go, then
-## the normal continuation.
-pub const OPC_G_EXEC: int = 41;
-## Assigns to the target exprs[arg] through the tree walker: value ->.
-pub const OPC_G_STORE: int = 42;
-## Pauses the frame: value -> (on resume) sent value.
-pub const OPC_YIELD_VALUE: int = 43;
-## Delegates one step to a sub-iterator: iterator, sent -> iterator (pausing,
-## and running again on resume), or -> result once it is exhausted.
-pub const OPC_YIELD_FROM: int = 44;
-## iterator -> iterator, item; or jumps to arg, popping the iterator.
-pub const OPC_G_FOR_ITER: int = 45;
-## Finishes the generator with the return register.
-pub const OPC_RETURN_REG: int = 46;
-## value -> (into the return register).
-pub const OPC_SET_RETVAL: int = 47;
-## exc, type -> exc, bool.
-pub const OPC_CHECK_EXC_MATCH: int = 48;
-## Jumps to arg when the exception on top is not a Python exception (an
-## internal error, which no except clause catches).
-pub const OPC_JUMP_IF_INTERNAL_EXC: int = 49;
-## Marks the exception on top as being handled (sys.exception()).
-pub const OPC_PUSH_EXC_INFO: int = 50;
-pub const OPC_POP_EXCEPT: int = 51;
-## Binds names[arg] in the frame's scope: value ->.
-pub const OPC_G_STORE_NAME: int = 52;
-## Unbinds names[arg] if bound (the end of `except E as name`).
-pub const OPC_G_DEL_NAME: int = 53;
-## Raises the exception on top of the exception stack again.
-pub const OPC_RERAISE: int = 54;
-## Drops a handled exception: exc ->.
-pub const OPC_END_EXCEPT: int = 55;
-## mgr -> mgr, mgr.__enter__().
-pub const OPC_WITH_ENTER: int = 56;
-## mgr -> (after mgr.__exit__(None, None, None)).
-pub const OPC_WITH_EXIT: int = 57;
-## mgr, exc -> (jumping to arg) when mgr.__exit__ suppresses the exception,
-## else raises it again.
-pub const OPC_WITH_EXIT_EXC: int = 58;
-## subject -> ; matches the cases of stmts[arg] (binding captures) and runs
-## the JUMP that follows at position k for case k, or after the last case
-## when none matches.
-pub const OPC_MATCH_JUMP: int = 59;
-## Raises SyntaxError(consts[arg]): yield where loup-python does not support
-## it.
-pub const OPC_RAISE_SYNTAX: int = 60;
-## value -> iter(value).
-pub const OPC_G_GET_ITER: int = 61;
-## A break, continue or return arrived where the compiler saw none.
-pub const OPC_BAD_FLOW: int = 62;
+# Kinds of code.
+pub const CK_FUNC: int = 0;
+pub const CK_MODULE: int = 1;
+pub const CK_CLASS: int = 2;
 
-# Kinds of compiler block (CPython's fblocks) in generator mode, and how
-# many value-stack entries each keeps while its body runs.
+# How a name resolves.
+const R_FAST: int = 1;
+const R_DEREF: int = 2;
+const R_FREE: int = 3;
+const R_GLOBAL: int = 4;
+const R_NAME: int = 5;
+const R_NONLOCAL: int = 6;
+const R_COMPCELL: int = 7;
+const R_CLASSFREE: int = 8;
+
+# Kinds of compiler block (CPython's fblocks).
 const FB_FOR: int = 1;
 const FB_WHILE: int = 2;
 const FB_TRY: int = 3;
@@ -172,16 +298,9 @@ const FB_HANDLER: int = 5;
 const FB_FINALLY_END: int = 6;
 const FB_WITH: int = 7;
 const FB_ASYNC_WITH: int = 8;
+const FB_ASYNC_FOR: int = 9;
+const FB_STAR: int = 10;
 
-func fbSlots(kind: int): int {
-    if (kind == FB_FOR or kind == FB_WITH or kind == FB_ASYNC_WITH or kind == FB_HANDLER or kind == FB_FINALLY_END) {
-        return 1;
-    }
-    return 0;
-}
-
-## Which ways out of the enclosing code a statement run by the tree walker
-## can take: 1 = break, 2 = continue (of the enclosing loop), 4 = return.
 ## Whether a try statement's handlers are except* clauses: the parser marks
 ## one by wrapping its type in Expr.Starred (they are all except* or none).
 pub func isStarHandlers(handlers: list[Handler]): bool {
@@ -203,87 +322,166 @@ pub func isStarHandlers(handlers: list[Handler]): bool {
     }
 }
 
-func flowMask(s: Stmt): int {
-    match s {
-        Stmt.Break(_) => { return 1; },
-        Stmt.Continue(_) => { return 2; },
-        Stmt.Return(_, _) => { return 4; },
-        Stmt.If(_, body, orelse, _) => { return flowMaskAll(body) | flowMaskAll(orelse); },
-        Stmt.While(_, body, orelse, _) => { return (flowMaskAll(body) & 4) | flowMaskAll(orelse); },
-        Stmt.For(_, _, body, orelse, _) => { return (flowMaskAll(body) & 4) | flowMaskAll(orelse); },
-        Stmt.AsyncFor(_, _, body, orelse, _) => { return (flowMaskAll(body) & 4) | flowMaskAll(orelse); },
-        Stmt.Try(body, handlers, orelse, finalbody, _) => {
-            var m = flowMaskAll(body) | flowMaskAll(orelse) | flowMaskAll(finalbody);
-            for (h in handlers) {
-                match h {
-                    Handler.H(_, _, hbody, _) => { m = m | flowMaskAll(hbody); },
-                }
-            }
-            return m;
-        },
-        Stmt.With(_, body, _) => { return flowMaskAll(body); },
-        Stmt.AsyncWith(_, body, _) => { return flowMaskAll(body); },
-        Stmt.Match(_, cases, _) => {
-            var m = 0;
-            for (c in cases) {
-                match c {
-                    MatchCase.C(_, _, cbody, _) => { m = m | flowMaskAll(cbody); },
-                }
-            }
-            return m;
-        },
-        Stmt.YieldStmt(inner, _) => { return flowMask(inner); },
-        _ => { return 0; },
-    }
-}
-
-func flowMaskAll(body: list[Stmt]): int {
-    var m = 0;
-    for (s in body) {
-        m = m | flowMask(s);
-    }
-    return m;
-}
-
-## Names a compiled function must not call: these builtins read the
-## caller's scope, which compiled frames do not have.
-func needsScope(name: string): bool {
+## The names of builtins that read the caller's scope (CALL_SCOPED).
+func isScopedName(name: string): bool {
     return name == "locals" or name == "globals" or name == "vars" or name == "dir"
-        or name == "eval" or name == "exec" or name == "__import__" or name == "compile"
-        or name == "super" or name == "__class__";
+        or name == "eval" or name == "exec" or name == "__import__" or name == "compile";
+}
+
+## The stack effect of an instruction on the path that falls through (the
+## compiler sets the depth itself after jumps and for the instructions
+## whose effect depends on more than the argument).
+func stackEffect(op: int, arg: int): int {
+    if (op == OPC_LOAD_FAST or op == OPC_LOAD_CONST or op == OPC_LOAD_GLOBAL or op == OPC_LOAD_DEREF
+        or op == OPC_LOAD_FAST_CHECK or op == OPC_LOAD_FREE or op == OPC_LOAD_NAME or op == OPC_LOAD_COMPCELL
+        or op == OPC_LOAD_BIGINT or op == OPC_LOAD_CLASSCELL or op == OPC_COPY or op == OPC_GET_ITER
+        or op == OPC_FOR_ITER or op == OPC_WITH_ENTER or op == OPC_ASYNC_WITH_ENTER or op == OPC_ASYNC_WITH_EXC
+        or op == OPC_GET_ANEXT or op == OPC_STAR_INIT or op == OPC_IMPORT_NAME or op == OPC_IMPORT_FROM_NAME) {
+        return 1;
+    }
+    if (op == OPC_STORE_FAST or op == OPC_STORE_GLOBAL or op == OPC_STORE_DEREF or op == OPC_STORE_NONLOCAL
+        or op == OPC_STORE_NAME or op == OPC_STORE_COMPCELL or op == OPC_STORE_WALRUS or op == OPC_POP_TOP
+        or op == OPC_BINARY_OP or op == OPC_COMPARE_OP or op == OPC_POP_JUMP_IF_FALSE or op == OPC_POP_JUMP_IF_TRUE
+        or op == OPC_POP_JUMP_IF_NONE or op == OPC_BINARY_SUBSCR or op == OPC_LIST_APPEND or op == OPC_SET_ADD
+        or op == OPC_WITH_EXIT or op == OPC_LIST_EXTEND or op == OPC_DICT_UPDATE or op == OPC_DICT_MERGE
+        or op == OPC_DICT_SET_KW or op == OPC_END_EXCEPT or op == OPC_YIELD_FROM or op == OPC_RETURN_VALUE
+        or op == OPC_JUMP_IF_FALSE_OR_POP or op == OPC_JUMP_IF_TRUE_OR_POP or op == OPC_DELETE_ATTR
+        or op == OPC_STAR_RAISED or op == OPC_BUILD_CLASS) {
+        return -1;
+    }
+    if (op == OPC_STORE_SUBSCR or op == OPC_ASYNC_WITH_EXC_END) {
+        return -3;
+    }
+    if (op == OPC_STORE_ATTR or op == OPC_DELETE_SUBSCR or op == OPC_MAP_ADD or op == OPC_CALL_EX
+        or op == OPC_CALL_METHOD_EX or op == OPC_CALL_SCOPED or op == OPC_GETFRAME_CALL or op == OPC_END_ASYNC_FOR
+        or op == OPC_STAR_RESULT or op == OPC_WITH_EXIT_EXC or op == OPC_IMPORT_STAR) {
+        return -2;
+    }
+    if (op == OPC_IMPORT_FROM_MOD) {
+        return 2;
+    }
+    if (op == OPC_BUILD_LIST or op == OPC_BUILD_TUPLE or op == OPC_BUILD_SET or op == OPC_BUILD_STRING or op == OPC_BUILD_SLICE) {
+        return 1 - arg;
+    }
+    if (op == OPC_BUILD_MAP) {
+        return 1 - 2 * arg;
+    }
+    if (op == OPC_CALL) {
+        return -arg;
+    }
+    if (op == OPC_CALL_METHOD) {
+        return -(arg % 256);
+    }
+    if (op == OPC_UNPACK_SEQUENCE) {
+        return arg - 1;
+    }
+    if (op == OPC_UNPACK_EX) {
+        return arg % 256 + arg / 256;
+    }
+    if (op == OPC_RAISE_VARARGS or op == OPC_RAISE_ASSERT) {
+        return -arg;
+    }
+    if (op == OPC_FORMAT_VALUE) {
+        return -(arg % 2);
+    }
+    return 0;
+}
+
+## The kinds of value-stack entries that setting a frame's f_lineno tells
+## apart (tracing.loup; CPython's frameobject.c Kind): an object (a `with`
+## statement's manager), a `for` loop's iterator, an exception that an
+## except or finally block handles (after PUSH_EXC_INFO), one that a
+## handler has not taken up yet (its dispatch code), except*'s state, and
+## an expression's value on its way.
+pub const SK_OBJECT: int = 1;
+pub const SK_ITER: int = 2;
+pub const SK_EXCEPT: int = 3;
+pub const SK_EXC_PENDING: int = 4;
+pub const SK_STAR: int = 5;
+pub const SK_TEMP: int = 6;
+
+## A function's code compiled again with the kinds of the stack entries
+## before each instruction (stacks[i / 2] for ops index i; [-1] where the
+## block structure does not account for the stack).
+pub class StackMap {
+    pub let code: CodeObj;
+    pub let stacks: list[list[int]];
+
+    new(code: CodeObj, stacks: list[list[int]]) {
+        this.code = code;
+        this.stacks = stacks;
+    }
+}
+
+## What a compile run records for the compile report: the functions that
+## fell back to the tree walker and why.
+pub class CompileLog {
+    pub var failures: list[string] = [];
+    pub var compiled: list[string] = [];
 }
 
 pub class Compiler {
+    pub var kind: int = CK_FUNC;
+    pub var filename: string = "";
+    pub var codeName: string = "";
+    pub var qualname: string = "";
+    ## The prefix of the qualified names of the functions and classes
+    ## defined in this code.
+    pub var childPrefix: string = "";
+    ## The local variables of the function scopes around this code,
+    ## outermost first.
+    pub var chain: list[set[string]] = [];
+    ## Names that are not the function's own are looked up through the
+    ## closure's scopes at run time (code of a function the tree walker made).
+    pub var dynamicNames: bool = false;
+    pub var locals: set[string] = {};
+    pub var globalsDecl: set[string] = {};
+    pub var nonlocalsDecl: set[string] = {};
+    pub var cellSet: set[string] = {};
+    pub var cellvars: list[string] = [];
+    pub var cellArgs: list[int] = [];
+    pub var nparams: int = 0;
+    pub var isGen: bool = false;
+    ## The first parameter (zero-argument super()).
+    pub var firstParam: string = "";
+    pub var log: CompileLog = CompileLog();
+
     pub var ops: list[int] = [];
     pub var consts: list[Value] = [];
     pub var names: list[string] = [];
     pub var nameIdx: dict[string, int] = {};
     pub var slots: dict[string, int] = {};
     pub var varnames: list[string] = [];
-    pub var isModule: bool = true;
-    pub var ok: bool = true;
-    ## Locals that are certainly bound at this point (no unbound check).
-    pub var definite: set[string] = {};
-    pub var stmts: list[Stmt] = [];
     pub var lines: list[int] = [];
     pub var lineNo: int = 0;
-    ## Per enclosing loop: its continue target, and whether it is a for loop,
-    ## whose two iteration slots a break must pop.
-    pub var loopStart: list[int] = [];
-    pub var loopIsFor: list[bool] = [];
-    ## Break jumps to patch; breakBase[k] is where loop k's entries start.
-    pub var breaks: list[int] = [];
-    pub var breakBase: list[int] = [];
-    ## Generator mode: expressions for G_EVAL/G_STORE, the exception table
-    ## (curEh is the handler of the code being emitted) and the fblock
-    ## stack. fbOuterEh is the handler outside the block; fbStart is a
-    ## loop's continue target. Each break records the fblock of its loop.
-    pub var exprs: list[Expr] = [];
+    ## The position table (CodeObj.poss) and the position of the
+    ## instructions being emitted; CALL_METHOD attribute positions.
+    pub var poss: list[int] = [];
+    pub var posNo: int = 0;
+    pub var altPoss: dict[int, int] = {};
     pub var eh: list[int] = [];
     pub var ehTarget: list[int] = [];
     pub var ehDepth: list[int] = [];
     pub var ehExcDepth: list[int] = [];
     pub var curEh: int = -1;
+    ## The value stack's depth above the fast locals where code is emitted.
+    pub var sdepth: int = 0;
+    pub var ok: bool = true;
+    ## Why compilation failed (the first construct outside what it covers).
+    pub var reason: string = "";
+    ## Locals certainly bound at this point (no unbound check), and the
+    ## locals some `del` unbinds (always checked).
+    pub var definite: set[string] = {};
+    pub var deleted: set[string] = {};
+    ## (functionStacks) Record the stack kinds before each instruction, and
+    ## the stack positions that hold an exception a handler got.
+    pub var recStacks: bool = false;
+    pub var stackLog: list[list[int]] = [];
+    pub var excPos: list[int] = [];
+
+    ## The fblock stack: kind, the name an except block binds, a finally
+    ## body, the handler outside the block, a loop's continue target and
+    ## loop id. Each break records the loop it leaves.
     pub var fbKind: list[int] = [];
     pub var fbName: list[string] = [];
     pub var fbFinal: list[list[Stmt]] = [];
@@ -291,22 +489,121 @@ pub class Compiler {
     pub var fbStart: list[int] = [];
     pub var fbLoopId: list[int] = [];
     pub var loopSeq: int = 0;
+    pub var breaks: list[int] = [];
     pub var breakLoop: list[int] = [];
-    ## Asynchronous comprehensions compiled into this code, and the counter
-    ## of the hidden frame variables that hold spilled operands.
+
+    ## Inlined comprehensions, innermost last: the hidden slots of their
+    ## variables, and the captured ones with the slot of their scope.
+    pub var compSlots: list[dict[string, int]] = [];
+    pub var compCells: list[dict[string, int]] = [];
+    ## Where nested functions take their closure: -1 for the frame's scope,
+    ## else the slot of a comprehension's scope.
+    pub var closureSlot: int = -1;
+    ## The hidden slot of a return value kept while finally blocks run.
+    pub var retSlot: int = -1;
+
+    pub var funcs: list[FuncDef] = [];
+    pub var funcQual: list[string] = [];
+    pub var funcCode: list[int] = [];
+    pub var classes: list[ClassDef] = [];
+    pub var classQual: list[string] = [];
+    pub var classCode: list[int] = [];
     pub var subcodes: list[CodeObj] = [];
-    pub var tempSeq: int = 0;
-    ## The source file, for the comprehension frames compiled inside.
-    pub var filenameHint: string = "";
+    pub var stmts: list[Stmt] = [];
+    pub var exprs: list[Expr] = [];
+    pub var pats: list[Pattern] = [];
+    pub var patNames: list[list[string]] = [];
+
+    # ----------------------------------------------------------- emitting
 
     pub safe modifier func emit(op: int, arg: int): int {
+        if (this.recStacks) {
+            this.stackLog.push(this.stackKinds());
+        }
         let at = this.ops.len();
         this.ops.push(op);
         this.ops.push(arg);
         this.lines.push(this.lineNo);
         this.lines.push(this.lineNo);
+        this.poss.push(this.posNo);
         this.eh.push(this.curEh);
         this.eh.push(this.curEh);
+        this.sdepth += stackEffect(op, arg);
+        return at;
+    }
+
+    ## A loop's jump back to top, without a line of its own (as CPython's,
+    ## which has the line of the instruction before it): it neither starts
+    ## a line for sys.monitoring nor moves the line a signal's traceback
+    ## shows.
+    pub safe modifier func backJump(top: int): void {
+        let saved = this.lineNo;
+        this.lineNo = -1;
+        this.emit(OPC_JUMP, top);
+        this.lineNo = saved;
+    }
+
+    ## An instruction without a line, where a handler starts (as CPython's):
+    ## the first instruction of the handler's code that has one starts a
+    ## line for sys.monitoring.
+    pub safe modifier func emitNoLine(op: int, arg: int): int {
+        let saved = this.lineNo;
+        this.lineNo = -1;
+        let at = this.emit(op, arg);
+        this.lineNo = saved;
+        return at;
+    }
+
+    ## A function's statements, without its docstring, which CPython does
+    ## not compile (no LINE event of its own); a body that is only a
+    ## docstring returns on the def line, as CPython's.
+    pub safe modifier func funcBody(fd: FuncDef): void {
+        var start = 0;
+        if (!fd.isLambda and docOf(fd.body) != None) {
+            start = 1;
+        }
+        var i = start;
+        while (i < fd.body.len()) {
+            this.cStmt(fd.body[i]);
+            i += 1;
+        }
+        if (start == 1 and fd.body.len() == 1) {
+            this.setLine(fd.line);
+            this.constant(Value.VNone);
+            this.emit(OPC_RETURN_VALUE, 0);
+            return;
+        }
+        if (fd.body.len() > start) {
+            match fd.body[fd.body.len() - 1] {
+                # (a final `pass`: the return has its line, as CPython's
+                # return takes the line of the NOP it replaces; only the
+                # pass leads there)
+                Stmt.Pass(line) => {
+                    this.setLine(line);
+                    this.constant(Value.VNone);
+                    this.emit(OPC_RETURN_VALUE, 0);
+                },
+                _ => {},
+            }
+        }
+    }
+
+    ## The `return None` at the end of a function's body, without a line of
+    ## its own: the frame stays on the line it came from (as in CPython,
+    ## which gives each way to the end its own copy with that way's line),
+    ## for the trace function's 'return' event.
+    pub safe modifier func implicitReturn(): void {
+        let saved = this.lineNo;
+        this.lineNo = -1;
+        this.constant(Value.VNone);
+        this.emit(OPC_RETURN_VALUE, 0);
+        this.lineNo = saved;
+    }
+
+    ## Emits an instruction whose stack effect the caller gives.
+    pub safe modifier func emitE(op: int, arg: int, effect: int): int {
+        let at = this.emit(op, arg);
+        this.sdepth += effect - stackEffect(op, arg);
         return at;
     }
 
@@ -314,21 +611,92 @@ pub class Compiler {
         return this.ops.len();
     }
 
+    ## Sets the line of the next instructions from a node's line field,
+    ## which may be a packed position (ast.loup).
     pub safe modifier func setLine(line: int): void {
-        this.lineNo = line;
+        if (line > 0) {
+            this.lineNo = line & 0xFFFFF;
+            this.posNo = line;
+        }
+    }
+
+    ## Places the next instructions at expression position p when it has
+    ## columns, as CPython does for each expression (PEP 657); returns the
+    ## position to restore with unsetPos.
+    pub safe modifier func setPos(p: int): int {
+        let saved = this.posNo;
+        if ((p >> 20) != 0) {
+            this.posNo = p;
+            this.lineNo = p & 0xFFFFF;
+        }
+        return saved;
+    }
+
+    pub safe modifier func unsetPos(saved: int): void {
+        this.posNo = saved;
+        if (saved > 0) {
+            this.lineNo = saved & 0xFFFFF;
+        }
     }
 
     pub safe modifier func patch(at: int, target: int): void {
         this.ops[at + 1] = target;
     }
 
-    pub safe modifier func fail(): void {
+    pub safe modifier func patchHere(at: int): void {
+        this.ops[at + 1] = this.ops.len();
+    }
+
+    pub safe modifier func patchAll(jumps: list[int]): void {
+        for (j in jumps) {
+            this.patch(j, this.ops.len());
+        }
+    }
+
+    pub safe modifier func fail(reason: string): void {
+        if (this.ok) {
+            this.reason = reason;
+        }
         this.ok = false;
     }
 
-    pub safe modifier func constant(v: Value): void {
+    pub safe modifier func constIndex(v: Value): int {
         this.consts.push(v);
-        this.emit(OPC_LOAD_CONST, this.consts.len() - 1);
+        return this.consts.len() - 1;
+    }
+
+    pub safe modifier func constant(v: Value): void {
+        this.emit(OPC_LOAD_CONST, this.constIndex(v));
+    }
+
+    pub safe modifier func strConst(s: string): int {
+        return this.constIndex(Value.VStr(s_ = s));
+    }
+
+    ## CALL_SCOPED's argument: 0, or inside an inlined comprehension the
+    ## index + 1 of a string constant naming the comprehension variables
+    ## in scope and their slots ("i=3,j=5"), which locals() and eval() see
+    ## (PEP 709).
+    pub safe modifier func compVarsConst(): int {
+        if (this.compSlots.len() == 0) {
+            return 0;
+        }
+        var seen: set[string] = {};
+        var parts: list[string] = [];
+        var k = this.compSlots.len() - 1;
+        while (k >= 0) {
+            for ((n, slot) in this.compSlots[k].entries()) {
+                if (!seen.contains(n)) {
+                    seen.add(n);
+                    parts.push(i"{$ n $}={$ slot $}");
+                }
+            }
+            k -= 1;
+        }
+        if (parts.len() == 0) {
+            return 0;
+        }
+        return this.strConst(parts.join(",")) + 1;
     }
 
     pub safe modifier func nameIndex(n: string): int {
@@ -341,52 +709,179 @@ pub class Compiler {
         return at;
     }
 
-    pub safe modifier func isLocal(n: string): bool {
-        return !this.isModule and this.slots.contains_key(n);
+    ## A new hidden fast slot.
+    pub safe modifier func hiddenSlot(label: string): int {
+        let s = this.varnames.len();
+        this.varnames.push(label);
+        return s;
     }
 
-    pub safe modifier func loadName(n: string): void {
-        if (this.isLocal(n)) {
-            if (this.definite.contains(n)) {
-                this.emit(OPC_LOAD_FAST, this.slots[n]);
-            } else {
-                this.emit(OPC_LOAD_FAST_CHECK, this.slots[n]);
+    ## Emits a SyntaxError raised when the code runs.
+    pub safe modifier func raiseSyntax(msg: string): void {
+        this.emit(OPC_RAISE_SYNTAX, this.strConst(msg));
+    }
+
+    # ------------------------------------------------------------- names
+
+    ## How a name resolves here: (R_* kind, argument).
+    pub safe modifier func resolve(n: string): (int, int) {
+        var k = this.compSlots.len() - 1;
+        while (k >= 0) {
+            if (this.compSlots[k].contains_key(n)) {
+                return (R_FAST, this.compSlots[k][n]);
             }
+            if (this.compCells[k].contains_key(n)) {
+                return (R_COMPCELL, this.compCells[k][n] * 65536 + this.nameIndex(n));
+            }
+            k -= 1;
+        }
+        if (this.kind == CK_MODULE) {
+            return (R_GLOBAL, this.nameIndex(n));
+        }
+        if (this.kind == CK_CLASS) {
+            if (this.compSlots.len() > 0) {
+                # Inside a class body's comprehension the class's names are
+                # not visible (PEP 709).
+                return (R_CLASSFREE, this.nameIndex(n));
+            }
+            return (R_NAME, this.nameIndex(n));
+        }
+        if (this.globalsDecl.contains(n)) {
+            return (R_GLOBAL, this.nameIndex(n));
+        }
+        if (this.nonlocalsDecl.contains(n)) {
+            return (R_NONLOCAL, this.nameIndex(n));
+        }
+        if (this.locals.contains(n)) {
+            if (this.cellSet.contains(n)) {
+                return (R_DEREF, this.nameIndex(n));
+            }
+            return (R_FAST, this.slots[n]);
+        }
+        if (this.dynamicNames) {
+            return (R_FREE, this.nameIndex(n));
+        }
+        for (s in this.chain) {
+            if (s.contains(n)) {
+                return (R_FREE, this.nameIndex(n));
+            }
+        }
+        return (R_GLOBAL, this.nameIndex(n));
+    }
+
+    ## Whether an enclosing function scope binds the name.
+    pub safe modifier func chainBinds(n: string): bool {
+        for (s in this.chain) {
+            if (s.contains(n)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    ## The name is a fast local of this function that is not certainly
+    ## bound (or a hidden comprehension slot, which always is).
+    pub safe modifier func loadName(n: string): void {
+        if (n == "__class__" and this.kind == CK_FUNC and !this.locals.contains(n) and !this.chainBinds(n)) {
+            # The implicit class cell, unless an enclosing function binds
+            # __class__ itself (dataclasses' generated functions do).
+            this.emit(OPC_LOAD_CLASSCELL, 0);
             return;
         }
-        this.emit(OPC_LOAD_GLOBAL, this.nameIndex(n));
+        let (how, arg) = this.resolve(n);
+        if (how == R_FAST) {
+            if ((this.definite.contains(n) and !this.deleted.contains(n)) or !this.locals.contains(n) or this.kind != CK_FUNC) {
+                this.emit(OPC_LOAD_FAST, arg);
+            } else {
+                this.emit(OPC_LOAD_FAST_CHECK, arg);
+            }
+        } else if (how == R_GLOBAL) {
+            this.emit(OPC_LOAD_GLOBAL, arg);
+        } else if (how == R_DEREF) {
+            this.emit(OPC_LOAD_DEREF, arg);
+        } else if (how == R_NAME) {
+            this.emit(OPC_LOAD_NAME, arg);
+        } else if (how == R_FREE or how == R_NONLOCAL) {
+            this.emit(OPC_LOAD_FREE, arg * 2);
+        } else if (how == R_CLASSFREE) {
+            this.emit(OPC_LOAD_FREE, arg * 2 + 1);
+        } else {
+            this.emit(OPC_LOAD_COMPCELL, arg);
+        }
     }
 
     pub safe modifier func storeName(n: string): void {
-        if (this.isLocal(n)) {
-            this.emit(OPC_STORE_FAST, this.slots[n]);
-            this.definite.add(n);
-            return;
+        let (how, arg) = this.resolve(n);
+        if (how == R_FAST) {
+            this.emit(OPC_STORE_FAST, arg);
+            if (this.compSlots.len() == 0 or this.locals.contains(n)) {
+                this.definite.add(n);
+            }
+        } else if (how == R_GLOBAL) {
+            this.emit(OPC_STORE_GLOBAL, arg);
+        } else if (how == R_DEREF) {
+            this.emit(OPC_STORE_DEREF, arg);
+        } else if (how == R_NAME or how == R_CLASSFREE) {
+            this.emit(OPC_STORE_NAME, arg);
+        } else if (how == R_NONLOCAL) {
+            this.emit(OPC_STORE_NONLOCAL, arg);
+        } else if (how == R_FREE) {
+            this.emit(OPC_STORE_WALRUS, arg);
+        } else {
+            this.emit(OPC_STORE_COMPCELL, arg);
         }
-        this.emit(OPC_STORE_GLOBAL, this.nameIndex(n));
     }
 
-    ## Pops the top of the stack into an assignment target.
-    pub safe modifier func storeTarget(t: Expr): void {
-        match t {
-            Expr.Name(id, _) => { this.storeName(id); },
-            Expr.Subscript(objE, idxE, _) => {
-                match idxE {
-                    Expr.Slice(_, _, _) => { this.fail(); },
-                    _ => {
-                        this.cExpr(objE);
-                        this.cExpr(idxE);
-                        this.emit(OPC_STORE_SUBSCR, 0);
-                    },
-                }
-            },
-            Expr.Attribute(objE, name, _) => {
-                this.cExpr(objE);
-                this.emit(OPC_STORE_ATTR, this.nameIndex(name));
-            },
-            _ => { this.fail(); },
+    pub safe modifier func deleteName(n: string): void {
+        let (how, arg) = this.resolve(n);
+        if (how == R_FAST) {
+            this.emit(OPC_DELETE_FAST, arg);
+            this.deleted.add(n);
+        } else if (how == R_GLOBAL) {
+            this.emit(OPC_DELETE_GLOBAL, arg);
+        } else if (how == R_DEREF) {
+            this.emit(OPC_DELETE_DEREF, arg);
+        } else if (how == R_NAME or how == R_CLASSFREE) {
+            this.emit(OPC_DELETE_NAME, arg);
+        } else if (how == R_NONLOCAL or how == R_FREE) {
+            this.emit(OPC_DELETE_NONLOCAL, arg);
+        } else {
+            this.raiseSyntax("cannot delete a comprehension variable");
         }
     }
+
+    ## The end of `except E as name`: name = None; del name.
+    pub safe modifier func clearName(n: string): void {
+        if (n == "") {
+            return;
+        }
+        this.constant(Value.VNone);
+        this.storeName(n);
+        this.deleteName(n);
+    }
+
+    ## The function scopes around a nested function or class defined here.
+    pub safe modifier func childChain(): list[set[string]] {
+        var out: list[set[string]] = [];
+        for (s in this.chain) {
+            out.push(s);
+        }
+        if (this.kind == CK_FUNC) {
+            out.push(this.locals);
+        }
+        for (cc in this.compCells) {
+            if (cc.len() > 0) {
+                var vs: set[string] = {};
+                for (k in cc.keys()) {
+                    vs.add(k);
+                }
+                out.push(vs);
+            }
+        }
+        return out;
+    }
+
+    # --------------------------------------------------------- statements
 
     pub safe modifier func cBlock(body: list[Stmt]): void {
         let saved = this.definite;
@@ -396,35 +891,29 @@ pub class Compiler {
         this.definite = saved;
     }
 
-    pub safe modifier func pushLoop(start: int, isFor: bool): void {
-        this.loopStart.push(start);
-        this.loopIsFor.push(isFor);
-        this.breakBase.push(this.breaks.len());
-    }
-
-    ## Leaves the innermost loop and returns its break jumps, which the caller
-    ## points past the loop's else clause.
-    pub safe modifier func leaveLoop(): list[int] {
-        let mark = this.breakBase.pop();
-        var out: list[int] = [];
-        while (this.breaks.len() > mark) {
-            out.push(this.breaks.pop());
-        }
-        this.loopStart.pop();
-        this.loopIsFor.pop();
-        return out;
-    }
-
-    pub safe modifier func patchAll(jumps: list[int]): void {
-        for (j in jumps) {
-            this.patch(j, this.ops.len());
-        }
-    }
-
     pub safe modifier func cStmt(s: Stmt): void {
         if (!this.ok) {
             return;
         }
+        let d0 = this.sdepth;
+        if (this.recStacks) {
+            # (a statement starts where no handler's exception is pending
+            # above the blocks' entries)
+            var keep: list[int] = [];
+            for (e in this.excPos) {
+                if (e < d0) {
+                    keep.push(e);
+                }
+            }
+            this.excPos = keep;
+        }
+        this.cStmtInner(s);
+        if (this.sdepth != d0 and this.ok) {
+            this.fail("internal: stack depth after " + stmtKindName(s) + " (" + str(this.sdepth - d0) + ")");
+        }
+    }
+
+    pub safe modifier func cStmtInner(s: Stmt): void {
         match s {
             Stmt.ExprS(e, line) => {
                 this.setLine(line);
@@ -446,14 +935,43 @@ pub class Compiler {
             },
             Stmt.AugAssign(target, op, value, line) => {
                 this.setLine(line);
-                match target {
-                    Expr.Name(id, _) => {
-                        this.loadName(id);
-                        this.cExpr(value);
-                        this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
-                        this.storeName(id);
+                this.cAugAssign(target, op, value);
+            },
+            Stmt.AnnAssign(target, ann, value, line) => {
+                this.setLine(line);
+                match value {
+                    Some(v) => {
+                        this.cExpr(v);
+                        this.storeTarget(target);
                     },
-                    _ => { this.fail(); },
+                    None => {
+                        # Without a value CPython still evaluates the parts
+                        # of an attribute or subscript target.
+                        match target {
+                            Expr.Attribute(obj, _, _) => {
+                                this.cExpr(obj);
+                                this.emit(OPC_POP_TOP, 0);
+                            },
+                            Expr.Subscript(obj, idx, _) => {
+                                this.cExpr(obj);
+                                this.emit(OPC_POP_TOP, 0);
+                                this.cExpr(idx);
+                                this.emit(OPC_POP_TOP, 0);
+                            },
+                            _ => {},
+                        }
+                    },
+                }
+                if (this.kind != CK_FUNC) {
+                    match target {
+                        Expr.Name(_, _) => {
+                            let k = this.exprs.len();
+                            this.exprs.push(ann);
+                            this.exprs.push(target);
+                            this.emit(OPC_ANNOTATE, k);
+                        },
+                        _ => {},
+                    }
                 }
             },
             Stmt.If(test, body, orelse, line) => {
@@ -462,356 +980,443 @@ pub class Compiler {
                 let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
                 this.cBlock(body);
                 if (orelse.len() > 0) {
-                    let je = this.emit(OPC_JUMP, 0);
-                    this.patch(jf, this.ops.len());
+                    # (without a line: an inner `if` whose test fails may
+                    # come here, from a line of its own)
+                    let je = this.emitNoLine(OPC_JUMP, 0);
+                    this.patchHere(jf);
                     this.cBlock(orelse);
-                    this.patch(je, this.ops.len());
+                    this.patchHere(je);
                 } else {
-                    this.patch(jf, this.ops.len());
+                    this.patchHere(jf);
                 }
             },
             Stmt.While(test, body, orelse, line) => {
                 this.setLine(line);
-                let top = this.ops.len();
-                this.cExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
-                this.pushLoop(top, false);
+                let top = this.here();
+                # `while True:` tests nothing, as in CPython.
+                let always = match test {
+                    Expr.TrueLit => true,
+                    _ => false,
+                };
+                var jf = -1;
+                if (always) {
+                    this.emit(OPC_JUMP_NI, top + 2);
+                } else {
+                    this.cExpr(test);
+                    jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                }
+                let id = this.pushFb(FB_WHILE, "", [], top);
                 this.cBlock(body);
-                this.emit(OPC_JUMP, top);
-                this.patch(jf, this.ops.len());
-                let brks = this.leaveLoop();
+                this.backJump(top);
+                this.popFb();
+                if (jf >= 0) {
+                    this.patchHere(jf);
+                }
                 this.cBlock(orelse);
-                this.patchAll(brks);
+                this.patchBreaks(id);
             },
             Stmt.For(target, iterE, body, orelse, line) => {
                 this.setLine(line);
-                var id = "";
-                match target {
-                    Expr.Name(n, _) => { id = n; },
-                    _ => {},
-                }
-                if (id == "") {
-                    this.fail();
-                    return;
-                }
                 this.cExpr(iterE);
                 this.emit(OPC_GET_ITER, 0);
                 let top = this.emit(OPC_FOR_ITER, 0);
                 let saved = this.definite;
-                this.storeName(id);
-                this.pushLoop(top, true);
+                this.setLine(line & 0xFFFFF);
+                this.storeTarget(target);
+                let id = this.pushFb(FB_FOR, "", [], top);
                 this.cBlock(body);
-                this.emit(OPC_JUMP, top);
-                this.patch(top, this.ops.len());
+                this.backJump(top);
+                this.popFb();
+                this.patchHere(top);
+                this.sdepth -= 2;
                 this.definite = saved;
-                let brks = this.leaveLoop();
                 this.cBlock(orelse);
-                this.patchAll(brks);
+                this.patchBreaks(id);
+            },
+            Stmt.AsyncFor(target, iterE, body, orelse, line) => {
+                this.setLine(line);
+                this.cExpr(iterE);
+                this.emit(OPC_GET_AITER, 0);
+                let top = this.here();
+                let h = this.newEh(this.sdepth);
+                this.anext(h);
+                let saved = this.definite;
+                this.setLine(line & 0xFFFFF);
+                this.storeTarget(target);
+                let id = this.pushFb(FB_ASYNC_FOR, "", [], top);
+                this.cBlock(body);
+                this.backJump(top);
+                this.popFb();
+                this.setEhTarget(h);
+                # (on the `async for` line, as in CPython)
+                this.setLine(line & 0xFFFFF);
+                this.emit(OPC_END_ASYNC_FOR, 0);
+                this.definite = saved;
+                this.cBlock(orelse);
+                this.patchBreaks(id);
             },
             Stmt.Break(line) => {
-                let depth = this.loopStart.len();
-                if (depth == 0) {
-                    this.fail();
-                    return;
-                }
                 this.setLine(line);
-                if (this.loopIsFor[depth - 1]) {
-                    this.emit(OPC_POP_TOP, 0);
-                    this.emit(OPC_POP_TOP, 0);
-                }
-                this.breaks.push(this.emit(OPC_JUMP, 0));
+                this.lineNop();
+                this.cBreak();
             },
             Stmt.Continue(line) => {
-                let depth = this.loopStart.len();
-                if (depth == 0) {
-                    this.fail();
-                    return;
-                }
                 this.setLine(line);
-                this.emit(OPC_JUMP, this.loopStart[depth - 1]);
+                this.lineNop();
+                this.cContinue();
             },
-            Stmt.Pass(_) => {},
+            Stmt.Pass(line) => {
+                # A no-op with the line, as CPython's NOP (a LINE event).
+                this.setLine(line);
+                this.emit(OPC_JUMP_NI, this.here() + 2);
+            },
             Stmt.Global(_, _) => {},
+            Stmt.Nonlocal(_, _) => {},
             Stmt.Return(value, line) => {
-                if (this.isModule) {
-                    this.fail();
+                this.setLine(line);
+                if (this.kind != CK_FUNC) {
+                    this.raiseSyntax("'return' outside function");
                     return;
                 }
-                this.setLine(line);
                 match value {
                     Some(e) => { this.cExpr(e); },
                     None => { this.constant(Value.VNone); },
                 }
-                this.emit(OPC_RETURN_VALUE, 0);
+                this.cReturn();
             },
-            _ => { this.fail(); },
-        }
-    }
-
-    pub safe modifier func cExpr(e: Expr): void {
-        if (!this.ok) {
-            return;
-        }
-        match e {
-            Expr.Name(id, _) => { this.loadName(id); },
-            Expr.IntLit(v) => { this.constant(Value.VInt(i_ = v)); },
-            Expr.StrLit(s) => { this.constant(Value.VStr(s_ = s)); },
-            Expr.BytesLit(s) => { this.constant(Value.VBytes(b_ = s)); },
-            Expr.FloatLit(f) => { this.constant(Value.VFloat(f_ = f)); },
-            Expr.ImagLit(f) => { this.constant(Value.VComplex(re_ = 0.0, im_ = f)); },
-            Expr.NoneLit => { this.constant(Value.VNone); },
-            Expr.TrueLit => { this.constant(Value.VBool(b_ = true)); },
-            Expr.FalseLit => { this.constant(Value.VBool(b_ = false)); },
-            Expr.BinOp(op, l, r, _) => {
-                this.cExpr(l);
-                this.cExpr(r);
-                this.emit(OPC_BINARY_OP, op);
-            },
-            Expr.UnaryOp(op, operand, _) => {
-                this.cExpr(operand);
-                if (op == UOP_NOT) {
-                    this.emit(OPC_UNARY_NOT, 0);
-                } else if (op == UOP_NEG) {
-                    this.emit(OPC_UNARY_NEGATIVE, 0);
-                } else {
-                    this.fail();
+            Stmt.FuncDefS(fd, decorators, line) => {
+                this.setLine(line);
+                for (d in decorators) {
+                    this.cExpr(d);
                 }
-            },
-            Expr.Compare(left, cops, rights, _) => {
-                if (cops.len() != 1) {
-                    this.fail();
-                    return;
-                }
-                this.cExpr(left);
-                this.cExpr(rights[0]);
-                this.emit(OPC_COMPARE_OP, cops[0]);
-            },
-            Expr.BoolOp(isAnd, values) => {
-                var jumps: list[int] = [];
+                this.setLine(line);
+                this.makeFunction(fd, this.childQual(fd.name));
                 var i = 0;
-                let n = values.len();
-                while (i < n) {
-                    this.cExpr(values[i]);
-                    if (i < n - 1) {
-                        let jop = if (isAnd) { OPC_JUMP_IF_FALSE_OR_POP } else { OPC_JUMP_IF_TRUE_OR_POP };
-                        jumps.push(this.emit(jop, 0));
-                    }
+                while (i < decorators.len()) {
+                    this.emit(OPC_CALL, 1);
                     i += 1;
                 }
-                this.patchAll(jumps);
+                this.storeName(fd.binding());
             },
-            Expr.IfExp(test, body, orelse) => {
-                this.cExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
-                this.cExpr(body);
-                let je = this.emit(OPC_JUMP, 0);
-                this.patch(jf, this.ops.len());
-                this.cExpr(orelse);
-                this.patch(je, this.ops.len());
+            Stmt.ClassDefS(cd, decorators, line) => {
+                this.setLine(line);
+                this.cClass(cd, decorators, line);
             },
-            Expr.Call(callee, args, _) => { this.cCall(callee, args); },
-            Expr.Attribute(objE, name, _) => {
-                this.cExpr(objE);
-                this.emit(OPC_LOAD_ATTR, this.nameIndex(name));
+            Stmt.Try(body, handlers, orelse, finalbody, line) => {
+                this.setLine(line);
+                # The `try:` line's no-op, as CPython's NOP (a LINE event).
+                this.emit(OPC_JUMP_NI, this.here() + 2);
+                this.cTry(body, handlers, orelse, finalbody);
             },
-            Expr.Subscript(objE, idxE, _) => {
-                match idxE {
-                    Expr.Slice(_, _, _) => {
-                        this.fail();
-                        return;
+            Stmt.Raise(exc, cause, line) => {
+                this.setLine(line);
+                var n = 0;
+                match exc {
+                    Some(e) => {
+                        this.cExpr(e);
+                        n = 1;
+                        match cause {
+                            Some(c) => {
+                                this.cExpr(c);
+                                n = 2;
+                            },
+                            None => {},
+                        }
                     },
-                    _ => {},
+                    None => {},
                 }
+                this.emit(OPC_RAISE_VARARGS, n);
+            },
+            Stmt.Import(names, line) => {
+                this.setLine(line);
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            if (asname != "") {
+                                this.emit(OPC_IMPORT_NAME, this.strConst(name) * 2);
+                                this.storeName(asname);
+                            } else {
+                                this.emit(OPC_IMPORT_NAME, this.strConst(name) * 2 + 1);
+                                this.storeName(name.split(".")[0]);
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.ImportFrom(module, names, level, line) => {
+                this.setLine(line);
+                this.stmts.push(s);
+                this.emit(OPC_IMPORT_FROM_MOD, this.stmts.len() - 1);
+                var star = false;
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            if (name == "*") {
+                                star = true;
+                            } else {
+                                this.emit(OPC_IMPORT_FROM_NAME, this.strConst(name));
+                                this.storeName(if (asname != "") { asname } else { name });
+                            }
+                        },
+                    }
+                }
+                if (star) {
+                    this.emit(OPC_IMPORT_STAR, 0);
+                } else {
+                    this.emit(OPC_POP_TOP, 0);
+                    this.emit(OPC_POP_TOP, 0);
+                }
+            },
+            Stmt.LazyImport(inner, line) => {
+                this.setLine(line);
+                if (this.kind == CK_FUNC) {
+                    this.fail("lazy import in a function");
+                    return;
+                }
+                this.stmts.push(inner);
+                this.emit(OPC_LAZY_IMPORT, this.stmts.len() - 1);
+            },
+            Stmt.Assert(test, msg, line) => {
+                this.setLine(line);
+                # __debug__ is the builtin that -O sets to False (assigning
+                # to it is a SyntaxError), so the code does not depend on -O.
+                this.emit(OPC_LOAD_GLOBAL, this.nameIndex("__debug__"));
+                let jd = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                this.cExpr(test);
+                let jt = this.emit(OPC_POP_JUMP_IF_TRUE, 0);
+                match msg {
+                    Some(m) => {
+                        this.cExpr(m);
+                        this.emit(OPC_RAISE_ASSERT, 1);
+                    },
+                    None => { this.emit(OPC_RAISE_ASSERT, 0); },
+                }
+                this.patchHere(jt);
+                this.patchHere(jd);
+            },
+            Stmt.Delete(targets, line) => {
+                this.setLine(line);
+                for (t in targets) {
+                    this.deleteTarget(t);
+                }
+            },
+            Stmt.With(items, body, line) => {
+                this.setLine(line);
+                this.cWith(items, 0, body, line);
+            },
+            Stmt.AsyncWith(items, body, line) => {
+                this.setLine(line);
+                this.cAsyncWith(items, 0, body, line);
+            },
+            Stmt.Match(subject, cases, line) => {
+                this.setLine(line);
+                this.cMatch(subject, cases);
+            },
+            Stmt.YieldStmt(inner, _) => { this.cStmtInner(inner); },
+        }
+    }
+
+    pub safe modifier func cAugAssign(target: Expr, op: int, value: Expr): void {
+        match target {
+            Expr.Name(id, p) => {
+                let sp = this.setPos(p);
+                this.loadName(id);
+                this.unsetPos(sp);
+                this.cExpr(value);
+                this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
+                this.storeName(id);
+            },
+            Expr.Attribute(objE, name, p) => {
+                # obj, obj.name, value, op, store: CPython's order
+                this.cExpr(objE);
+                let sp = this.setPos(p);
+                this.emit(OPC_COPY, 1);
+                this.emit(OPC_LOAD_ATTR, this.nameIndex(name));
+                this.unsetPos(sp);
+                this.cExpr(value);
+                this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
+                let sp2 = this.setPos(p);
+                this.emit(OPC_SWAP, 2);
+                this.emit(OPC_STORE_ATTR, this.nameIndex(name));
+                this.unsetPos(sp2);
+            },
+            Expr.Subscript(objE, idxE, p) => {
                 this.cExpr(objE);
                 this.cExpr(idxE);
+                let sp = this.setPos(p);
+                this.emit(OPC_COPY, 2);
+                this.emit(OPC_COPY, 2);
                 this.emit(OPC_BINARY_SUBSCR, 0);
+                this.unsetPos(sp);
+                this.cExpr(value);
+                this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
+                let sp2 = this.setPos(p);
+                this.emit(OPC_SWAP, 3);
+                this.emit(OPC_SWAP, 2);
+                this.emit(OPC_STORE_SUBSCR, 0);
+                this.unsetPos(sp2);
             },
-            Expr.ListLit(elts) => {
-                this.cElts(elts);
-                this.emit(OPC_BUILD_LIST, elts.len());
+            _ => { this.raiseSyntax("illegal expression for augmented assignment"); },
+        }
+    }
+
+    ## Pops the top of the stack into an assignment target.
+    pub safe modifier func storeTarget(t: Expr): void {
+        match t {
+            Expr.Name(id, p) => {
+                # (at the name's position, as in CPython: a target on a
+                # line of its own starts that line)
+                let sp = this.setPos(p);
+                this.storeName(id);
+                this.unsetPos(sp);
+            },
+            Expr.Attribute(objE, name, p) => {
+                this.cExpr(objE);
+                let sp = this.setPos(p);
+                this.emit(OPC_STORE_ATTR, this.nameIndex(name));
+                this.unsetPos(sp);
+            },
+            Expr.Subscript(objE, idxE, p) => {
+                this.cExpr(objE);
+                this.cExpr(idxE);
+                let sp = this.setPos(p);
+                this.emit(OPC_STORE_SUBSCR, 0);
+                this.unsetPos(sp);
+            },
+            Expr.TupleLit(elts) => { this.storeUnpack(elts); },
+            Expr.ListLit(elts) => { this.storeUnpack(elts); },
+            Expr.Starred(_) => {
+                this.emit(OPC_POP_TOP, 0);
+                this.raiseSyntax("starred assignment target must be in a list or tuple");
+            },
+            _ => {
+                this.emit(OPC_POP_TOP, 0);
+                this.raiseSyntax("cannot assign to expression");
+            },
+        }
+    }
+
+    pub safe modifier func storeUnpack(elts: list[Expr]): void {
+        var star = -1;
+        var i = 0;
+        for (e in elts) {
+            match e {
+                Expr.Starred(_) => { star = i; },
+                _ => {},
+            }
+            i += 1;
+        }
+        if (star < 0) {
+            this.emit(OPC_UNPACK_SEQUENCE, elts.len());
+        } else {
+            # CPython's argument: the count before the star in the low 8
+            # bits (SymCheck refuses 256 or more), the count after above.
+            this.emit(OPC_UNPACK_EX, star + (elts.len() - star - 1) * 256);
+        }
+        for (e in elts) {
+            match e {
+                Expr.Starred(inner) => { this.storeTarget(inner); },
+                _ => { this.storeTarget(e); },
+            }
+        }
+    }
+
+    pub safe modifier func deleteTarget(t: Expr): void {
+        match t {
+            Expr.Name(id, p) => {
+                let sp = this.setPos(p);
+                this.deleteName(id);
+                this.unsetPos(sp);
+            },
+            Expr.Attribute(objE, name, p) => {
+                this.cExpr(objE);
+                let sp = this.setPos(p);
+                this.emit(OPC_DELETE_ATTR, this.nameIndex(name));
+                this.unsetPos(sp);
+            },
+            Expr.Subscript(objE, idxE, p) => {
+                this.cExpr(objE);
+                this.cExpr(idxE);
+                let sp = this.setPos(p);
+                this.emit(OPC_DELETE_SUBSCR, 0);
+                this.unsetPos(sp);
             },
             Expr.TupleLit(elts) => {
-                this.cElts(elts);
-                this.emit(OPC_BUILD_TUPLE, elts.len());
-            },
-            _ => { this.fail(); },
-        }
-    }
-
-    pub safe modifier func cElts(elts: list[Expr]): void {
-        for (x in elts) {
-            match x {
-                Expr.Starred(_) => { this.fail(); },
-                _ => { this.cExpr(x); },
-            }
-        }
-    }
-
-    pub safe modifier func cCall(callee: Expr, args: list[Arg]): void {
-        if (args.len() > 255) {
-            this.fail();
-            return;
-        }
-        var pos: list[Expr] = [];
-        for (a in args) {
-            match a {
-                Arg.Pos(x) => { pos.push(x); },
-                _ => { this.fail(); },
-            }
-        }
-        if (!this.ok) {
-            return;
-        }
-        match callee {
-            Expr.Attribute(objE, name, _) => {
-                if (name == "_getframe") {
-                    # sys._getframe() reads the caller's scope, which
-                    # compiled frames do not have.
-                    this.fail();
-                    return;
-                }
-                this.cExpr(objE);
-                for (x in pos) {
-                    this.cExpr(x);
-                }
-                this.emit(OPC_CALL_METHOD, this.nameIndex(name) * 256 + pos.len());
-                return;
-            },
-            Expr.Name(id, _) => {
-                if (needsScope(id) and !this.isLocal(id)) {
-                    this.fail();
-                    return;
+                for (e in elts) {
+                    this.deleteTarget(e);
                 }
             },
-            _ => {},
-        }
-        this.cExpr(callee);
-        for (x in pos) {
-            this.cExpr(x);
-        }
-        this.emit(OPC_CALL, pos.len());
-    }
-
-    ## Drops the instructions after `mark` (a failed top-level statement).
-    pub safe modifier func rollback(mark: int): void {
-        while (this.ops.len() > mark) {
-            this.ops.pop();
-            this.lines.pop();
-            this.eh.pop();
-        }
-        this.loopStart = [];
-        this.loopIsFor = [];
-        this.breaks = [];
-        this.breakBase = [];
-        this.ok = true;
-    }
-
-    pub safe modifier func execStmt(s: Stmt): void {
-        this.stmts.push(s);
-        this.setLine(-1);
-        this.emit(OPC_EXEC_STMT, this.stmts.len() - 1);
-    }
-
-    pub safe modifier func setFunction(fd: FuncDef): void {
-        this.isModule = false;
-        for (p in fd.params) {
-            match p {
-                Param.P(name, _, kind) => {
-                    if (kind != PARAM_NORMAL) {
-                        this.ok = false;
-                    }
-                    this.slots[name] = this.varnames.len();
-                    this.varnames.push(name);
-                    this.definite.add(name);
-                },
-            }
-        }
-        for (n in fd.locals) {
-            if (!this.slots.contains_key(n)) {
-                this.slots[n] = this.varnames.len();
-                this.varnames.push(n);
-            }
+            Expr.ListLit(elts) => {
+                for (e in elts) {
+                    this.deleteTarget(e);
+                }
+            },
+            _ => { this.raiseSyntax("cannot delete expression"); },
         }
     }
 
-    pub safe modifier func finish(name: string, filename: string): CodeObj {
-        this.constant(Value.VNone);
-        this.emit(OPC_RETURN_VALUE, 0);
-        return this.build(name, filename);
-    }
+    # ---------------------------------------------------- blocks and flow
 
-    pub safe modifier func build(name: string, filename: string): CodeObj {
-        return CodeObj(
-            name = name,
-            filename = filename,
-            ops = this.ops,
-            consts = this.consts,
-            names = this.names,
-            varnames = this.varnames,
-            nlocals = this.varnames.len(),
-            stmts = this.stmts,
-            exprs = this.exprs,
-            lines = this.lines,
-            eh = this.eh,
-            ehTarget = this.ehTarget,
-            ehDepth = this.ehDepth,
-            ehExcDepth = this.ehExcDepth,
-            subcodes = this.subcodes
-        );
-    }
-
-    # ------------------------------------------------------ generator mode
-
-    pub safe modifier func genFinish(name: string, filename: string): CodeObj {
-        this.constant(Value.VNone);
-        this.emit(OPC_SET_RETVAL, 0);
-        this.emit(OPC_RETURN_REG, 0);
-        return this.build(name, filename);
-    }
-
-    ## Emits a SyntaxError raised when the code runs (and only then, as the
-    ## tree walker did for unsupported yield forms).
-    pub safe modifier func raiseSyntax(msg: string): void {
-        this.consts.push(Value.VStr(s_ = msg));
-        this.emit(OPC_RAISE_SYNTAX, this.consts.len() - 1);
-    }
-
-    pub safe modifier func gEval(e: Expr): void {
-        this.exprs.push(e);
-        this.emit(OPC_G_EVAL, this.exprs.len() - 1);
-    }
-
-    pub safe modifier func gStore(t: Expr): void {
-        this.exprs.push(t);
-        this.emit(OPC_G_STORE, this.exprs.len() - 1);
-    }
-
-    pub safe modifier func newEh(depth: int, excDepth: int): int {
+    pub safe modifier func newEh(depth: int): int {
         this.ehTarget.push(-1);
         this.ehDepth.push(depth);
-        this.ehExcDepth.push(excDepth);
+        this.ehExcDepth.push(this.excDepthNow());
         return this.ehTarget.len() - 1;
     }
 
+    ## Emits the handler's code from here: the stack holds its depth and the
+    ## exception.
     pub safe modifier func setEhTarget(h: int): void {
         this.ehTarget[h] = this.ops.len();
+        this.sdepth = this.ehDepth[h] + 1;
+        if (this.recStacks) {
+            this.excPos.push(this.ehDepth[h]);
+        }
     }
 
-    ## Value-stack entries held by the enclosing blocks (the stack depth at a
-    ## statement boundary).
-    pub safe modifier func depthNow(): int {
-        var d = 0;
+    ## (recStacks) The kinds of the stack entries here: those of the
+    ## blocks around (a `for` loop's iterable and cursor, a `with`
+    ## statement's manager, an except or finally block's exception), then
+    ## objects, an exception where a handler starts; [-1] when the blocks
+    ## hold more than the stack.
+    pub safe modifier func stackKinds(): list[int] {
+        var kinds: list[int] = [];
         for (k in this.fbKind) {
-            d += fbSlots(k);
+            if (k == FB_FOR) {
+                kinds.push(SK_ITER);
+                kinds.push(SK_ITER);
+            } else if (k == FB_ASYNC_FOR) {
+                kinds.push(SK_ITER);
+            } else if (k == FB_WITH or k == FB_ASYNC_WITH) {
+                kinds.push(SK_OBJECT);
+            } else if (k == FB_HANDLER or k == FB_FINALLY_END) {
+                kinds.push(SK_EXCEPT);
+            } else if (k == FB_STAR) {
+                kinds.push(SK_STAR);
+                kinds.push(SK_STAR);
+            }
         }
-        return d;
+        if (kinds.len() > this.sdepth) {
+            return [-1];
+        }
+        while (kinds.len() < this.sdepth) {
+            let at = kinds.len();
+            var exc = false;
+            for (e in this.excPos) {
+                if (e == at) {
+                    exc = true;
+                }
+            }
+            kinds.push(if (exc) { SK_EXC_PENDING } else { SK_TEMP });
+        }
+        return kinds;
     }
 
     ## Exceptions held by the enclosing except and finally blocks.
     pub safe modifier func excDepthNow(): int {
         var d = 0;
         for (k in this.fbKind) {
-            if (k == FB_HANDLER or k == FB_FINALLY_END) {
+            if (k == FB_HANDLER or k == FB_FINALLY_END or k == FB_STAR) {
                 d += 1;
             }
         }
@@ -822,7 +1427,7 @@ pub class Compiler {
     ## block's loop id (loops) or 0.
     pub safe modifier func pushFb(kind: int, name: string, finalbody: list[Stmt], start: int): int {
         var id = 0;
-        if (kind == FB_FOR or kind == FB_WHILE) {
+        if (kind == FB_FOR or kind == FB_WHILE or kind == FB_ASYNC_FOR) {
             this.loopSeq += 1;
             id = this.loopSeq;
         }
@@ -865,22 +1470,30 @@ pub class Compiler {
 
     ## Emits the cleanup for leaving block j on a break, continue or return,
     ## and makes the handler outside it current for the code that follows.
-    pub safe modifier func gUnwindOne(j: int): void {
+    pub safe modifier func unwindOne(j: int): void {
         let k = this.fbKind[j];
         this.curEh = this.fbOuterEh[j];
         if (k == FB_FOR) {
             this.emit(OPC_POP_TOP, 0);
+            this.emit(OPC_POP_TOP, 0);
+        } else if (k == FB_ASYNC_FOR) {
+            this.emit(OPC_POP_TOP, 0);
         } else if (k == FB_WITH) {
+            # __exit__ runs on the `with` line, and what follows has no line
+            # (as in CPython: it seems to come after the statement leaving)
+            this.setLine(this.fbStart[j]);
             this.emit(OPC_WITH_EXIT, 0);
+            this.lineNo = -1;
         } else if (k == FB_ASYNC_WITH) {
-            this.gAsyncWithExit();
+            this.setLine(this.fbStart[j]);
+            this.asyncWithExit();
+            this.lineNo = -1;
         } else if (k == FB_HANDLER) {
             this.emit(OPC_POP_EXCEPT, 0);
-            if (this.fbName[j] != "") {
-                this.emit(OPC_G_DEL_NAME, this.nameIndex(this.fbName[j]));
-            }
+            this.clearName(this.fbName[j]);
             this.emit(OPC_END_EXCEPT, 0);
         } else if (k == FB_FINALLY_END) {
+            this.emit(OPC_POP_EXCEPT, 0);
             this.emit(OPC_END_EXCEPT, 0);
         } else if (k == FB_FINALLY_TRY) {
             # The finally body runs inline, outside its own block.
@@ -899,7 +1512,9 @@ pub class Compiler {
                 this.fbStart.pop();
                 this.fbLoopId.pop();
             }
-            this.gBlock(finalbody);
+            this.cBlock(finalbody);
+            # (what follows has no line, as in CPython)
+            this.lineNo = -1;
             this.fbKind = sKind;
             this.fbName = sName;
             this.fbFinal = sFinal;
@@ -910,21 +1525,34 @@ pub class Compiler {
         }
     }
 
+    ## A no-op on the statement's line before a `break`, `continue` or
+    ## `return` that leaves a block whose cleanup runs code of other lines
+    ## (a finally body, a `with` statement's __exit__): its LINE event
+    ## comes first, as CPython's NOP gives it.
+    pub safe modifier func lineNop(): void {
+        for (k in this.fbKind) {
+            if (k == FB_FINALLY_TRY or k == FB_WITH or k == FB_ASYNC_WITH) {
+                this.emit(OPC_JUMP_NI, this.here() + 2);
+                return;
+            }
+        }
+    }
+
     ## Unwinds every block above index `level` (all of them for -1).
-    pub safe modifier func gUnwindAbove(level: int): void {
+    pub safe modifier func unwindAbove(level: int): void {
         var j = this.fbKind.len() - 1;
         while (j > level) {
-            this.gUnwindOne(j);
+            this.unwindOne(j);
             j -= 1;
         }
     }
 
     ## The innermost loop block, or -1.
-    pub safe modifier func gLoopIndex(): int {
+    pub safe modifier func loopIndex(): int {
         var j = this.fbKind.len() - 1;
         while (j >= 0) {
             let k = this.fbKind[j];
-            if (k == FB_FOR or k == FB_WHILE) {
+            if (k == FB_FOR or k == FB_WHILE or k == FB_ASYNC_FOR) {
                 return j;
             }
             j -= 1;
@@ -932,275 +1560,68 @@ pub class Compiler {
         return -1;
     }
 
-    pub safe modifier func gBreak(): void {
-        let lp = this.gLoopIndex();
+    pub safe modifier func cBreak(): void {
+        let lp = this.loopIndex();
         if (lp < 0) {
-            this.emit(OPC_BAD_FLOW, 0);
+            this.raiseSyntax("'break' outside loop");
             return;
         }
         let saved = this.curEh;
-        this.gUnwindAbove(lp);
+        let d = this.sdepth;
+        this.unwindAbove(lp);
         this.curEh = this.fbOuterEh[lp];
         if (this.fbKind[lp] == FB_FOR) {
+            this.emit(OPC_POP_TOP, 0);
+            this.emit(OPC_POP_TOP, 0);
+        } else if (this.fbKind[lp] == FB_ASYNC_FOR) {
             this.emit(OPC_POP_TOP, 0);
         }
         this.breaks.push(this.emit(OPC_JUMP, 0));
         this.breakLoop.push(this.fbLoopId[lp]);
         this.curEh = saved;
+        this.sdepth = d;
     }
 
-    pub safe modifier func gContinue(): void {
-        let lp = this.gLoopIndex();
+    pub safe modifier func cContinue(): void {
+        let lp = this.loopIndex();
         if (lp < 0) {
-            this.emit(OPC_BAD_FLOW, 0);
+            this.raiseSyntax("'continue' not properly in loop");
             return;
         }
         let saved = this.curEh;
-        this.gUnwindAbove(lp);
+        let d = this.sdepth;
+        this.unwindAbove(lp);
         this.emit(OPC_JUMP, this.fbStart[lp]);
         this.curEh = saved;
+        this.sdepth = d;
     }
 
-    ## Returns the value in the return register, running the cleanup of
-    ## every enclosing block first.
-    pub safe modifier func gReturnTail(): void {
-        let saved = this.curEh;
-        this.gUnwindAbove(-1);
-        this.emit(OPC_RETURN_REG, 0);
-        this.curEh = saved;
-    }
-
-    pub safe modifier func gBlock(body: list[Stmt]): void {
-        for (s in body) {
-            match s {
-                Stmt.YieldStmt(inner, _) => { this.gYieldStmt(inner); },
-                _ => { this.gExec(s); },
+    ## Returns the value on top, running the cleanup of the enclosing blocks
+    ## first (the value waits in a hidden slot meanwhile).
+    pub safe modifier func cReturn(): void {
+        var cleanup = false;
+        for (k in this.fbKind) {
+            if (k == FB_FINALLY_TRY or k == FB_WITH or k == FB_ASYNC_WITH or k == FB_HANDLER or k == FB_FINALLY_END) {
+                cleanup = true;
             }
         }
-    }
-
-    ## A statement without yield: the tree walker runs it, and the jump
-    ## table after it routes a break, continue or return it makes.
-    pub safe modifier func gExec(s: Stmt): void {
-        this.stmts.push(s);
-        let k = this.stmts.len() - 1;
-        this.setLine(-1);
-        let mask = flowMask(s);
-        if (mask == 0) {
-            this.emit(OPC_G_EXEC, k * 2);
+        let d = this.sdepth;
+        if (!cleanup) {
+            this.emit(OPC_RETURN_VALUE, 0);
+            this.sdepth = d - 1;
             return;
         }
-        this.emit(OPC_G_EXEC, k * 2 + 1);
-        let jb = this.emit(OPC_JUMP, 0);
-        let jc = this.emit(OPC_JUMP, 0);
-        let jr = this.emit(OPC_JUMP, 0);
-        let jn = this.emit(OPC_JUMP, 0);
-        this.patch(jb, this.here());
-        if ((mask & 1) != 0) {
-            this.gBreak();
-        } else {
-            this.emit(OPC_BAD_FLOW, 0);
+        if (this.retSlot < 0) {
+            this.retSlot = this.hiddenSlot(".return");
         }
-        this.patch(jc, this.here());
-        if ((mask & 2) != 0) {
-            this.gContinue();
-        } else {
-            this.emit(OPC_BAD_FLOW, 0);
-        }
-        this.patch(jr, this.here());
-        if ((mask & 4) != 0) {
-            this.emit(OPC_SET_RETVAL, 0);
-            this.gReturnTail();
-        } else {
-            this.emit(OPC_BAD_FLOW, 0);
-        }
-        this.patch(jn, this.here());
-    }
-
-    ## A statement that contains yield.
-    pub safe modifier func gYieldStmt(s: Stmt): void {
-        match s {
-            Stmt.ExprS(e, line) => {
-                this.setLine(line);
-                this.gExpr(e);
-                this.emit(OPC_POP_TOP, 0);
-            },
-            Stmt.Assign(targets, value, line) => {
-                this.setLine(line);
-                this.gExpr(value);
-                var i = 0;
-                let n = targets.len();
-                while (i < n) {
-                    if (i < n - 1) {
-                        this.emit(OPC_COPY, 1);
-                    }
-                    this.gStore(targets[i]);
-                    i += 1;
-                }
-            },
-            Stmt.AugAssign(target, op, value, line) => {
-                this.setLine(line);
-                match target {
-                    Expr.Name(_, _) => {
-                        this.gEval(target);
-                        this.gExpr(value);
-                        this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
-                        this.gStore(target);
-                    },
-                    Expr.Attribute(objE, name, aline) => {
-                        # obj, obj.name, value, op, store: CPython's order
-                        let t = this.gSpillOne(objE);
-                        let tgt = Expr.Attribute(obj_ = Expr.Name(id_ = t, line_ = 0), name_ = name, line_ = aline);
-                        this.gEval(tgt);
-                        this.gExpr(value);
-                        this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
-                        this.gStore(tgt);
-                        this.emit(OPC_G_DEL_NAME, this.nameIndex(t));
-                    },
-                    Expr.Subscript(objE, idxE, sline) => {
-                        let t1 = this.gSpillOne(objE);
-                        let t2 = this.gSpillOne(idxE);
-                        let tgt = Expr.Subscript(obj_ = Expr.Name(id_ = t1, line_ = 0), index_ = Expr.Name(id_ = t2, line_ = 0), line_ = sline);
-                        this.gEval(tgt);
-                        this.gExpr(value);
-                        this.emit(OPC_BINARY_OP, op + BINOP_INPLACE);
-                        this.gStore(tgt);
-                        this.emit(OPC_G_DEL_NAME, this.nameIndex(t1));
-                        this.emit(OPC_G_DEL_NAME, this.nameIndex(t2));
-                    },
-                    _ => { this.raiseSyntax("loup-python does not support 'yield' or 'await' in an augmented assignment to this target"); },
-                }
-            },
-            Stmt.Raise(exc, cause, line) => {
-                this.setLine(line);
-                let ne = this.gSpillOpt(exc);
-                let nc = this.gSpillOpt(cause);
-                this.gExec(Stmt.Raise(exc_ = ne, cause_ = nc, line_ = line));
-            },
-            Stmt.Assert(test, msg, line) => {
-                this.setLine(line);
-                this.gExpr(test);
-                let jt = this.emit(OPC_POP_JUMP_IF_TRUE, 0);
-                let nm = this.gSpillOpt(msg);
-                this.gExec(Stmt.Assert(test_ = Expr.FalseLit, msg_ = nm, line_ = line));
-                this.patch(jt, this.here());
-            },
-            Stmt.AsyncFor(target, iterE, body, orelse, line) => {
-                this.setLine(line);
-                this.gExpr(iterE);
-                this.emit(OPC_GET_AITER, 0);
-                let top = this.here();
-                let h = this.newEh(this.depthNow() + 1, this.excDepthNow());
-                this.gAnext(h);
-                let id = this.pushFb(FB_FOR, "", [], top);
-                this.gStore(target);
-                this.gBlock(body);
-                this.emit(OPC_JUMP, top);
-                this.popFb();
-                this.setEhTarget(h);
-                this.emit(OPC_END_ASYNC_FOR, 0);
-                this.gBlock(orelse);
-                this.patchBreaks(id);
-            },
-            Stmt.AsyncWith(items, body, line) => {
-                this.setLine(line);
-                this.gAsyncWith(items, 0, body);
-            },
-            Stmt.AnnAssign(target, _, value, line) => {
-                this.setLine(line);
-                match value {
-                    Some(v) => {
-                        this.gExpr(v);
-                        this.gStore(target);
-                    },
-                    None => {},
-                }
-            },
-            Stmt.Return(value, line) => {
-                this.setLine(line);
-                match value {
-                    Some(v) => { this.gExpr(v); },
-                    None => { this.constant(Value.VNone); },
-                }
-                this.emit(OPC_SET_RETVAL, 0);
-                this.gReturnTail();
-            },
-            Stmt.If(test, body, orelse, line) => {
-                this.setLine(line);
-                this.gExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
-                this.gBlock(body);
-                if (orelse.len() > 0) {
-                    let je = this.emit(OPC_JUMP, 0);
-                    this.patch(jf, this.here());
-                    this.gBlock(orelse);
-                    this.patch(je, this.here());
-                } else {
-                    this.patch(jf, this.here());
-                }
-            },
-            Stmt.While(test, body, orelse, line) => {
-                let top = this.here();
-                this.setLine(line);
-                this.gExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
-                let id = this.pushFb(FB_WHILE, "", [], top);
-                this.gBlock(body);
-                this.emit(OPC_JUMP, top);
-                this.popFb();
-                this.patch(jf, this.here());
-                this.gBlock(orelse);
-                this.patchBreaks(id);
-            },
-            Stmt.For(target, iterE, body, orelse, line) => {
-                this.setLine(line);
-                this.gExpr(iterE);
-                this.emit(OPC_G_GET_ITER, 0);
-                let top = this.emit(OPC_G_FOR_ITER, 0);
-                let id = this.pushFb(FB_FOR, "", [], top);
-                this.gStore(target);
-                this.gBlock(body);
-                this.emit(OPC_JUMP, top);
-                this.popFb();
-                this.patch(top, this.here());
-                this.gBlock(orelse);
-                this.patchBreaks(id);
-            },
-            Stmt.Try(body, handlers, orelse, finalbody, line) => {
-                this.setLine(line);
-                this.gTry(body, handlers, orelse, finalbody);
-            },
-            Stmt.With(items, body, line) => {
-                this.setLine(line);
-                this.gWith(items, 0, body);
-            },
-            Stmt.Match(subject, cases, line) => {
-                this.setLine(line);
-                this.gExpr(subject);
-                this.stmts.push(s);
-                this.emit(OPC_MATCH_JUMP, this.stmts.len() - 1);
-                var table: list[int] = [];
-                var t = 0;
-                while (t < cases.len()) {
-                    table.push(this.emit(OPC_JUMP, 0));
-                    t += 1;
-                }
-                let none = this.emit(OPC_JUMP, 0);
-                var ends: list[int] = [];
-                var i = 0;
-                for (c in cases) {
-                    this.patch(table[i], this.here());
-                    match c {
-                        MatchCase.C(_, _, cbody, _) => { this.gBlock(cbody); },
-                    }
-                    ends.push(this.emit(OPC_JUMP, 0));
-                    i += 1;
-                }
-                this.patch(none, this.here());
-                this.patchAll(ends);
-            },
-            _ => { this.raiseSyntax("loup-python supports 'yield' only in expression statements, assignments, return and compound statements"); },
-        }
+        let slot = this.retSlot;
+        this.emit(OPC_STORE_FAST, slot);
+        let saved = this.curEh;
+        this.unwindAbove(-1);
+        this.emit(OPC_LOAD_FAST, slot);
+        this.emit(OPC_RETURN_VALUE, 0);
+        this.curEh = saved;
+        this.sdepth = d - 1;
     }
 
     ## try/except/else/finally (CPython 3.11+ layout):
@@ -1211,166 +1632,292 @@ pub class Compiler {
     ##   RERAISE when none matches
     ##   normal finally: finalbody, JUMP past
     ##   exceptional finally (exc on the stack): finalbody, RERAISE
-    pub safe modifier func gTry(body: list[Stmt], handlers: list[Handler], orelse: list[Stmt], finalbody: list[Stmt]): void {
-        if (isStarHandlers(handlers)) {
-            # except* runs on the tree walker; a yield inside its try statement
-            # would need it in generator bytecode (deviation 46).
-            this.raiseSyntax("loup-python does not support 'yield' inside a try statement with except*");
-            return;
-        }
-        let d = this.depthNow();
-        let xd = this.excDepthNow();
+    pub safe modifier func cTry(body: list[Stmt], handlers: list[Handler], orelse: list[Stmt], finalbody: list[Stmt]): void {
+        let d = this.sdepth;
         let hasFin = finalbody.len() > 0;
         var hFin = -1;
         if (hasFin) {
-            hFin = this.newEh(d, xd);
+            hFin = this.newEh(d);
             this.pushFb(FB_FINALLY_TRY, "", finalbody, 0);
             this.curEh = hFin;
         }
         var toFinally: list[int] = [];
         if (handlers.len() > 0) {
-            let hExc = this.newEh(d, xd);
+            let hExc = this.newEh(d);
             this.pushFb(FB_TRY, "", [], 0);
             this.curEh = hExc;
-            this.gBlock(body);
+            this.cBlock(body);
             this.popFb();
-            this.gBlock(orelse);
-            toFinally.push(this.emit(OPC_JUMP, 0));
+            this.cBlock(orelse);
+            toFinally.push(this.emitNoLine(OPC_JUMP_NI, 0));
             this.setEhTarget(hExc);
-            let jInternal = this.emit(OPC_JUMP_IF_INTERNAL_EXC, 0);
-            for (h in handlers) {
-                match h {
-                    Handler.H(typ, name, hbody, hline) => {
-                        this.setLine(hline);
-                        var jNext = -1;
-                        match typ {
-                            Some(te) => {
-                                this.gExpr(te);
-                                this.emit(OPC_CHECK_EXC_MATCH, 0);
-                                jNext = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
-                            },
-                            None => {},
-                        }
-                        this.emit(OPC_PUSH_EXC_INFO, 0);
-                        if (name != "") {
-                            this.emit(OPC_COPY, 1);
-                            this.emit(OPC_G_STORE_NAME, this.nameIndex(name));
-                        }
-                        let hClean = this.newEh(d + 1, xd + 1);
-                        this.pushFb(FB_HANDLER, name, [], 0);
-                        this.curEh = hClean;
-                        this.gBlock(hbody);
-                        this.popFb();
-                        this.emit(OPC_POP_EXCEPT, 0);
-                        if (name != "") {
-                            this.emit(OPC_G_DEL_NAME, this.nameIndex(name));
-                        }
-                        this.emit(OPC_END_EXCEPT, 0);
-                        toFinally.push(this.emit(OPC_JUMP, 0));
-                        this.setEhTarget(hClean);
-                        this.emit(OPC_POP_EXCEPT, 0);
-                        if (name != "") {
-                            this.emit(OPC_G_DEL_NAME, this.nameIndex(name));
-                        }
-                        this.emit(OPC_RERAISE, 0);
-                        if (jNext >= 0) {
-                            this.patch(jNext, this.here());
-                        }
-                    },
+            if (isStarHandlers(handlers)) {
+                # (the handler starts without a line: its except* clauses
+                # have theirs)
+                this.lineNo = -1;
+                toFinally.push(this.cStarHandlers(handlers, d));
+            } else {
+                let jInternal = this.emitNoLine(OPC_JUMP_IF_INTERNAL_EXC, 0);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(typ, name, hbody, hline) => {
+                            this.setLine(hline);
+                            var jNext = -1;
+                            match typ {
+                                Some(te) => {
+                                    this.cExpr(te);
+                                    this.emit(OPC_CHECK_EXC_MATCH, 0);
+                                    jNext = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                                },
+                                None => {},
+                            }
+                            this.emit(OPC_PUSH_EXC_INFO, 0);
+                            if (name != "") {
+                                this.emit(OPC_COPY, 1);
+                                this.storeName(name);
+                            }
+                            let hClean = this.newEh(d + 1);
+                            this.pushFb(FB_HANDLER, name, [], 0);
+                            this.curEh = hClean;
+                            # A clean handler block's ehExcDepth counts its own
+                            # exception (pushFb came after newEh).
+                            this.ehExcDepth[hClean] = this.excDepthNow();
+                            this.cBlock(hbody);
+                            this.popFb();
+                            # (the handler's way out has no line, as in
+                            # CPython: it starts none for sys.monitoring)
+                            let savedLine = this.lineNo;
+                            this.lineNo = -1;
+                            this.emit(OPC_POP_EXCEPT, 0);
+                            this.clearName(name);
+                            this.emit(OPC_END_EXCEPT, 0);
+                            toFinally.push(this.emit(OPC_JUMP_NI, 0));
+                            this.setEhTarget(hClean);
+                            this.emit(OPC_POP_EXCEPT, 0);
+                            this.clearName(name);
+                            # CPython clears a named handler's name in a
+                            # cleanup handler of its own (a re-raise
+                            # within a cleanup handler for sys.monitoring).
+                            this.emit(OPC_RERAISE, if (name != "") { 1 } else { 0 });
+                            this.lineNo = savedLine;
+                            if (jNext >= 0) {
+                                this.patchHere(jNext);
+                                this.sdepth = d + 1;
+                            }
+                        },
+                    }
                 }
+                this.patchHere(jInternal);
+                this.sdepth = d + 1;
+                this.emitNoLine(OPC_RERAISE, 1);
             }
-            this.patch(jInternal, this.here());
-            this.emit(OPC_RERAISE, 0);
         } else {
-            this.gBlock(body);
+            this.cBlock(body);
         }
         this.patchAll(toFinally);
+        this.sdepth = d;
         if (hasFin) {
             this.popFb();
-            this.gBlock(finalbody);
-            let jDone = this.emit(OPC_JUMP, 0);
+            this.cBlock(finalbody);
+            let jDone = this.emitNoLine(OPC_JUMP_NI, 0);
+            # The finally body during an exception: the exception is being
+            # handled meanwhile; a cleanup handler ends that when the body
+            # raises.
             this.setEhTarget(hFin);
+            this.emitNoLine(OPC_PUSH_EXC_INFO, 0);
             this.pushFb(FB_FINALLY_END, "", [], 0);
-            this.gBlock(finalbody);
+            let hFinClean = this.newEh(d + 1);
+            this.curEh = hFinClean;
+            this.cBlock(finalbody);
             this.popFb();
+            this.emit(OPC_POP_EXCEPT, 0);
+            this.emit(OPC_RERAISE, 1);
+            this.setEhTarget(hFinClean);
+            this.emit(OPC_POP_EXCEPT, 0);
             this.emit(OPC_RERAISE, 0);
-            this.patch(jDone, this.here());
+            this.patchHere(jDone);
+            this.sdepth = d;
         }
     }
 
+    ## except* clauses (PEP 654), as CPython's compiled code runs them, with
+    ## the state in lib/_exceptiongroup.py's _StarState: each clause splits
+    ## what is left of the exception group by its type and runs with the
+    ## matching part as the exception being handled; what the clauses raise
+    ## and what none matched are combined into the exception raised after
+    ## the try statement. The exception is on the stack (depth d + 1).
+    ## Returns the jump to the normal continuation.
+    pub safe modifier func cStarHandlers(handlers: list[Handler], d: int): int {
+        let jInternal = this.emit(OPC_JUMP_IF_INTERNAL_EXC, 0);
+        this.emit(OPC_STAR_INIT, 0);
+        let outer = this.curEh;
+        let hDisp = this.newEh(d + 2);
+        this.pushFb(FB_STAR, "", [], 0);
+        this.ehExcDepth[hDisp] = this.excDepthNow();
+        this.curEh = hDisp;
+        for (h in handlers) {
+            match h {
+                Handler.H(typ, name, hbody, hline) => {
+                    this.setLine(hline);
+                    match typ {
+                        Some(te) => {
+                            match te {
+                                Expr.Starred(inner) => { this.cExpr(inner); },
+                                _ => { this.cExpr(te); },
+                            }
+                        },
+                        None => { this.constant(Value.VNone); },
+                    }
+                    this.emit(OPC_STAR_MATCH, 0);
+                    this.emit(OPC_COPY, 1);
+                    let jSkip = this.emit(OPC_POP_JUMP_IF_NONE, 0);
+                    this.emit(OPC_PUSH_EXC_INFO, 0);
+                    if (name != "") {
+                        this.storeName(name);
+                    } else {
+                        this.emit(OPC_POP_TOP, 0);
+                    }
+                    let hBody = this.newEh(d + 2);
+                    this.curEh = hBody;
+                    this.cBlock(hbody);
+                    this.curEh = hDisp;
+                    # (the clause's way out has no line, as in CPython)
+                    this.lineNo = -1;
+                    this.emit(OPC_POP_EXCEPT, 0);
+                    this.clearName(name);
+                    let jNext = this.emit(OPC_JUMP, 0);
+                    this.setEhTarget(hBody);
+                    let jInt2 = this.emit(OPC_JUMP_IF_INTERNAL_EXC, 0);
+                    this.emit(OPC_STAR_RAISED, 0);
+                    this.emit(OPC_POP_EXCEPT, 0);
+                    this.clearName(name);
+                    let jNext2 = this.emit(OPC_JUMP, 0);
+                    this.patchHere(jInt2);
+                    this.sdepth = d + 3;
+                    this.emit(OPC_POP_EXCEPT, 0);
+                    this.clearName(name);
+                    this.emit(OPC_RERAISE, 0);
+                    this.patchHere(jSkip);
+                    this.sdepth = d + 3;
+                    this.emit(OPC_POP_TOP, 0);
+                    this.patchHere(jNext);
+                    this.patchHere(jNext2);
+                    this.sdepth = d + 2;
+                },
+            }
+        }
+        this.popFb();
+        this.curEh = outer;
+        this.emit(OPC_POP_EXCEPT, 0);
+        this.emit(OPC_STAR_RESULT, 0);
+        let jOut = this.emit(OPC_JUMP, 0);
+        this.setEhTarget(hDisp);
+        this.emit(OPC_POP_EXCEPT, 0);
+        this.emit(OPC_RERAISE, 0);
+        this.patchHere(jInternal);
+        this.sdepth = d + 1;
+        this.emit(OPC_RERAISE, 0);
+        this.sdepth = d;
+        return jOut;
+    }
+
     ## with-items from idx on, nested as `with a: with b: body`.
-    pub safe modifier func gWith(items: list[WithItem], idx: int, body: list[Stmt]): void {
+    pub safe modifier func cWith(items: list[WithItem], idx: int, body: list[Stmt], line: int): void {
         if (idx >= items.len()) {
-            this.gBlock(body);
+            this.cBlock(body);
             return;
         }
         match items[idx] {
             WithItem.W(ctxE, target) => {
-                this.gExpr(ctxE);
+                let d = this.sdepth;
+                let wpos = withPos(items, idx, line);
+                this.cExpr(ctxE);
+                this.setLine(wpos);
                 this.emit(OPC_WITH_ENTER, 0);
                 match target {
-                    Some(t) => { this.gStore(t); },
+                    Some(t) => { this.storeTarget(t); },
                     None => { this.emit(OPC_POP_TOP, 0); },
                 }
-                let hW = this.newEh(this.depthNow() + 1, this.excDepthNow());
-                this.pushFb(FB_WITH, "", [], 0);
+                let hW = this.newEh(d + 1);
+                this.pushFb(FB_WITH, "", [], wpos);
                 this.curEh = hW;
-                this.gWith(items, idx + 1, body);
+                this.cWith(items, idx + 1, body, line);
                 this.popFb();
+                this.setLine(wpos);
                 this.emit(OPC_WITH_EXIT, 0);
-                let jEnd = this.emit(OPC_JUMP, 0);
+                let jEnd = this.emit(OPC_JUMP_NI, 0);
                 this.setEhTarget(hW);
+                this.setLine(wpos);
                 let jSup = this.emit(OPC_WITH_EXIT_EXC, 0);
-                this.patch(jEnd, this.here());
-                this.patch(jSup, this.here());
+                this.patchHere(jEnd);
+                this.patchHere(jSup);
+                this.sdepth = d;
             },
         }
     }
 
-    ## `async with` items from idx on, nested like gWith. The exits are
+    ## `async with` items from idx on, nested like cWith. The exits are
     ## awaited; an exception reaches __aexit__ from the handler, which
     ## suppresses it when the awaited result is true.
-    pub safe modifier func gAsyncWith(items: list[WithItem], idx: int, body: list[Stmt]): void {
+    pub safe modifier func cAsyncWith(items: list[WithItem], idx: int, body: list[Stmt], line: int): void {
         if (idx >= items.len()) {
-            this.gBlock(body);
+            this.cBlock(body);
             return;
         }
         match items[idx] {
             WithItem.W(ctxE, target) => {
-                this.gExpr(ctxE);
+                let d = this.sdepth;
+                let wpos = withPos(items, idx, line);
+                this.cExpr(ctxE);
+                this.setLine(wpos);
                 this.emit(OPC_ASYNC_WITH_ENTER, 0);
-                this.gAwait(1);
+                this.awaitTop(1);
                 match target {
-                    Some(t) => { this.gStore(t); },
+                    Some(t) => { this.storeTarget(t); },
                     None => { this.emit(OPC_POP_TOP, 0); },
                 }
-                let hW = this.newEh(this.depthNow() + 1, this.excDepthNow());
-                this.pushFb(FB_ASYNC_WITH, "", [], 0);
+                let hW = this.newEh(d + 1);
+                this.pushFb(FB_ASYNC_WITH, "", [], wpos);
                 this.curEh = hW;
-                this.gAsyncWith(items, idx + 1, body);
+                this.cAsyncWith(items, idx + 1, body, line);
                 this.popFb();
-                this.gAsyncWithExit();
-                let jEnd = this.emit(OPC_JUMP, 0);
+                this.setLine(wpos);
+                this.asyncWithExit();
+                let jEnd = this.emit(OPC_JUMP_NI, 0);
                 this.setEhTarget(hW);
+                this.setLine(wpos);
+                # __aexit__ runs, and is awaited, while the exception is
+                # being handled (as CPython's PUSH_EXC_INFO); a cleanup
+                # handler ends that when it raises.
+                this.emit(OPC_PUSH_EXC_INFO, 0);
+                this.pushFb(FB_FINALLY_END, "", [], 0);
+                let hClean = this.newEh(d + 2);
+                this.curEh = hClean;
                 this.emit(OPC_ASYNC_WITH_EXC, 0);
-                this.gAwait(2);
+                this.awaitTop(2);
+                this.popFb();
+                this.emit(OPC_POP_EXCEPT, 0);
                 let jSup = this.emit(OPC_ASYNC_WITH_EXC_END, 0);
-                this.patch(jEnd, this.here());
-                this.patch(jSup, this.here());
+                this.setEhTarget(hClean);
+                this.emit(OPC_POP_EXCEPT, 0);
+                this.emit(OPC_RERAISE, 0);
+                this.patchHere(jEnd);
+                this.patchHere(jSup);
+                this.sdepth = d;
             },
         }
     }
 
     ## mgr -> (after awaiting mgr.__aexit__(None, None, None)).
-    pub safe modifier func gAsyncWithExit(): void {
+    pub safe modifier func asyncWithExit(): void {
         this.emit(OPC_ASYNC_WITH_EXIT, 0);
-        this.gAwait(2);
+        this.awaitTop(2);
         this.emit(OPC_POP_TOP, 0);
     }
 
     ## Awaits the value on top: CPython's GET_AWAITABLE, LOAD_CONST None,
     ## SEND (here YIELD_FROM).
-    pub safe modifier func gAwait(ctx: int): void {
+    pub safe modifier func awaitTop(ctx: int): void {
         this.emit(OPC_GET_AWAITABLE, ctx);
         this.constant(Value.VNone);
         this.emit(OPC_YIELD_FROM, 0);
@@ -1378,7 +1925,7 @@ pub class Compiler {
 
     ## aiter -> aiter, item: awaits aiter.__anext__() under handler h, whose
     ## END_ASYNC_FOR ends the loop on StopAsyncIteration.
-    pub safe modifier func gAnext(h: int): void {
+    pub safe modifier func anext(h: int): void {
         let saved = this.curEh;
         this.curEh = h;
         this.emit(OPC_GET_ANEXT, 0);
@@ -1387,246 +1934,233 @@ pub class Compiler {
         this.curEh = saved;
     }
 
-    ## A hidden frame variable for a spilled operand.
-    pub safe modifier func newTemp(): string {
-        this.tempSeq += 1;
-        return ".t" + str(this.tempSeq);
-    }
+    # ------------------------------------------------------------- match
 
-    ## Computes e (which may pause) into a new hidden variable.
-    pub safe modifier func gSpillOne(e: Expr): string {
-        this.gExpr(e);
-        let t = this.newTemp();
-        this.emit(OPC_G_STORE_NAME, this.nameIndex(t));
-        return t;
-    }
-
-    pub safe modifier func gSpillOpt(e: Option[Expr]): Option[Expr] {
-        match e {
-            Some(x) => { return Some(Expr.Name(id_ = this.gSpillOne(x), line_ = 0)); },
-            None => { return None; },
-        }
-    }
-
-    ## An expression that pauses inside a kind of node generator mode does
-    ## not compile (a call with keyword or starred arguments, a set or dict
-    ## display, a starred element, a slice, an f-string, `:=`, `~` or unary
-    ## `+`). Each operand up to the last one that pauses is computed first,
-    ## in order, into a hidden variable; the tree walker then evaluates the
-    ## node over those variables and the remaining operands, so the order
-    ## of evaluation is CPython's.
-    pub safe modifier func gSpill(e: Expr): void {
-        let kids = exprKids(e);
-        var last = -1;
-        var i = 0;
-        while (i < kids.len()) {
-            if (exprHasYield(kids[i])) {
-                last = i;
-            }
-            i += 1;
-        }
-        var repl: list[Expr] = [];
-        var temps: list[string] = [];
-        i = 0;
-        while (i < kids.len()) {
-            if (i <= last) {
-                let t = this.gSpillOne(kids[i]);
-                repl.push(Expr.Name(id_ = t, line_ = 0));
-                temps.push(t);
-            } else {
-                repl.push(kids[i]);
-            }
-            i += 1;
-        }
-        this.gEval(exprRebuild(e, repl));
-        for (t in temps) {
-            this.emit(OPC_G_DEL_NAME, this.nameIndex(t));
-        }
-    }
-
-    ## A comprehension that pauses. An asynchronous one (or one whose first
-    ## iterator pauses inside a generator expression) runs in a frame of its
-    ## own, as CPython did before 3.12: a coroutine that returns the list,
-    ## set or dict, awaited here, or an (async) generator. Otherwise only
-    ## the first iterator pauses: it is spilled and the tree walker runs the
-    ## comprehension.
-    pub safe modifier func gComp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], line: int): void {
-        let isAsync = compIsAsync(elt, value, gens);
-        if (!isAsync and kind != COMP_GEN) {
-            let t = this.gSpillOne(compIter0(gens));
-            var ng: list[CompFor] = [];
-            var i = 0;
-            for (g in gens) {
-                if (i == 0) {
-                    match g {
-                        CompFor.For(target, _, ifs) => { ng.push(CompFor.For(target_ = target, iter_ = Expr.Name(id_ = t, line_ = 0), ifs_ = ifs)); },
-                        CompFor.AsyncFor(target, _, ifs) => { ng.push(CompFor.AsyncFor(target_ = target, iter_ = Expr.Name(id_ = t, line_ = 0), ifs_ = ifs)); },
+    pub safe modifier func cMatch(subject: Expr, cases: list[MatchCase]): void {
+        let d = this.sdepth;
+        this.cExpr(subject);
+        let savedDefinite = this.definite;
+        var ends: list[int] = [];
+        for (c in cases) {
+            match c {
+                MatchCase.C(pat, guard, body, line) => {
+                    this.setLine(line);
+                    var pes: list[Expr] = [];
+                    patExprs(pat, edits: pes);
+                    for (e in pes) {
+                        this.cExpr(e);
                     }
-                } else {
-                    ng.push(g);
-                }
-                i += 1;
+                    var capNames: list[string] = [];
+                    patCaptures(pat, edits: capNames);
+                    let k = this.pats.len();
+                    this.pats.push(pat);
+                    this.patNames.push(capNames);
+                    this.emitE(OPC_MATCH_CASE, k, capNames.len() + 1 - pes.len());
+                    let jFail = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                    var i = capNames.len() - 1;
+                    while (i >= 0) {
+                        this.storeName(capNames[i]);
+                        i -= 1;
+                    }
+                    var jGuard = -1;
+                    match guard {
+                        Some(gx) => {
+                            this.cExpr(gx);
+                            jGuard = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                        },
+                        None => {},
+                    }
+                    this.emit(OPC_POP_TOP, 0);
+                    this.cBlock(body);
+                    ends.push(this.emit(OPC_JUMP, 0));
+                    this.patchHere(jFail);
+                    if (jGuard >= 0) {
+                        this.patchHere(jGuard);
+                    }
+                    this.sdepth = d + 1;
+                },
             }
-            this.gEval(Expr.Comp(kind_ = kind, elt_ = elt, value_ = value, gens_ = ng, line_ = line));
-            this.emit(OPC_G_DEL_NAME, this.nameIndex(t));
-            return;
         }
-        this.subcodes.push(compileComp(kind, elt, value, gens, line, this.filenameHint));
-        this.gExpr(compIter0(gens));
-        this.setLine(line);
-        match gens[0] {
-            CompFor.AsyncFor(_, _, _) => { this.emit(OPC_GET_AITER, 0); },
-            CompFor.For(_, _, _) => { this.emit(OPC_G_GET_ITER, 0); },
-        }
-        let flag = if (isAsync) { 8 } else { 0 };
-        this.emit(OPC_MAKE_ASYNC_COMP, (this.subcodes.len() - 1) * 16 + flag + kind);
-        if (kind != COMP_GEN) {
-            this.gAwait(0);
-        }
+        this.emit(OPC_POP_TOP, 0);
+        this.patchAll(ends);
+        this.sdepth = d;
+        this.definite = savedDefinite;
     }
 
-    ## An expression: on the tree walker unless it contains yield.
-    pub safe modifier func gExpr(e: Expr): void {
-        if (!exprHasYield(e)) {
-            this.gEval(e);
-            return;
-        }
-        match e {
-            Expr.Yield(v, line) => {
-                match v {
-                    Some(x) => { this.gExpr(x); },
-                    None => { this.constant(Value.VNone); },
-                }
-                this.setLine(line);
-                this.emit(OPC_YIELD_VALUE, 0);
-            },
-            Expr.YieldFrom(v, line) => {
-                this.gExpr(v);
-                this.setLine(line);
-                this.emit(OPC_G_GET_ITER, 0);
-                this.constant(Value.VNone);
-                this.emit(OPC_YIELD_FROM, 0);
-            },
-            Expr.Await(v, line) => {
-                this.gExpr(v);
-                this.setLine(line);
-                this.gAwait(0);
-            },
-            Expr.Comp(kind, elt, value, gens, line) => { this.gComp(kind, elt, value, gens, line); },
-            Expr.Call(callee, args, line) => {
-                var pos: list[Expr] = [];
-                var simple = args.len() < 256;
-                for (a in args) {
-                    match a {
-                        Arg.Pos(x) => { pos.push(x); },
-                        _ => { simple = false; },
+    # ------------------------------------------------ functions and classes
+
+    ## Compiles a nested function and emits its defaults and MAKE_FUNCTION.
+    pub safe modifier func makeFunction(fd: FuncDef, qual: string): void {
+        var nd = 0;
+        for (p in fd.params) {
+            match p {
+                Param.P(_, dflt, _) => {
+                    match dflt {
+                        Some(e) => {
+                            this.cExpr(e);
+                            nd += 1;
+                        },
+                        None => {},
                     }
-                }
-                if (!simple) {
-                    this.gSpill(e);
-                    return;
-                }
-                match callee {
-                    Expr.Attribute(objE, name, _) => {
-                        this.gExpr(objE);
-                        for (x in pos) {
-                            this.gExpr(x);
-                        }
-                        this.setLine(line);
-                        this.emit(OPC_CALL_METHOD, this.nameIndex(name) * 256 + pos.len());
-                        return;
+                },
+            }
+        }
+        let k = this.funcs.len();
+        this.funcs.push(fd);
+        this.funcQual.push(qual);
+        let prefix = if (fd.annScope) { this.childPrefix } else { qual + ".<locals>." };
+        match compileFuncBody(fd, this.filename, qual, prefix, this.childChain(), this.dynamicNames, this.log) {
+            Some(code) => {
+                this.subcodes.push(code);
+                this.funcCode.push(this.subcodes.len() - 1);
+            },
+            None => { this.funcCode.push(-1); },
+        }
+        this.emitE(OPC_MAKE_FUNCTION, k * 65536 + this.closureSlot + 1, 1 - nd);
+    }
+
+    ## The qualified name of a def or class in this scope: just its name
+    ## when the scope declares it global (CPython's compiler_set_qualname).
+    pub safe modifier func childQual(name: string): string {
+        if (this.globalsDecl.contains(name)) {
+            return name;
+        }
+        return this.childPrefix + name;
+    }
+
+    pub safe modifier func cClass(cd: ClassDef, decorators: list[Expr], line: int): void {
+        for (dx in decorators) {
+            this.cExpr(dx);
+        }
+        var starred = false;
+        for (b in cd.bases) {
+            match b {
+                Expr.Starred(_) => { starred = true; },
+                _ => {},
+            }
+        }
+        if (!starred) {
+            for (b in cd.bases) {
+                this.cExpr(b);
+            }
+            this.emit(OPC_BUILD_LIST, cd.bases.len());
+        } else {
+            this.emit(OPC_BUILD_LIST, 0);
+            for (b in cd.bases) {
+                match b {
+                    Expr.Starred(inner) => {
+                        this.cExpr(inner);
+                        this.emit(OPC_LIST_EXTEND, 3);
                     },
-                    _ => {},
+                    _ => {
+                        this.cExpr(b);
+                        this.emit(OPC_LIST_APPEND, 1);
+                    },
                 }
-                this.gExpr(callee);
-                for (x in pos) {
-                    this.gExpr(x);
-                }
-                this.setLine(line);
-                this.emit(OPC_CALL, pos.len());
+            }
+        }
+        var nk = 0;
+        for (a in cd.keywords) {
+            match a {
+                Arg.Kw(name, e) => {
+                    this.constant(Value.VStr(s_ = name));
+                    this.cExpr(e);
+                    nk += 1;
+                },
+                Arg.DStar(e) => {
+                    this.constant(Value.VNone);
+                    this.cExpr(e);
+                    nk += 1;
+                },
+                _ => {},
+            }
+        }
+        this.emit(OPC_BUILD_LIST, nk * 2);
+        let qual = this.childQual(cd.name);
+        let k = this.classes.len();
+        this.classes.push(cd);
+        this.classQual.push(qual);
+        let code = compileClassBody(cd, this.filename, qual, this.childChain(), this.dynamicNames, this.log);
+        this.subcodes.push(code);
+        this.classCode.push(this.subcodes.len() - 1);
+        # The class statement's line: the body runs in a frame of its own,
+        # and this frame's traceback entry is at the statement.
+        this.setLine(line);
+        this.emit(OPC_BUILD_CLASS, k * 65536 + this.closureSlot + 1);
+        var i = 0;
+        while (i < decorators.len()) {
+            this.emit(OPC_CALL, 1);
+            i += 1;
+        }
+        this.storeName(cd.bindName);
+    }
+
+    # -------------------------------------------------------- expressions
+
+    pub safe modifier func cExpr(e: Expr): void {
+        if (!this.ok) {
+            return;
+        }
+        match e {
+            Expr.Name(id, p) => {
+                let sp = this.setPos(p);
+                this.loadName(id);
+                this.unsetPos(sp);
             },
-            Expr.BinOp(op, l, r, line) => {
-                this.gExpr(l);
-                this.gExpr(r);
-                this.setLine(line);
+            Expr.IntLit(v) => { this.constant(Value.VInt(i_ = v)); },
+            Expr.StrLit(s) => { this.constant(Value.VStr(s_ = s)); },
+            Expr.Call(callee, args, p) => { this.cCall(callee, args, p); },
+            Expr.Attribute(objE, name, p) => {
+                this.cExpr(objE);
+                let sp = this.setPos(p);
+                this.emit(OPC_LOAD_ATTR, this.nameIndex(name));
+                this.unsetPos(sp);
+            },
+            Expr.BinOp(op, l, r, p) => {
+                this.cExpr(l);
+                this.cExpr(r);
+                let sp = this.setPos(p);
                 this.emit(OPC_BINARY_OP, op);
+                this.unsetPos(sp);
             },
-            Expr.UnaryOp(op, x, line) => {
-                if (op != UOP_NOT and op != UOP_NEG) {
-                    this.gSpill(e);
-                    return;
-                }
-                this.gExpr(x);
-                this.setLine(line);
+            Expr.Subscript(objE, idxE, p) => {
+                this.cExpr(objE);
+                this.cExpr(idxE);
+                let sp = this.setPos(p);
+                this.emit(OPC_BINARY_SUBSCR, 0);
+                this.unsetPos(sp);
+            },
+            Expr.Compare(left, cops, rights, p) => { this.cCompare(left, cops, rights, p); },
+            Expr.BytesLit(s) => { this.constant(Value.VBytes(b_ = s)); },
+            Expr.FloatLit(f) => { this.constant(Value.VFloat(f_ = f)); },
+            Expr.ImagLit(f) => { this.constant(Value.VComplex(re_ = 0.0, im_ = f)); },
+            Expr.BigLit(digits) => { this.emit(OPC_LOAD_BIGINT, this.strConst(digits)); },
+            Expr.NoneLit => { this.constant(Value.VNone); },
+            Expr.TrueLit => { this.constant(Value.VBool(b_ = true)); },
+            Expr.FalseLit => { this.constant(Value.VBool(b_ = false)); },
+            Expr.EllipsisLit => { this.constant(Value.VEllipsis); },
+            Expr.UnaryOp(op, operand, p) => {
+                this.cExpr(operand);
+                let sp = this.setPos(p);
                 if (op == UOP_NOT) {
                     this.emit(OPC_UNARY_NOT, 0);
-                } else {
+                } else if (op == UOP_NEG) {
                     this.emit(OPC_UNARY_NEGATIVE, 0);
+                } else if (op == UOP_POS) {
+                    this.emit(OPC_UNARY_POSITIVE, 0);
+                } else {
+                    this.emit(OPC_UNARY_INVERT, 0);
                 }
-            },
-            Expr.Compare(left, cops, rights, line) => {
-                if (cops.len() != 1) {
-                    this.raiseSyntax("loup-python does not support 'yield' or 'await' in a chained comparison");
-                    return;
-                }
-                this.gExpr(left);
-                this.gExpr(rights[0]);
-                this.setLine(line);
-                this.emit(OPC_COMPARE_OP, cops[0]);
-            },
-            Expr.TupleLit(elts) => {
-                if (hasStarred(elts)) {
-                    this.gSpill(e);
-                    return;
-                }
-                for (x in elts) {
-                    this.gExpr(x);
-                }
-                this.emit(OPC_BUILD_TUPLE, elts.len());
-            },
-            Expr.ListLit(elts) => {
-                if (hasStarred(elts)) {
-                    this.gSpill(e);
-                    return;
-                }
-                for (x in elts) {
-                    this.gExpr(x);
-                }
-                this.emit(OPC_BUILD_LIST, elts.len());
-            },
-            Expr.Attribute(objE, name, line) => {
-                this.gExpr(objE);
-                this.setLine(line);
-                this.emit(OPC_LOAD_ATTR, this.nameIndex(name));
-            },
-            Expr.Subscript(objE, idxE, line) => {
-                match idxE {
-                    Expr.Slice(_, _, _) => {
-                        this.gSpill(e);
-                        return;
-                    },
-                    _ => {},
-                }
-                this.gExpr(objE);
-                this.gExpr(idxE);
-                this.setLine(line);
-                this.emit(OPC_BINARY_SUBSCR, 0);
-            },
-            Expr.IfExp(test, body, orelse) => {
-                this.gExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
-                this.gExpr(body);
-                let je = this.emit(OPC_JUMP, 0);
-                this.patch(jf, this.here());
-                this.gExpr(orelse);
-                this.patch(je, this.here());
+                this.unsetPos(sp);
             },
             Expr.BoolOp(isAnd, values) => {
+                let d = this.sdepth;
+                let savedDefinite = this.definite;
                 var jumps: list[int] = [];
                 var i = 0;
                 let n = values.len();
                 while (i < n) {
-                    this.gExpr(values[i]);
+                    this.cExpr(values[i]);
                     if (i < n - 1) {
                         let jop = if (isAnd) { OPC_JUMP_IF_FALSE_OR_POP } else { OPC_JUMP_IF_TRUE_OR_POP };
                         jumps.push(this.emit(jop, 0));
@@ -1634,44 +2168,504 @@ pub class Compiler {
                     i += 1;
                 }
                 this.patchAll(jumps);
+                this.sdepth = d + 1;
+                this.definite = savedDefinite;
             },
-            Expr.SetLit(_) => { this.gSpill(e); },
-            Expr.DictLit(_) => { this.gSpill(e); },
-            Expr.FString(_) => { this.gSpill(e); },
-            Expr.NamedExpr(_, _) => { this.gSpill(e); },
-            _ => { this.raiseSyntax("loup-python does not support 'yield' or 'await' inside this kind of expression"); },
+            Expr.IfExp(test, body, orelse) => {
+                let d = this.sdepth;
+                let savedDefinite = this.definite;
+                this.cExpr(test);
+                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                this.cExpr(body);
+                let je = this.emit(OPC_JUMP, 0);
+                this.patchHere(jf);
+                this.sdepth = d;
+                this.cExpr(orelse);
+                this.patchHere(je);
+                this.sdepth = d + 1;
+                this.definite = savedDefinite;
+            },
+            Expr.Slice(lower, upper, step) => {
+                this.cOpt(lower);
+                this.cOpt(upper);
+                this.cOpt(step);
+                this.emit(OPC_BUILD_SLICE, 3);
+            },
+            Expr.ListLit(elts) => {
+                if (hasStarred(elts)) {
+                    this.cStarredList(elts);
+                } else {
+                    for (x in elts) {
+                        this.cExpr(x);
+                    }
+                    this.emit(OPC_BUILD_LIST, elts.len());
+                }
+            },
+            Expr.TupleLit(elts) => {
+                if (hasStarred(elts)) {
+                    this.cStarredList(elts);
+                    this.emit(OPC_LIST_TO, 1);
+                } else {
+                    for (x in elts) {
+                        this.cExpr(x);
+                    }
+                    this.emit(OPC_BUILD_TUPLE, elts.len());
+                }
+            },
+            Expr.SetLit(elts) => {
+                if (hasStarred(elts)) {
+                    this.cStarredList(elts);
+                    this.emit(OPC_LIST_TO, 2);
+                } else {
+                    for (x in elts) {
+                        this.cExpr(x);
+                    }
+                    this.emit(OPC_BUILD_SET, elts.len());
+                }
+            },
+            Expr.DictLit(items) => { this.cDict(items); },
+            Expr.Starred(_) => {
+                this.raiseSyntax("can't use starred expression here");
+                this.constant(Value.VNone);
+            },
+            Expr.Lambda(fd) => { this.makeFunction(fd, this.childPrefix + fd.name); },
+            Expr.Comp(kind, elt, value, gens, line) => {
+                if (kind == COMP_GEN) {
+                    this.cGenExp(elt, gens, line);
+                } else {
+                    this.cCompInline(kind, elt, value, gens);
+                }
+            },
+            Expr.FString(parts) => {
+                for (p in parts) {
+                    this.cExpr(p);
+                }
+                this.emit(OPC_BUILD_STRING, parts.len());
+            },
+            Expr.Formatted(value, conv, spec) => {
+                this.cExpr(value);
+                var cv = 0;
+                if (conv == "r") {
+                    cv = 1;
+                } else if (conv == "s") {
+                    cv = 2;
+                } else if (conv == "a") {
+                    cv = 3;
+                }
+                match spec {
+                    Some(se) => {
+                        this.cExpr(se);
+                        this.emit(OPC_FORMAT_VALUE, cv * 2 + 1);
+                    },
+                    None => { this.emit(OPC_FORMAT_VALUE, cv * 2); },
+                }
+            },
+            Expr.NamedExpr(name, value, _) => {
+                this.cExpr(value);
+                this.emit(OPC_COPY, 1);
+                this.storeName(name);
+            },
+            Expr.Yield(v, _) => {
+                match v {
+                    Some(x) => { this.cExpr(x); },
+                    None => { this.constant(Value.VNone); },
+                }
+                this.emit(OPC_YIELD_VALUE, 0);
+            },
+            Expr.YieldFrom(v, _) => {
+                this.cExpr(v);
+                this.emit(OPC_GET_YIELD_FROM_ITER, 0);
+                this.constant(Value.VNone);
+                this.emit(OPC_YIELD_FROM, 0);
+            },
+            Expr.Await(v, _) => {
+                this.cExpr(v);
+                this.awaitTop(0);
+            },
         }
     }
 
-    ## One `for` level of a comprehension frame. Level 0's iterator is on
-    ## the stack when the frame starts, above the result being built (a
-    ## list, set or dict comprehension; a generator expression yields
-    ## instead). An `async for` level awaits __anext__() under a handler
-    ## that ends the level on StopAsyncIteration.
-    pub safe modifier func gCompLevel(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int): void {
-        let base = if (kind == COMP_GEN) { 0 } else { 1 };
+    pub safe modifier func cOpt(e: Option[Expr]): void {
+        match e {
+            Some(x) => { this.cExpr(x); },
+            None => { this.constant(Value.VNone); },
+        }
+    }
+
+    ## A chained comparison: each operand is evaluated once, and the chain
+    ## stops at the first false comparison (its value is the result).
+    pub safe modifier func cCompare(left: Expr, cops: list[int], rights: list[Expr], p: int): void {
+        let d = this.sdepth;
+        this.cExpr(left);
+        let n = cops.len();
+        if (n == 1) {
+            this.cExpr(rights[0]);
+            let sp = this.setPos(p);
+            this.emit(OPC_COMPARE_OP, cops[0]);
+            this.unsetPos(sp);
+            return;
+        }
+        let savedDefinite = this.definite;
+        var cleanups: list[int] = [];
+        var i = 0;
+        while (i < n) {
+            this.cExpr(rights[i]);
+            let sp = this.setPos(p);
+            if (i < n - 1) {
+                this.emit(OPC_SWAP, 2);
+                this.emit(OPC_COPY, 2);
+                this.emit(OPC_COMPARE_OP, cops[i]);
+                cleanups.push(this.emit(OPC_JUMP_IF_FALSE_OR_POP, 0));
+            } else {
+                this.emit(OPC_COMPARE_OP, cops[i]);
+            }
+            this.unsetPos(sp);
+            i += 1;
+        }
+        let jEnd = this.emit(OPC_JUMP, 0);
+        this.patchAll(cleanups);
+        this.sdepth = d + 2;
+        this.emit(OPC_SWAP, 2);
+        this.emit(OPC_POP_TOP, 0);
+        this.patchHere(jEnd);
+        this.sdepth = d + 1;
+        this.definite = savedDefinite;
+    }
+
+    ## A list display with starred items, built one item at a time.
+    pub safe modifier func cStarredList(elts: list[Expr]): void {
+        this.emit(OPC_BUILD_LIST, 0);
+        for (x in elts) {
+            match x {
+                Expr.Starred(inner) => {
+                    this.cExpr(inner);
+                    this.emit(OPC_LIST_EXTEND, 2);
+                },
+                _ => {
+                    this.cExpr(x);
+                    this.emit(OPC_LIST_APPEND, 1);
+                },
+            }
+        }
+    }
+
+    pub safe modifier func cDict(items: list[DictItem]): void {
+        var splat = false;
+        for (it in items) {
+            match it {
+                DictItem.Splat(_) => { splat = true; },
+                _ => {},
+            }
+        }
+        if (!splat) {
+            for (it in items) {
+                match it {
+                    DictItem.Pair(k, v) => {
+                        this.cExpr(k);
+                        this.cExpr(v);
+                    },
+                    _ => {},
+                }
+            }
+            this.emit(OPC_BUILD_MAP, items.len());
+            return;
+        }
+        this.emit(OPC_BUILD_MAP, 0);
+        for (it in items) {
+            match it {
+                DictItem.Pair(k, v) => {
+                    this.cExpr(k);
+                    this.cExpr(v);
+                    this.emit(OPC_MAP_ADD, 1);
+                },
+                DictItem.Splat(x) => {
+                    this.cExpr(x);
+                    this.emit(OPC_DICT_UPDATE, 0);
+                },
+            }
+        }
+    }
+
+    ## Pushes an argument list and a keyword dict for CALL_EX and friends,
+    ## evaluating the arguments in source order. meth is 0 when the callee
+    ## is below them, else 1 + the name index of the method of the object
+    ## below them (CALL_METHOD_EX): DICT_MERGE takes it as its argument and
+    ## DICT_SET_KW above KW_METH, so a repeated keyword's message can name
+    ## the function.
+    pub safe modifier func cArgsEx(args: list[Arg], meth: int): void {
+        this.emit(OPC_BUILD_LIST, 0);
+        this.emit(OPC_BUILD_MAP, 0);
+        for (a in args) {
+            match a {
+                Arg.Pos(x) => {
+                    this.cExpr(x);
+                    this.emit(OPC_LIST_APPEND, 2);
+                },
+                Arg.Star(x) => {
+                    this.cExpr(x);
+                    this.emit(OPC_LIST_EXTEND, 4);
+                },
+                Arg.Kw(name, x) => {
+                    this.cExpr(x);
+                    this.emit(OPC_DICT_SET_KW, meth * KW_METH + this.strConst(name));
+                },
+                Arg.DStar(x) => {
+                    this.cExpr(x);
+                    this.emit(OPC_DICT_MERGE, meth);
+                },
+            }
+        }
+    }
+
+    pub safe modifier func cCall(callee: Expr, args: list[Arg], p: int): void {
+        var allPos = args.len() < 256;
+        var kwOnly = args.len() < 256;
+        var npos = 0;
+        var kwNames: list[string] = [];
+        var seenKw = false;
+        for (a in args) {
+            match a {
+                Arg.Pos(_) => {
+                    if (seenKw) {
+                        kwOnly = false;
+                    }
+                    npos += 1;
+                },
+                Arg.Kw(name, _) => {
+                    allPos = false;
+                    seenKw = true;
+                    if (kwNames.contains(name)) {
+                        kwOnly = false;
+                    }
+                    kwNames.push(name);
+                },
+                _ => {
+                    allPos = false;
+                    kwOnly = false;
+                },
+            }
+        }
+        match callee {
+            Expr.Name(id, _) => {
+                let (how, _) = this.resolve(id);
+                let builtinish = how == R_GLOBAL or how == R_NAME or how == R_FREE or how == R_CLASSFREE;
+                if (id == "super" and args.len() == 0 and builtinish) {
+                    this.loadName(id);
+                    let sp = this.setPos(p);
+                    this.emit(OPC_CALL_SUPER0, this.superArg());
+                    this.unsetPos(sp);
+                    return;
+                }
+                if (isScopedName(id) and builtinish) {
+                    this.loadName(id);
+                    this.cArgsEx(args, 0);
+                    let sp = this.setPos(p);
+                    this.emit(OPC_CALL_SCOPED, this.compVarsConst());
+                    this.unsetPos(sp);
+                    return;
+                }
+            },
+            Expr.Attribute(objE, name, ap) => {
+                this.cExpr(objE);
+                if (name == "_getframe") {
+                    this.cArgsEx(args, this.nameIndex(name) + 1);
+                    let sp = this.setPos(p);
+                    this.emit(OPC_GETFRAME_CALL, 0);
+                    this.unsetPos(sp);
+                    return;
+                }
+                if (allPos) {
+                    for (a in args) {
+                        match a {
+                            Arg.Pos(x) => { this.cExpr(x); },
+                            _ => {},
+                        }
+                    }
+                    let sp = this.setPos(p);
+                    let at = this.emit(OPC_CALL_METHOD, this.nameIndex(name) * 256 + npos);
+                    this.unsetPos(sp);
+                    this.altPos(at, ap);
+                    return;
+                }
+                if (kwOnly) {
+                    var kws: list[Value] = [Value.VStr(s_ = name)];
+                    for (a in args) {
+                        match a {
+                            Arg.Pos(x) => { this.cExpr(x); },
+                            _ => {},
+                        }
+                    }
+                    for (a in args) {
+                        match a {
+                            Arg.Kw(kn, x) => {
+                                this.cExpr(x);
+                                kws.push(Value.VStr(s_ = kn));
+                            },
+                            _ => {},
+                        }
+                    }
+                    let c = this.constIndex(Value.VTuple(o_ = tupleOfConsts(kws)));
+                    let sp = this.setPos(p);
+                    let at = this.emitE(OPC_CALL_METHOD_KW, c * 256 + npos, -(npos + kwNames.len()));
+                    this.unsetPos(sp);
+                    this.altPos(at, ap);
+                    return;
+                }
+                this.cArgsEx(args, this.nameIndex(name) + 1);
+                let sp = this.setPos(p);
+                let at = this.emit(OPC_CALL_METHOD_EX, this.nameIndex(name));
+                this.unsetPos(sp);
+                this.altPos(at, ap);
+                return;
+            },
+            _ => {},
+        }
+        this.cExpr(callee);
+        if (allPos) {
+            for (a in args) {
+                match a {
+                    Arg.Pos(x) => { this.cExpr(x); },
+                    _ => {},
+                }
+            }
+            let sp = this.setPos(p);
+            this.emit(OPC_CALL, npos);
+            this.unsetPos(sp);
+            return;
+        }
+        if (kwOnly) {
+            var kws: list[Value] = [];
+            for (a in args) {
+                match a {
+                    Arg.Pos(x) => { this.cExpr(x); },
+                    _ => {},
+                }
+            }
+            for (a in args) {
+                match a {
+                    Arg.Kw(kn, x) => {
+                        this.cExpr(x);
+                        kws.push(Value.VStr(s_ = kn));
+                    },
+                    _ => {},
+                }
+            }
+            let c = this.constIndex(Value.VTuple(o_ = tupleOfConsts(kws)));
+            let sp = this.setPos(p);
+            this.emitE(OPC_CALL_KW, c * 256 + npos, -(npos + kwNames.len()));
+            this.unsetPos(sp);
+            return;
+        }
+        this.cArgsEx(args, 0);
+        let sp = this.setPos(p);
+        this.emit(OPC_CALL_EX, 0);
+        this.unsetPos(sp);
+    }
+
+    ## Records the attribute's position of the method call at ops index at.
+    pub safe modifier func altPos(at: int, ap: int): void {
+        if ((ap >> 20) != 0) {
+            this.altPoss[at] = ap;
+        }
+    }
+
+    ## CALL_SUPER0's argument: where the first parameter lives.
+    pub safe modifier func superArg(): int {
+        if (this.kind != CK_FUNC or this.firstParam == "") {
+            return -1;
+        }
+        if (this.cellSet.contains(this.firstParam)) {
+            return this.nameIndex(this.firstParam) * 2 + 1;
+        }
+        return this.slots[this.firstParam] * 2;
+    }
+
+    # ---------------------------------------------------- comprehensions
+
+    ## A list, set or dict comprehension, inlined (PEP 709): the result
+    ## below the iterators of the levels, the loop variables in hidden slots
+    ## (or in a scope of their own when a nested scope captures them).
+    pub safe modifier func cCompInline(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor]): void {
+        if (kind == COMP_LIST) {
+            this.emit(OPC_BUILD_LIST, 0);
+        } else if (kind == COMP_SET) {
+            this.emit(OPC_BUILD_SET, 0);
+        } else {
+            this.emit(OPC_BUILD_MAP, 0);
+        }
+        let d = this.sdepth;
+        # The first iterator is evaluated in the enclosing scope.
+        let iter0 = compIter0(gens);
+        this.cExpr(iter0);
+        let sp = this.setPos(exprPos(iter0));
+        match gens[0] {
+            CompFor.For(_, _, _) => { this.emit(OPC_GET_ITER, 0); },
+            CompFor.AsyncFor(_, _, _) => { this.emit(OPC_GET_AITER, 0); },
+        }
+        this.unsetPos(sp);
+        let targets = compTargets(gens);
+        let captured = compCaptured(targets, elt, value, gens);
+        var sl: dict[string, int] = {};
+        var cl: dict[string, int] = {};
+        let savedClosure = this.closureSlot;
+        if (captured.len() > 0) {
+            let cs = this.hiddenSlot(".comp");
+            this.emit(OPC_MAKE_COMPSCOPE, cs * 65536 + savedClosure + 1);
+            this.closureSlot = cs;
+            for (n in captured) {
+                cl[n] = cs;
+            }
+        }
+        for (n in targets) {
+            if (!captured.contains(n)) {
+                sl[n] = this.hiddenSlot("." + n);
+            }
+        }
+        let savedDefinite = this.definite;
+        this.compSlots.push(sl);
+        this.compCells.push(cl);
+        this.compLevel(kind, elt, value, gens, 0, 1, true);
+        this.compSlots.pop();
+        this.compCells.pop();
+        this.closureSlot = savedClosure;
+        this.definite = savedDefinite;
+        this.sdepth = d;
+    }
+
+    ## One `for` level of a comprehension. `below` counts the stack entries
+    ## between the result and this level's iterator (the iterators of the
+    ## outer levels). Level 0's iterator is already on the stack. An `async
+    ## for` level awaits __anext__() under a handler that ends the level on
+    ## StopAsyncIteration.
+    pub safe modifier func compLevel(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int, below: int, inline: bool): void {
         match gens[level] {
             CompFor.For(target, iterE, ifs) => {
                 if (level > 0) {
-                    this.gExpr(iterE);
-                    this.emit(OPC_G_GET_ITER, 0);
+                    this.cExpr(iterE);
+                    let sp = this.setPos(exprPos(iterE));
+                    this.emit(OPC_GET_ITER, 0);
+                    this.unsetPos(sp);
                 }
-                let top = this.emit(OPC_G_FOR_ITER, 0);
-                this.gStore(target);
-                this.gCompBody(kind, elt, value, gens, level, ifs, top);
+                # CPython reports the iterator's errors at the iterable.
+                let sp2 = this.setPos(exprPos(iterE));
+                let top = this.emit(OPC_FOR_ITER, 0);
+                this.unsetPos(sp2);
+                this.storeTarget(target);
+                this.compBody(kind, elt, value, gens, level, ifs, top, below + 2, inline);
                 this.emit(OPC_JUMP, top);
-                this.patch(top, this.here());
+                this.patchHere(top);
+                this.sdepth -= 2;
             },
             CompFor.AsyncFor(target, iterE, ifs) => {
                 if (level > 0) {
-                    this.gExpr(iterE);
+                    this.cExpr(iterE);
                     this.emit(OPC_GET_AITER, 0);
                 }
                 let top = this.here();
-                let h = this.newEh(base + level + 1, 0);
-                this.gAnext(h);
-                this.gStore(target);
-                this.gCompBody(kind, elt, value, gens, level, ifs, top);
+                let h = this.newEh(this.sdepth);
+                this.anext(h);
+                this.storeTarget(target);
+                this.compBody(kind, elt, value, gens, level, ifs, top, below + 1, inline);
                 this.emit(OPC_JUMP, top);
                 this.setEhTarget(h);
                 this.emit(OPC_END_ASYNC_FOR, 0);
@@ -1681,47 +2675,262 @@ pub class Compiler {
 
     ## The conditions of a comprehension level, then the next level or the
     ## element.
-    pub safe modifier func gCompBody(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int, ifs: list[Expr], top: int): void {
+    pub safe modifier func compBody(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], level: int, ifs: list[Expr], top: int, below: int, inline: bool): void {
         for (c in ifs) {
-            this.gExpr(c);
+            this.cExpr(c);
             this.emit(OPC_POP_JUMP_IF_FALSE, top);
         }
         if (level + 1 < gens.len()) {
-            this.gCompLevel(kind, elt, value, gens, level + 1);
+            this.compLevel(kind, elt, value, gens, level + 1, below, inline);
             return;
         }
         if (kind == COMP_GEN) {
-            this.gExpr(elt);
+            this.cExpr(elt);
             this.emit(OPC_YIELD_VALUE, 0);
             this.emit(OPC_POP_TOP, 0);
             return;
         }
-        this.gExpr(elt);
-        match value {
-            Some(v) => { this.gExpr(v); },
-            None => {},
+        match elt {
+            Expr.Starred(inner) => {
+                # PEP 798: [*a for ...] and {*a for ...} add a's items (a
+                # list's odd argument: CPython's "Value after *" message).
+                this.cExpr(inner);
+                this.emit(OPC_LIST_EXTEND, below * 2 + (if (kind == COMP_LIST) { 1 } else { 0 }));
+                return;
+            },
+            _ => {},
         }
-        # The result sits below the level + 1 iterators.
-        this.emit(OPC_COMP_ADD, (level + 2) * 8 + kind);
+        this.cExpr(elt);
+        match value {
+            Some(v) => {
+                this.cExpr(v);
+                this.emit(OPC_MAP_ADD, below);
+            },
+            None => {
+                if (kind == COMP_DICT) {
+                    # PEP 798: {**d for ...}.
+                    this.emit(OPC_DICT_UPDATE, below);
+                } else if (kind == COMP_SET) {
+                    this.emit(OPC_SET_ADD, below);
+                } else {
+                    this.emit(OPC_LIST_APPEND, below);
+                }
+            },
+        }
+    }
+
+    ## A generator expression: a generator function of its own, called with
+    ## the iterator of its first `for` (evaluated here).
+    pub safe modifier func cGenExp(elt: Expr, gens: list[CompFor], line: int): void {
+        let fd = genExpFuncDef(elt, gens, line);
+        this.makeFunction(fd, this.childPrefix + "<genexpr>");
+        this.cExpr(compIter0(gens));
+        match gens[0] {
+            CompFor.For(_, _, _) => { this.emit(OPC_GET_ITER1, 0); },
+            CompFor.AsyncFor(_, _, _) => { this.emit(OPC_GET_AITER, 0); },
+        }
+        this.emit(OPC_CALL, 1);
+    }
+
+    # --------------------------------------------------------- finishing
+
+    ## Jump threading, as CPython's flowgraph does: a JUMP to a JUMP goes
+    ## to the latter's target (sys.monitoring sees one JUMP, as in CPython).
+    ## Conditional jumps keep their targets: only JUMP checks for signals
+    ## when it goes back. A JUMP on a line of its own (a `break` or
+    ## `continue` that another one's block ends with) stays on the way, so
+    ## its line starts (CPython keeps it as the threaded jump's location).
+    pub safe modifier func threadJumps(): void {
+        let n = this.ops.len();
+        var i = 0;
+        while (i < n) {
+            if (this.ops[i] == OPC_JUMP) {
+                var t = this.ops[i + 1];
+                var hops = 0;
+                while (t >= 0 and t + 1 < n and this.ops[t] == OPC_JUMP and this.ops[t + 1] != t and hops < 8
+                    and (this.lines[t] < 0 or this.lines[t] == this.lines[i])) {
+                    t = this.ops[t + 1];
+                    hops += 1;
+                }
+                this.ops[i + 1] = t;
+            }
+            i += 2;
+        }
+    }
+
+    pub safe modifier func build(): CodeObj {
+        this.threadJumps();
+        return CodeObj(
+            name = this.codeName,
+            qualname = this.qualname,
+            filename = this.filename,
+            kind = this.kind,
+            isGen = this.isGen,
+            ops = this.ops,
+            consts = this.consts,
+            names = this.names,
+            varnames = this.varnames,
+            nlocals = this.varnames.len(),
+            nparams = this.nparams,
+            cellvars = this.cellvars,
+            cellArgs = this.cellArgs,
+            stmts = this.stmts,
+            exprs = this.exprs,
+            pats = this.pats,
+            patNames = this.patNames,
+            lines = this.lines,
+            poss = this.poss,
+            altPoss = this.altPoss,
+            eh = this.eh,
+            ehTarget = this.ehTarget,
+            ehDepth = this.ehDepth,
+            ehExcDepth = this.ehExcDepth,
+            funcs = this.funcs,
+            funcQual = this.funcQual,
+            funcCode = this.funcCode,
+            classes = this.classes,
+            classQual = this.classQual,
+            classCode = this.classCode,
+            subcodes = this.subcodes
+        );
+    }
+
+    ## Sets up the fast slots and cells of a function's code.
+    pub safe modifier func setFunction(fd: FuncDef, chain: list[set[string]]): void {
+        this.kind = CK_FUNC;
+        this.locals = fd.locals;
+        this.globalsDecl = fd.globalsDecl;
+        this.nonlocalsDecl = fd.nonlocalsDecl;
+        this.chain = chain;
+        this.isGen = fd.isGen or fd.isAsync;
+        # (scopeVarsOf's cells, with the implicit __class__ cell of an
+        # enclosing class body in view.)
+        var outer: list[set[string]] = [];
+        var classCell: set[string] = {};
+        classCell.add("__class__");
+        outer.push(classCell);
+        for (o in chain) {
+            outer.push(o);
+        }
+        outer.push(fd.locals);
+        let w = NameUses(outer);
+        w.stmts(fd.body);
+        var found: list[string] = [];
+        for (n in fd.locals) {
+            if (w.nested.contains(n)) {
+                found.push(n);
+            }
+        }
+        let cells = sortStrings(found);
+        for (c in cells) {
+            this.cellSet.add(c);
+        }
+        this.cellvars = cells;
+        if (cells.len() == 0 and w.nested.contains("__class__")) {
+            # A function nested in it reads the __class__ cell: the frame
+            # gets a scope of its own, through which that function finds
+            # this function's class (Interp.vmClassCell).
+            this.cellvars = ["__class__"];
+        }
+        for (p in fd.params) {
+            match p {
+                Param.P(name, _, _) => {
+                    let slot = this.varnames.len();
+                    this.varnames.push(name);
+                    this.slots[name] = slot;
+                    if (this.firstParam == "") {
+                        this.firstParam = name;
+                    }
+                    if (this.cellSet.contains(name)) {
+                        this.cellArgs.push(slot);
+                    } else {
+                        this.definite.add(name);
+                    }
+                },
+            }
+        }
+        this.nparams = fd.params.len();
+        for (n in fd.locals) {
+            if (!this.slots.contains_key(n) and !this.cellSet.contains(n)) {
+                this.slots[n] = this.varnames.len();
+                this.varnames.push(n);
+            }
+        }
+    }
+
+    ## The statements of a module or class body: one the compiler does not
+    ## cover runs on the tree walker (EXEC_STMT), recorded in the log.
+    pub safe modifier func namespaceBody(body: list[Stmt]): void {
+        for (s in body) {
+            let mark = this.ops.len();
+            let nconsts = this.consts.len();
+            this.cStmt(s);
+            if (!this.ok) {
+                this.log.failures.push("<" + this.qualname + " statement>\t" + this.reason);
+                this.rollback(mark, nconsts);
+                this.stmts.push(s);
+                let saved = this.lineNo;
+                this.lineNo = -1;
+                this.emit(OPC_EXEC_STMT, this.stmts.len() - 1);
+                this.lineNo = saved;
+            }
+        }
+    }
+
+    ## Drops the instructions after `mark` (a failed top-level statement).
+    pub safe modifier func rollback(mark: int, nconsts: int): void {
+        while (this.ops.len() > mark) {
+            this.ops.pop();
+            this.lines.pop();
+            this.eh.pop();
+        }
+        while (this.poss.len() * 2 > this.ops.len()) {
+            this.poss.pop();
+        }
+        var keep: dict[int, int] = {};
+        for (k in this.altPoss.keys()) {
+            if (k < mark) {
+                keep[k] = this.altPoss[k];
+            }
+        }
+        this.altPoss = keep;
+        while (this.consts.len() > nconsts) {
+            this.consts.pop();
+        }
+        this.fbKind = [];
+        this.fbName = [];
+        this.fbFinal = [];
+        this.fbOuterEh = [];
+        this.fbStart = [];
+        this.fbLoopId = [];
+        this.breaks = [];
+        this.breakLoop = [];
+        this.compSlots = [];
+        this.compCells = [];
+        this.closureSlot = -1;
+        this.curEh = -1;
+        this.sdepth = 0;
+        this.ok = true;
+        this.reason = "";
     }
 }
 
-## The frame code of a comprehension run in a frame of its own: an
-## asynchronous list, set or dict comprehension (a coroutine returning the
-## result), or a generator expression (asynchronous or not).
-pub safe func compileComp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor], line: int, filename: string): CodeObj {
-    let c = Compiler();
-    c.isModule = false;
-    c.filenameHint = filename;
-    c.setLine(line);
-    c.gCompLevel(kind, elt, value, gens, 0);
-    if (kind == COMP_GEN) {
-        return c.genFinish("<genexpr>", filename);
+# ------------------------------------------------------------ helpers
+
+## Where a with statement enters and exits its context manager idx: its
+## expression's position (CPython's LOC(item->context_expr)). The
+## statement's position holds the first one's span.
+func withPos(items: list[WithItem], idx: int, line: int): int {
+    if (idx == 0) {
+        return line;
     }
-    c.emit(OPC_SET_RETVAL, 0);
-    c.emit(OPC_RETURN_REG, 0);
-    let name = if (kind == COMP_LIST) { "<listcomp>" } else if (kind == COMP_SET) { "<setcomp>" } else { "<dictcomp>" };
-    return c.build(name, filename);
+    let p = match items[idx] {
+        WithItem.W(ctxE, _) => exprPos(ctxE),
+    };
+    if ((p >> 20) != 0) {
+        return p;
+    }
+    return line & 0xFFFFF;
 }
 
 func hasStarred(elts: list[Expr]): bool {
@@ -1734,273 +2943,405 @@ func hasStarred(elts: list[Expr]): bool {
     return false;
 }
 
-func argInner(a: Arg): Expr {
-    match a {
-        Arg.Pos(x) => { return x; },
-        Arg.Star(x) => { return x; },
-        Arg.Kw(_, x) => { return x; },
-        Arg.DStar(x) => { return x; },
-    }
+## A tuple object of constants (CALL_KW's keyword names).
+func tupleOfConsts(items: list[Value]): PyTuple {
+    return PyTuple(0, items);
 }
 
-func argWith(a: Arg, x: Expr): Arg {
-    match a {
-        Arg.Pos(_) => { return Arg.Pos(e_ = x); },
-        Arg.Star(_) => { return Arg.Star(e_ = x); },
-        Arg.Kw(n, _) => { return Arg.Kw(name_ = n, e_ = x); },
-        Arg.DStar(_) => { return Arg.DStar(e_ = x); },
-    }
-}
-
-func eltInner(x: Expr): Expr {
-    match x {
-        Expr.Starred(v) => { return v; },
-        _ => { return x; },
-    }
-}
-
-func eltWith(old: Expr, x: Expr): Expr {
-    match old {
-        Expr.Starred(_) => { return Expr.Starred(value_ = x); },
-        _ => { return x; },
-    }
-}
-
-## The operands gSpill computes ahead, in CPython's order of evaluation.
-pub func exprKids(e: Expr): list[Expr] {
-    var out: list[Expr] = [];
-    match e {
-        Expr.Call(callee, args, _) => {
-            out.push(callee);
-            for (a in args) {
-                out.push(argInner(a));
-            }
-        },
-        Expr.UnaryOp(_, x, _) => { out.push(x); },
-        Expr.Subscript(obj, idx, _) => {
-            out.push(obj);
-            match idx {
-                Expr.Slice(lo, up, st) => {
-                    match lo {
-                        Some(x) => { out.push(x); },
-                        None => {},
-                    }
-                    match up {
-                        Some(x) => { out.push(x); },
-                        None => {},
-                    }
-                    match st {
-                        Some(x) => { out.push(x); },
-                        None => {},
-                    }
-                },
-                _ => { out.push(idx); },
-            }
-        },
-        Expr.TupleLit(elts) => {
-            for (x in elts) {
-                out.push(eltInner(x));
-            }
-        },
-        Expr.ListLit(elts) => {
-            for (x in elts) {
-                out.push(eltInner(x));
-            }
-        },
-        Expr.SetLit(elts) => {
-            for (x in elts) {
-                out.push(eltInner(x));
-            }
-        },
-        Expr.DictLit(items) => {
-            for (it in items) {
-                match it {
-                    DictItem.Pair(k, v) => {
-                        out.push(k);
-                        out.push(v);
-                    },
-                    DictItem.Splat(x) => { out.push(x); },
-                }
-            }
-        },
-        Expr.FString(parts) => {
-            for (p in parts) {
-                match p {
-                    Expr.Formatted(v, _, spec) => {
-                        out.push(v);
-                        match spec {
-                            Some(sp) => { out.push(sp); },
-                            None => {},
-                        }
-                    },
-                    _ => {},
-                }
-            }
-        },
-        Expr.NamedExpr(_, v) => { out.push(v); },
-        _ => {},
+## The names a comprehension's `for` clauses bind, in order.
+func compTargets(gens: list[CompFor]): list[string] {
+    var out: list[string] = [];
+    for (g in gens) {
+        match g {
+            CompFor.For(t, _, _) => { targetNames(t, edits: out); },
+            CompFor.AsyncFor(t, _, _) => { targetNames(t, edits: out); },
+        }
     }
     return out;
 }
 
-## e with its exprKids operands replaced, in the same order.
-pub func exprRebuild(e: Expr, kids: list[Expr]): Expr {
-    var k = 0;
-    match e {
-        Expr.Call(_, args, line) => {
-            var nargs: list[Arg] = [];
-            k = 1;
-            for (a in args) {
-                nargs.push(argWith(a, kids[k]));
-                k += 1;
-            }
-            return Expr.Call(callee_ = kids[0], args_ = nargs, line_ = line);
-        },
-        Expr.UnaryOp(op, _, line) => { return Expr.UnaryOp(op_ = op, operand_ = kids[0], line_ = line); },
-        Expr.Subscript(_, idx, line) => {
-            match idx {
-                Expr.Slice(lo, up, st) => {
-                    k = 1;
-                    var nlo: Option[Expr] = None;
-                    var nup: Option[Expr] = None;
-                    var nst: Option[Expr] = None;
-                    match lo {
-                        Some(_) => {
-                            nlo = Some(kids[k]);
-                            k += 1;
-                        },
-                        None => {},
-                    }
-                    match up {
-                        Some(_) => {
-                            nup = Some(kids[k]);
-                            k += 1;
-                        },
-                        None => {},
-                    }
-                    match st {
-                        Some(_) => { nst = Some(kids[k]); },
-                        None => {},
-                    }
-                    return Expr.Subscript(obj_ = kids[0], index_ = Expr.Slice(lower_ = nlo, upper_ = nup, step_ = nst), line_ = line);
-                },
-                _ => { return Expr.Subscript(obj_ = kids[0], index_ = kids[1], line_ = line); },
+func targetNames(t: Expr, edits out: list[string]): void {
+    match t {
+        Expr.Name(id, _) => {
+            if (!out.contains(id)) {
+                out.push(id);
             }
         },
         Expr.TupleLit(elts) => {
-            var ne: list[Expr] = [];
             for (x in elts) {
-                ne.push(eltWith(x, kids[k]));
-                k += 1;
+                targetNames(x, edits: out);
             }
-            return Expr.TupleLit(elts_ = ne);
         },
         Expr.ListLit(elts) => {
-            var ne: list[Expr] = [];
             for (x in elts) {
-                ne.push(eltWith(x, kids[k]));
-                k += 1;
+                targetNames(x, edits: out);
             }
-            return Expr.ListLit(elts_ = ne);
         },
-        Expr.SetLit(elts) => {
-            var ne: list[Expr] = [];
-            for (x in elts) {
-                ne.push(eltWith(x, kids[k]));
-                k += 1;
-            }
-            return Expr.SetLit(elts_ = ne);
-        },
-        Expr.DictLit(items) => {
-            var ni: list[DictItem] = [];
-            for (it in items) {
-                match it {
-                    DictItem.Pair(_, _) => {
-                        ni.push(DictItem.Pair(k_ = kids[k], v_ = kids[k + 1]));
-                        k += 2;
-                    },
-                    DictItem.Splat(_) => {
-                        ni.push(DictItem.Splat(e_ = kids[k]));
-                        k += 1;
-                    },
-                }
-            }
-            return Expr.DictLit(items_ = ni);
-        },
-        Expr.FString(parts) => {
-            var np: list[Expr] = [];
-            for (p in parts) {
-                match p {
-                    Expr.Formatted(_, conv, spec) => {
-                        let v = kids[k];
-                        k += 1;
-                        var nspec: Option[Expr] = None;
-                        match spec {
-                            Some(_) => {
-                                nspec = Some(kids[k]);
-                                k += 1;
-                            },
-                            None => {},
-                        }
-                        np.push(Expr.Formatted(value_ = v, conv_ = conv, spec_ = nspec));
-                    },
-                    _ => { np.push(p); },
-                }
-            }
-            return Expr.FString(parts_ = np);
-        },
-        Expr.NamedExpr(name, _) => { return Expr.NamedExpr(name_ = name, value_ = kids[0]); },
-        _ => { return e; },
+        Expr.Starred(v) => { targetNames(v, edits: out); },
+        _ => {},
     }
 }
 
-## Compiles the body of a generator function to generator-mode code.
-## Always succeeds: a yield the compiler does not support becomes an
-## instruction that raises SyntaxError when it runs.
-pub safe func compileGenFunction(fd: FuncDef, filename: string): CodeObj {
+## The loop variables of a comprehension that a scope nested in it (a
+## lambda, a generator expression) uses.
+func compCaptured(targets: list[string], elt: Expr, value: Option[Expr], gens: list[CompFor]): list[string] {
+    var ts: set[string] = {};
+    for (t in targets) {
+        ts.add(t);
+    }
+    let w = NameUses([ts]);
+    w.expr(elt);
+    w.optExpr(value);
+    var i = 0;
+    for (g in gens) {
+        match g {
+            CompFor.For(_, iter, ifs) => {
+                if (i > 0) {
+                    w.expr(iter);
+                }
+                w.exprs(ifs);
+            },
+            CompFor.AsyncFor(_, iter, ifs) => {
+                if (i > 0) {
+                    w.expr(iter);
+                }
+                w.exprs(ifs);
+            },
+        }
+        i += 1;
+    }
+    var out: list[string] = [];
+    for (t in targets) {
+        if (w.nested.contains(t)) {
+            out.push(t);
+        }
+    }
+    return out;
+}
+
+## The generator function of a generator expression: its parameter `.0` is
+## the iterator of the first `for`, and its body is the loops, the
+## conditions and `yield elt`.
+pub safe func genExpFuncDef(elt: Expr, gens: list[CompFor], line: int): FuncDef {
+    var body: list[Stmt] = [Stmt.ExprS(e_ = Expr.Yield(value_ = Some(elt), line_ = line), line_ = line)];
+    var starred = false;
+    match elt {
+        Expr.Starred(inner) => {
+            # PEP 798: (*a for ...) yields a's items, a loop (not yield from).
+            let item = Expr.Name(id_ = ".item", line_ = line);
+            let yi = Stmt.ExprS(e_ = Expr.Yield(value_ = Some(item), line_ = line), line_ = line);
+            body = [Stmt.For(target_ = item, iter_ = inner, body_ = [yi], orelse_ = [], line_ = line)];
+            starred = true;
+        },
+        _ => {},
+    }
+    var k = gens.len() - 1;
+    while (k >= 0) {
+        match gens[k] {
+            CompFor.For(target, iter, ifs) => {
+                body = wrapIfs(ifs, body, line);
+                let it = if (k == 0) { Expr.Name(id_ = ".0", line_ = line) } else { iter };
+                body = [Stmt.For(target_ = target, iter_ = it, body_ = body, orelse_ = [], line_ = line)];
+            },
+            CompFor.AsyncFor(target, iter, ifs) => {
+                body = wrapIfs(ifs, body, line);
+                let it = if (k == 0) { Expr.Name(id_ = ".0", line_ = line) } else { iter };
+                body = [Stmt.AsyncFor(target_ = target, iter_ = it, body_ = body, orelse_ = [], line_ = line)];
+            },
+        }
+        k -= 1;
+    }
+    var locals: set[string] = {};
+    locals.add(".0");
+    if (starred) {
+        locals.add(".item");
+    }
+    for (n in compTargets(gens)) {
+        locals.add(n);
+    }
+    var noNames: set[string] = {};
+    var fd = FuncDef(
+        name = "<genexpr>",
+        params = [Param.P(name_ = ".0", dflt_ = None, kind_ = PARAM_NORMAL)],
+        body = body,
+        isLambda = true,
+        isGen = true,
+        locals = locals,
+        globalsDecl = noNames,
+        nonlocalsDecl = noNames,
+        line = line
+    );
+    if (compIsAsync(elt, None, gens)) {
+        fd.setAsync(true);
+    }
+    return fd;
+}
+
+func wrapIfs(ifs: list[Expr], body: list[Stmt], line: int): list[Stmt] {
+    var out = body;
+    var k = ifs.len() - 1;
+    while (k >= 0) {
+        out = [Stmt.If(test_ = ifs[k], body_ = out, orelse_ = [], line_ = line)];
+        k -= 1;
+    }
+    return out;
+}
+
+## The value, class and key expressions of a pattern, in the order
+## MATCH_CASE takes them (Interp.vmMatch).
+func patExprs(pat: Pattern, edits out: list[Expr]): void {
+    match pat {
+        Pattern.PLit(e, _) => { out.push(e); },
+        Pattern.PSeq(items) => {
+            for (x in items) {
+                patExprs(x, edits: out);
+            }
+        },
+        Pattern.PMap(keys, vals, _) => {
+            var k = 0;
+            while (k < keys.len()) {
+                out.push(keys[k]);
+                patExprs(vals[k], edits: out);
+                k += 1;
+            }
+        },
+        Pattern.PClass(cls, args, _, kwPats) => {
+            out.push(cls);
+            for (x in args) {
+                patExprs(x, edits: out);
+            }
+            for (x in kwPats) {
+                patExprs(x, edits: out);
+            }
+        },
+        Pattern.POr(alts) => {
+            for (x in alts) {
+                patExprs(x, edits: out);
+            }
+        },
+        Pattern.PAs(inner, _) => { patExprs(inner, edits: out); },
+        _ => {},
+    }
+}
+
+## How many values MATCH_CASE takes for a pattern.
+pub func patValueCount(pat: Pattern): int {
+    var es: list[Expr] = [];
+    patExprs(pat, edits: es);
+    return es.len();
+}
+
+## The names a pattern binds, in order of first appearance.
+func patCaptures(pat: Pattern, edits out: list[string]): void {
+    match pat {
+        Pattern.PCapture(name) => {
+            if (!out.contains(name)) {
+                out.push(name);
+            }
+        },
+        Pattern.PStar(name) => {
+            if (name != "" and !out.contains(name)) {
+                out.push(name);
+            }
+        },
+        Pattern.PSeq(items) => {
+            for (x in items) {
+                patCaptures(x, edits: out);
+            }
+        },
+        Pattern.PMap(_, vals, rest) => {
+            for (x in vals) {
+                patCaptures(x, edits: out);
+            }
+            if (rest != "" and !out.contains(rest)) {
+                out.push(rest);
+            }
+        },
+        Pattern.PClass(_, args, _, kwPats) => {
+            for (x in args) {
+                patCaptures(x, edits: out);
+            }
+            for (x in kwPats) {
+                patCaptures(x, edits: out);
+            }
+        },
+        Pattern.POr(alts) => {
+            for (x in alts) {
+                patCaptures(x, edits: out);
+            }
+        },
+        Pattern.PAs(inner, name) => {
+            patCaptures(inner, edits: out);
+            if (!out.contains(name)) {
+                out.push(name);
+            }
+        },
+        _ => {},
+    }
+}
+
+# ------------------------------------------------------------ entry points
+
+## Compiles a function body (def, lambda or generator expression) to code
+## with fast locals. `prefix` is the qualified-name prefix of what it
+## defines; `chain` holds the locals of the function scopes around it.
+## Returns None when the body uses something the compiler does not cover
+## (a plain function then runs on the tree walker); a generator's code is
+## always made, raising SystemError for such a body.
+pub safe func compileFuncBody(fd: FuncDef, filename: string, qual: string, prefix: string, chain: list[set[string]], dynamicNames: bool, log: CompileLog): Option[CodeObj] {
     let c = Compiler();
-    c.isModule = false;
-    c.filenameHint = filename;
+    c.filename = filename;
+    c.codeName = fd.name;
+    c.qualname = qual;
+    c.childPrefix = prefix;
+    c.dynamicNames = dynamicNames;
+    c.log = log;
+    c.setFunction(fd, chain);
     c.setLine(fd.line);
-    c.gBlock(fd.body);
-    return c.genFinish(fd.name, filename);
-}
-
-## Compiles a generator expression. The frame starts with the iterator of
-## the first `for` on its stack (CPython evaluates it in the enclosing scope
-## and passes it in).
-pub safe func compileGenExp(elt: Expr, gens: list[CompFor], line: int, filename: string): CodeObj {
-    return compileComp(COMP_GEN, elt, None, gens, line, filename);
-}
-
-## Compiles a function body, or returns None if it uses anything the
-## prototype does not cover (the caller then keeps the tree walker).
-pub safe func compileFunction(fd: FuncDef, filename: string): Option[CodeObj] {
-    if (fd.isGen or fd.isAsync or fd.nonlocalsDecl.len() > 0) {
-        return None;
+    c.funcBody(fd);
+    let lg = log;
+    if (!c.ok) {
+        lg.failures.push(qual + "\t" + c.reason);
+        if (!c.isGen) {
+            return None;
+        }
+        let r = Compiler();
+        r.filename = filename;
+        r.codeName = fd.name;
+        r.qualname = qual;
+        r.setFunction(fd, chain);
+        r.setLine(fd.line);
+        r.consts.push(Value.VStr(s_ = "loup-python cannot compile this generator: " + c.reason));
+        r.emit(OPC_RAISE_SYNTAX, 0);
+        return Some(r.build());
     }
+    c.implicitReturn();
+    lg.compiled.push(qual);
+    return Some(c.build());
+}
+
+## A function's code compiled again (as compileFunction does) with the kinds
+## of its stack entries before each instruction, for setting a frame's
+## f_lineno (tracing.loup); None when the compiler does not cover it.
+pub safe func functionStacks(fd: FuncDef, filename: string, qual: string): Option[StackMap] {
+    let prefix = if (fd.annScope) { qual.slice(0, qual.len() - fd.name.len()) } else { qual + ".<locals>." };
     let c = Compiler();
-    c.setFunction(fd);
-    for (s in fd.body) {
-        c.cStmt(s);
-    }
+    c.filename = filename;
+    c.codeName = fd.name;
+    c.qualname = qual;
+    c.childPrefix = prefix;
+    c.dynamicNames = true;
+    c.recStacks = true;
+    c.setFunction(fd, []);
+    c.setLine(fd.line);
+    c.funcBody(fd);
     if (!c.ok) {
         return None;
     }
-    return Some(c.finish(fd.name, filename));
+    c.implicitReturn();
+    let stacks = c.stackLog;
+    return Some(StackMap(c.build(), stacks));
 }
 
-## Compiles a module body. Statements outside the subset run through the
-## tree walker one top-level statement at a time.
-pub safe func compileModule(body: list[Stmt], filename: string): CodeObj {
+## The code of a function the tree walker made, compiled on its first
+## call: its free names are looked up through its closure's scopes.
+pub safe func compileFunction(fd: FuncDef, filename: string, qual: string): Option[CodeObj] {
+    let prefix = if (fd.annScope) { qual.slice(0, qual.len() - fd.name.len()) } else { qual + ".<locals>." };
+    return compileFuncBody(fd, filename, qual, prefix, [], true, CompileLog());
+}
+
+## A class body: its names live in the class namespace (LOAD_NAME and
+## STORE_NAME).
+pub safe func compileClassBody(cd: ClassDef, filename: string, qual: string, chain: list[set[string]], dynamicNames: bool, log: CompileLog): CodeObj {
     let c = Compiler();
-    for (s in body) {
-        let mark = c.ops.len();
-        c.cStmt(s);
-        if (!c.ok) {
-            c.rollback(mark);
-            c.execStmt(s);
+    c.kind = CK_CLASS;
+    c.filename = filename;
+    c.codeName = cd.name;
+    c.qualname = qual;
+    c.childPrefix = qual + ".";
+    c.chain = chain;
+    c.dynamicNames = dynamicNames;
+    c.log = log;
+    c.setLine(cd.line);
+    c.namespaceBody(cd.body);
+    c.implicitReturn();
+    return c.build();
+}
+
+## Compiles a module body (or code exec() runs in a module's namespace),
+## with the code of the functions and classes in it.
+pub safe func compileModule(body: list[Stmt], filename: string): CodeObj {
+    return compileModuleLog(body, filename, CompileLog());
+}
+
+pub safe func compileModuleLog(body: list[Stmt], filename: string, log: CompileLog): CodeObj {
+    let c = Compiler();
+    c.kind = CK_MODULE;
+    c.filename = filename;
+    c.codeName = "<module>";
+    c.qualname = "<module>";
+    c.childPrefix = "";
+    c.log = log;
+    c.namespaceBody(body);
+    c.constant(Value.VNone);
+    c.emit(OPC_RETURN_VALUE, 0);
+    return c.build();
+}
+
+# ------------------------------------------------------ compile report
+
+## The kind of a statement, for the compile report.
+pub func stmtKindName(s: Stmt): string {
+    match s {
+        Stmt.ExprS(_, _) => { return "expression statement"; },
+        Stmt.Assign(_, _, _) => { return "assignment"; },
+        Stmt.AugAssign(_, _, _, _) => { return "augmented assignment"; },
+        Stmt.AnnAssign(_, _, _, _) => { return "annotated assignment"; },
+        Stmt.If(_, _, _, _) => { return "if"; },
+        Stmt.While(_, _, _, _) => { return "while"; },
+        Stmt.For(_, _, _, _, _) => { return "for"; },
+        Stmt.Break(_) => { return "break"; },
+        Stmt.Continue(_) => { return "continue"; },
+        Stmt.Pass(_) => { return "pass"; },
+        Stmt.Return(_, _) => { return "return"; },
+        Stmt.FuncDefS(_, _, _) => { return "def"; },
+        Stmt.ClassDefS(_, _, _) => { return "class"; },
+        Stmt.Try(_, handlers, _, _, _) => { return if (isStarHandlers(handlers)) { "try/except*" } else { "try" }; },
+        Stmt.Raise(_, _, _) => { return "raise"; },
+        Stmt.Global(_, _) => { return "global"; },
+        Stmt.Nonlocal(_, _) => { return "nonlocal"; },
+        Stmt.Import(_, _) => { return "import"; },
+        Stmt.ImportFrom(_, _, _, _) => { return "from import"; },
+        Stmt.LazyImport(_, _) => { return "lazy import"; },
+        Stmt.Assert(_, _, _) => { return "assert"; },
+        Stmt.Delete(_, _) => { return "del"; },
+        Stmt.With(_, _, _) => { return "with"; },
+        Stmt.AsyncFor(_, _, _, _, _) => { return "async for"; },
+        Stmt.AsyncWith(_, _, _) => { return "async with"; },
+        Stmt.Match(_, _, _) => { return "match"; },
+        Stmt.YieldStmt(inner, _) => { return stmtKindName(inner); },
+    }
+}
+
+## The compile report of a module (`_loup.compile_report`): one line per
+## function that falls back to the tree walker ("fallback", the reason, the
+## qualified name; tab-separated), per module or class statement run by
+## EXEC_STMT ("module", the reason, the scope) and per function compiled
+## ("ok", "", the qualified name).
+pub safe func compileReport(body: list[Stmt], filename: string): list[string] {
+    let log = CompileLog();
+    compileModuleLog(body, filename, log);
+    var out: list[string] = [];
+    for (f in log.failures) {
+        let parts = f.split("\t");
+        if (parts[0].startsWith("<")) {
+            out.push("module\t" + parts[1] + "\t" + parts[0]);
+        } else {
+            out.push("fallback\t" + parts[1] + "\t" + parts[0]);
         }
     }
-    return c.finish("<module>", filename);
+    for (q in log.compiled) {
+        out.push("ok\t\t" + q);
+    }
+    return out;
 }

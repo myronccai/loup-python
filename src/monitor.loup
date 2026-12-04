@@ -1,0 +1,303 @@
+@mode(host.native)
+
+## sys.monitoring (PEP 669): the event numbers, and what the bytecode VM
+## needs to know about a code object to fire LINE, INSTRUCTION, JUMP and
+## BRANCH events.
+##
+## The events fire from hooks in Interp (interp.loup, the `mon*` methods)
+## that vmExec and the tree walker call only while some tool wants some
+## event (Interp.monOn != 0). LINE, INSTRUCTION, JUMP and BRANCH events
+## come from instrumented instructions: Interp.monSync replaces their
+## opcodes with OPC_MON, which vmExec hands to vmMisc (Interp.monStep), as
+## CPython 3.12+ swaps in its INSTRUMENTED_* opcodes. Offsets are
+## ops indexes (the instruction's number times 2, as CPython's offsets are
+## in bytes of 2-byte code units).
+
+from values import (CodeObj, Value);
+from compiler import (OPC_PUSH_EXC_INFO, OPC_JUMP_IF_INTERNAL_EXC);
+
+## The events, by number (PY_MONITORING_EVENT_*).
+pub const MON_PY_START: int = 0;
+pub const MON_PY_RESUME: int = 1;
+pub const MON_PY_RETURN: int = 2;
+pub const MON_PY_YIELD: int = 3;
+pub const MON_CALL: int = 4;
+pub const MON_LINE: int = 5;
+pub const MON_INSTRUCTION: int = 6;
+pub const MON_JUMP: int = 7;
+pub const MON_BRANCH_LEFT: int = 8;
+pub const MON_BRANCH_RIGHT: int = 9;
+pub const MON_STOP_ITERATION: int = 10;
+pub const MON_RAISE: int = 11;
+pub const MON_EXCEPTION_HANDLED: int = 12;
+pub const MON_PY_UNWIND: int = 13;
+pub const MON_PY_THROW: int = 14;
+pub const MON_RERAISE: int = 15;
+pub const MON_C_RETURN: int = 16;
+pub const MON_C_RAISE: int = 17;
+pub const MON_EVENTS: int = 19;
+## Tool ids are 0 to 5 for sys.monitoring; 6 and 7 are sys.setprofile's
+## and sys.settrace's (CPython's PY_MONITORING_SYS_PROFILE_ID and
+## PY_MONITORING_SYS_TRACE_ID), whose callbacks are Interp.legacyEvent.
+pub const MON_TOOLS: int = 8;
+pub const MON_SYS_PROFILE: int = 6;
+pub const MON_SYS_TRACE: int = 7;
+## The events those tools want while some thread has a profile or trace
+## function (legacy_tracing.c's set_monitoring_profile_events and
+## set_monitoring_trace_events): PY_START, PY_RESUME, PY_RETURN, PY_YIELD,
+## PY_UNWIND and PY_THROW for both, CALL (with C_RETURN and C_RAISE) for
+## the profiler, RAISE, STOP_ITERATION, LINE and JUMP for the tracer (and
+## INSTRUCTION once a frame sets f_trace_opcodes).
+pub const MON_PROFILE_EVENTS: int = 24607;
+pub const MON_TRACE_EVENTS: int = 27823;
+
+## Event sets (bits): the events instrumented instructions fire, the
+## events a callback may disable at a location (the local events), and
+## CALL, which brings C_RETURN and C_RAISE with it.
+pub const MON_FINE_SET: int = 992;
+pub const MON_LOCAL_SET: int = 2047;
+pub const MON_CALL_SET: int = 16;
+
+## The event names (sys.monitoring.events), for messages.
+pub func monEventName(ev: int): string {
+    let names = ["PY_START", "PY_RESUME", "PY_RETURN", "PY_YIELD", "CALL", "LINE", "INSTRUCTION", "JUMP",
+        "BRANCH_LEFT", "BRANCH_RIGHT", "STOP_ITERATION", "RAISE", "EXCEPTION_HANDLED", "PY_UNWIND", "PY_THROW",
+        "RERAISE", "C_RETURN", "C_RAISE", "BRANCH"];
+    if (ev < 0 or ev >= names.len()) {
+        return "?";
+    }
+    return names[ev];
+}
+
+## Whether opcode op's argument is an ops index it may jump to.
+pub func monJumps(op: int): bool {
+    return op == 7 or op == 10 or op == 11 or op == 17 or op == 28 or op == 29 or op == 49 or op == 58
+        or op == 70 or op == 108 or op == 112;
+}
+
+## The jump events opcode op fires: 1 for JUMP (an unconditional jump), 2
+## for BRANCH_LEFT/BRANCH_RIGHT (a conditional one: right when it jumps,
+## left when it falls through; FOR_ITER goes right when the iterator is
+## exhausted), 0 for none.
+pub func monJumpKind(op: int): int {
+    if (op == 11) {
+        return 1;
+    }
+    if (op == 7 or op == 10 or op == 17 or op == 28 or op == 29 or op == 108) {
+        return 2;
+    }
+    return 0;
+}
+
+## For each ops index, whether the instruction there starts a line, as
+## CPython's instrumentation decides (initialize_lines): it has a line,
+## and it is the first instruction of a run of that line, a jump target or
+## an exception handler. LINE fires at such an instruction when the
+## frame's last instruction was on another line.
+pub func monLineStarts(code: CodeObj): list[bool] {
+    let n = code.ops.len();
+    var starts: list[bool] = [];
+    var cur = -1;
+    var i = 0;
+    while (i < n) {
+        let line = code.lines[i];
+        starts.push(line >= 0 and line != cur);
+        if (line >= 0) {
+            cur = line;
+        }
+        starts.push(false);
+        i += 2;
+    }
+    i = 0;
+    while (i < n) {
+        if (monJumps(code.opAt(i))) {
+            let t = code.ops[i + 1];
+            if (t >= 0 and t < n and code.lines[t] >= 0) {
+                starts[t] = true;
+            }
+        }
+        i += 2;
+    }
+    # (a handler that starts without a line, at PUSH_EXC_INFO or
+    # JUMP_IF_INTERNAL_EXC: its first instruction with one)
+    for (t in code.ehTarget) {
+        var h = t;
+        while (h >= 0 and h < n and code.lines[h] < 0 and (code.opAt(h) == OPC_PUSH_EXC_INFO or code.opAt(h) == OPC_JUMP_IF_INTERNAL_EXC)) {
+            h += 2;
+        }
+        if (h >= 0 and h < n and code.lines[h] >= 0) {
+            starts[h] = true;
+        }
+    }
+    # Code ends with the implicit `return None`, which CPython gives the
+    # line of the instruction before it (duplicating it for each jump to
+    # it): it starts no line.
+    if (n >= 4) {
+        starts[n - 4] = false;
+        starts[n - 2] = false;
+    }
+    return starts;
+}
+
+## The line of the instruction at ops index i, or for one without a line
+## (a loop's jump back) the line of the nearest one before it, which
+## CPython's compiler gives it (-1 when none has one).
+pub func monLineAt(code: CodeObj, i: int): int {
+    var k = i;
+    if (k >= code.lines.len()) {
+        k = code.lines.len() - 1;
+    }
+    while (k >= 0) {
+        if (code.lines[k] >= 0) {
+            return code.lines[k];
+        }
+        k -= 1;
+    }
+    return -1;
+}
+
+## Why an instruction is instrumented (CodeObj.monWhy): it starts a line
+## and LINE is wanted; INSTRUCTION is wanted; it is a jump or branch whose
+## events are wanted; it is where one of those goes.
+pub const MON_WHY_LINE: int = 1;
+pub const MON_WHY_INSTR: int = 2;
+pub const MON_WHY_SRC: int = 4;
+pub const MON_WHY_DEST: int = 8;
+## A jump back: it fires nothing, but puts back the instrumentation that
+## Interp.monStep took out (every loop of instrumented code meets one).
+pub const MON_WHY_ARM: int = 16;
+## A RETURN_VALUE whose PY_RETURN is wanted.
+pub const MON_WHY_RET: int = 32;
+
+## Whether op is a call (vmExec may run its callee inline).
+func monCalls(op: int): bool {
+    return op == 8 or op == 12 or (op >= 73 and op <= 78);
+}
+
+## Per ops index, why the instruction there is instrumented (0: it is
+## not), for the fine events wanted in the code. A jump's target and its
+## fall-through are instrumented too, because the JUMP and BRANCH events
+## fire when the next instruction is reached (Interp.monInstr), and so are
+## the jumps back and the instructions calls return to (MON_WHY_ARM: they
+## put back what Interp.monStep took out); RETURN_VALUE is, for PY_RETURN.
+## YIELD_FROM never is: code elsewhere reads it at a paused generator's ip.
+pub func monWhyOf(code: CodeObj, line: bool, instr: bool, jump: bool, branch: bool, ret: bool): list[int] {
+    let n = code.ops.len();
+    var why: list[int] = [];
+    var i = 0;
+    while (i < n) {
+        why.push(if (instr) { MON_WHY_INSTR } else { 0 });
+        i += 1;
+    }
+    if (line) {
+        let starts = monLineStarts(code);
+        i = 0;
+        while (i < n) {
+            if (starts[i]) {
+                why[i] = why[i] | MON_WHY_LINE;
+            }
+            i += 2;
+        }
+    }
+    if (jump or branch) {
+        i = 0;
+        while (i < n) {
+            let kind = monJumpKind(code.opAt(i));
+            if ((kind == 1 and jump) or (kind == 2 and branch)) {
+                why[i] = why[i] | MON_WHY_SRC;
+                let t = code.ops[i + 1];
+                if (t >= 0 and t < n) {
+                    why[t] = why[t] | MON_WHY_DEST;
+                }
+                if (i + 2 < n) {
+                    why[i + 2] = why[i + 2] | MON_WHY_DEST;
+                }
+            }
+            i += 2;
+        }
+    }
+    if (line or instr or jump or branch) {
+        i = 0;
+        while (i < n) {
+            if (monJumps(code.opAt(i)) and code.ops[i + 1] <= i) {
+                why[i] = why[i] | MON_WHY_ARM;
+            }
+            i += 2;
+        }
+    }
+    if (line or instr or jump or branch or ret) {
+        # where a call returns to (a frame of the same code may have run
+        # the caller's next instruction last)
+        i = 0;
+        while (i + 2 < n) {
+            if (monCalls(code.opAt(i))) {
+                why[i + 2] = why[i + 2] | MON_WHY_ARM;
+            }
+            i += 2;
+        }
+    }
+    if (ret) {
+        i = 0;
+        while (i < n) {
+            if (code.opAt(i) == 9) {
+                why[i] = why[i] | MON_WHY_RET;
+            }
+            i += 2;
+        }
+    }
+    i = 0;
+    while (i < n) {
+        if (code.opAt(i) == 44) {
+            why[i] = 0;
+        }
+        why[i + 1] = 0;
+        i += 2;
+    }
+    return why;
+}
+
+## The tool bits of an event set's members: event -> tools, for one tool's
+## set added to `into`.
+pub func monAddTool(into: list[int], tool: int, events: int): list[int] {
+    var out = into;
+    var ev = 0;
+    while (ev < MON_EVENTS) {
+        if ((events & (1 << ev)) != 0) {
+            out[ev] = out[ev] | (1 << tool);
+        }
+        ev += 1;
+    }
+    return out;
+}
+
+## Where an event fires: the frame's code object; its bytecode (None on the
+## tree walker); the offset its events report (an ops index; 0 on the tree
+## walker); and the key of the location that DISABLE turns off (the ops
+## index; the line on the tree walker).
+pub class MonWhere {
+    pub let cv: Value;
+    pub let vc: Option[CodeObj];
+    pub let off: int;
+    pub let key: int;
+    ## (the tree walker's) The frame's code fires no events (Interp.monHidden).
+    pub var hide: bool = false;
+    ## (the VM's) The ops index of the instrumented instruction whose
+    ## events these are (Interp.monStep), where a callback that sets
+    ## f_lineno may jump from (Interp.frameJump); -1 for other events.
+    pub var step: int = -1;
+
+    new(cv: Value, vc: Option[CodeObj], off: int, key: int) {
+        this.cv = cv;
+        this.vc = vc;
+        this.off = off;
+        this.key = key;
+    }
+
+    pub modifier func setHide(b: bool): void {
+        this.hide = b;
+    }
+
+    pub modifier func setStep(p: int): void {
+        this.step = p;
+    }
+}

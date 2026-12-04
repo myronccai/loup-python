@@ -1,0 +1,123 @@
+walk module_apis 42
+walk a 31
+walk b 37
+[('module_apis', 42, 'a()', 8, 11), ('a', 31, 'b()', 4, 7), ('b', 37, 'raise ValueError("deep %d" % c)', 4, 35)]
+StackSummary 3 b
+['ValueError: deep 1\n']
+  File "HERE/traceback_library.py", line 42, in module_apis
+    a()
+    ~^^
+  File "HERE/traceback_library.py", line 31, in a
+    b()
+    ~^^
+  File "HERE/traceback_library.py", line 37, in b
+    raise ValueError("deep %d" % c)
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 42, in module_apis
+    a()
+    ~^^
+  File "HERE/traceback_library.py", line 31, in a
+    b()
+    ~^^
+  File "HERE/traceback_library.py", line 37, in b
+    raise ValueError("deep %d" % c)
+ValueError: deep 1
+True
+ValueError deep 1 3
+[[], ['c']]
+  File "HERE/traceback_library.py", line 42, in module_apis
+    a()
+  File "HERE/traceback_library.py", line 31, in a
+    b()
+  File "HERE/traceback_library.py", line 37, in b
+    raise ValueError("deep %d" % c)
+<FrameSummary file file.py, line 3 in func> x = 1 3
+AttributeError: . Did you mean '.blech' instead of '.bluch'?
+AttributeError: ('Error', 23). Did you mean '.blech' instead of '.bluch'?
+AttributeError: 'str' object has no attribute 'trim'. Did you mean '.strip' instead of '.trim'?
+AttributeError: 'list' object has no attribute 'push'. Did you mean '.append'?
+AttributeError: 'str' object has no attribute 'toUpperCase'. Did you mean '.upper'?
+AttributeError: 'dict' object has no attribute 'kees'. Did you mean '.keys' instead of '.kees'?
+AttributeError: 'int' object has no attribute 'bit_lenght'. Did you mean '.bit_length' instead of '.bit_lenght'?
+AttributeError: 'str' object has no attribute 'ünïcode'. Did you mean '.encode' instead of '.ünïcode'?
+AttributeError: 'Hooked' object has no attribute 'bluch'. Did you mean '.blech' instead of '.bluch'?
+append
+native
+before ['value']
+after []
+assertRaises ZeroDivisionError None
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 69, in chains_and_groups
+    {}["key"]
+    ~~^^^^^^^
+KeyError: 'key'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 71, in chains_and_groups
+    raise RuntimeError("wrapped") from err
+RuntimeError: wrapped
+RuntimeError: wrapped
+  + Exception Group Traceback (most recent call last):
+  |   File "HERE/traceback_library.py", line 78, in chains_and_groups
+  |     raise eg
+  | ExceptionGroup: several (2 sub-exceptions)
+  | a note
+  +-+---------------- 1 ----------------
+    | ValueError: one
+    +---------------- 2 ----------------
+    | TypeError: two
+    +------------------------------------
+  + Exception Group Traceback (most recent call last):
+  |   File "HERE/traceback_library.py", line 78, in chains_and_groups
+  |     raise eg
+  | ExceptionGroup: several (2 sub-exceptions)
+  | a note
+  +-+---------------- 1 ----------------
+    | ValueError: one
+    +---------------- 2 ----------------
+    | TypeError: two
+    +------------------------------------
+ERROR could not parse
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 93, in logging_exception
+    int("nope")
+    ~~~^^^^^^^^
+ValueError: invalid literal for int() with base 10: 'nope'
+======================================================================
+ERROR: test_error (__main__.Failing.test_error)
+An error.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 117, in test_error
+    d["missing"]
+    ~^^^^^^^^^^^
+KeyError: 'missing'
+
+======================================================================
+FAIL: test_assert (__main__.Failing.test_assert)
+A failed assertion.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 109, in test_assert
+    self.assertEqual(1 + 1, 3)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^
+AssertionError: 2 != 3
+
+======================================================================
+FAIL: test_message (__main__.Failing.test_message)
+A failed assertion with a message.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "HERE/traceback_library.py", line 124, in test_message
+    self.assertIn(3, [1, 2], "not there")
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3 not found in [1, 2] : not there
+
+----------------------------------------------------------------------
+
+FAILED (failures=2, errors=1)
+HERE/traceback_library.py:139: UserWarning: careful now
+  warnings.warn("careful now", UserWarning)
+--- exit 0

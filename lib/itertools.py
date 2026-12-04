@@ -1,6 +1,7 @@
 """
     Iterator building blocks, following CPython 3.12's itertools module. The
-    iterators are generators, so their type and repr differ from CPython's.
+    iterators other than tee's are generators, so their type and repr differ
+    from CPython's.
 """
 
 __all__ = ["count", "cycle", "repeat", "accumulate", "batched", "chain",
@@ -226,27 +227,127 @@ def takewhile(predicate: object, iterable: object):
             break
 
 
-def _tee_gen(source: object, buffers: list, mine: list):
-    while True:
-        if len(mine) == 0:
-            value = next(source, _SENTINEL)
-            if value is _SENTINEL:
-                return
-            for buf in buffers:
-                buf.append(value)
-        yield mine.pop(0)
+# A tee's values are kept in chunks of this many (CPython's LINKCELLS).
+_LINKCELLS = 57
 
 
-def tee(iterable: object, n: int = 2) -> tuple:
+class _tee_dataobject:
     """
-        Returns n independent iterators over the same items.
+        A chunk of the values a group of tee iterators has read from its
+        source (CPython's teedataobject), linked to the next chunk.
     """
-    if n < 0:
-        raise ValueError("n must be >= 0")
-    source = iter(iterable)
-    buffers = [[] for _ in range(n)]
-    result = tuple(_tee_gen(source, buffers, buf) for buf in buffers)
+
+    __slots__ = ("iterator", "values", "next_chunk", "running")
+
+    def __init__(self, iterator: object) -> None:
+        self.iterator = iterator
+        self.values = []
+        self.next_chunk = None
+        self.running = False
+        return
+
+    def get(self, index: int) -> object:
+        """
+            The value at index in this chunk, read from the source when no
+            tee has read it yet.
+
+            :raises: RuntimeError when the source is already being read
+                (from inside its own __next__, or by another thread).
+        """
+        values = self.values
+        if index < len(values):
+            value = values[index]
+            return value
+        if self.running:
+            raise RuntimeError("cannot re-enter the tee iterator")
+        self.running = True
+        try:
+            value = next(self.iterator)
+        finally:
+            self.running = False
+        values.append(value)
+        return value
+
+    def following(self) -> "_tee_dataobject":
+        """
+            The next chunk, made when first needed.
+        """
+        if self.next_chunk is None:
+            self.next_chunk = _tee_dataobject(self.iterator)
+        chunk = self.next_chunk
+        return chunk
+
+
+class _tee:
+    """
+        Iterator wrapped to make it copyable.
+    """
+
+    __slots__ = ("_chunk", "_index", "__weakref__")
+
+    def __new__(cls, iterable: object, /) -> "_tee":
+        iterator = iter(iterable)
+        self = object.__new__(cls)
+        if isinstance(iterator, _tee):
+            # A tee of a tee shares its source and starts where it is.
+            self._chunk = iterator._chunk
+            self._index = iterator._index
+        else:
+            self._chunk = _tee_dataobject(iterator)
+            self._index = 0
+        return self
+
+    def __iter__(self) -> "_tee":
+        return self
+
+    def __next__(self) -> object:
+        if self._index >= _LINKCELLS:
+            self._chunk = self._chunk.following()
+            self._index = 0
+        value = self._chunk.get(self._index)
+        self._index += 1
+        return value
+
+    def __copy__(self) -> "_tee":
+        """
+            Returns an independent iterator.
+        """
+        copied = _tee(self)
+        return copied
+
+    def __reduce_ex__(self, protocol: int) -> object:
+        raise TypeError("cannot pickle 'itertools._tee' object")
+
+
+def _as_index(value: object) -> int:
+    """
+        value as an int through __index__, as CPython's argument
+        conversion takes it.
+
+        :raises: TypeError when value has no __index__.
+    """
+    method = getattr(type(value), "__index__", None)
+    if method is None:
+        raise TypeError(f"'{type(value).__name__}' object cannot be interpreted as an integer")
+    result = method(value)
     return result
+
+
+def tee(iterable: object, n: int = 2, /) -> tuple:
+    """
+        Returns a tuple of n independent iterators.
+    """
+    count = _as_index(n)
+    if count < 0:
+        raise ValueError("n cannot be negative")
+    if count == 0:
+        return ()
+    first = _tee(iterable)
+    result = [first]
+    for _ in range(count - 1):
+        result.append(_tee(first))
+    iterators = tuple(result)
+    return iterators
 
 
 def zip_longest(*iterables: object, fillvalue: object = None):

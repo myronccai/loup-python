@@ -1,0 +1,126 @@
+def f(a, /, b=1, *c, d, e=2, **g) -> int:
+    return a
+True True
+@d
+class C(B, metaclass=M):
+    x: int = 1
+True True
+x = f'{a!r:>{w}} b={b!r}'
+True True
+y = t'{name}!'
+True True
+type A[T, *Ts, **P] = dict[T, P]
+True True
+match p:
+    case [1, *r] if r:
+        pass
+    case {'k': v, **kw}:
+        pass
+    case C(x=0) | None:
+        pass
+True True
+try:
+    pass
+except (ValueError, TypeError):
+    pass
+True True
+lazy import a.b as c
+lazy from d import e
+True True
+async def g():
+    async with a as b:
+        await x
+    return [i async for i in y]
+True True
+x = (yield)
+z = lambda *a, k=1: (a, k)
+w = -x ** 2 if not a else b
+True True
+del a[1:2, ::3], b.c
+global q
+raise E from F
+assert x, 'm'
+True True
+with open(a) as f, open(b) as g:
+    pass
+True True
+print(*a, **k, sep='')
+x = {**a, 'b': 1}
+y = {*s}
+True True
+if a:
+    pass
+elif b:
+    pass
+else:
+    pass
+True True
+x = 1000 + 31 + 10000000000.0 + 1j + 'ab' + b'c' + ...
+True True
+Module(
+  body=[
+    Assign(
+      targets=[
+        Name(id='x', ctx=Store())],
+      value=List(
+        elts=[
+          Constant(value=1),
+          Tuple(
+            elts=[
+              Constant(value=2),
+              Constant(value=3)])])),
+    Expr(
+      value=Call(
+        func=Name(id='print'),
+        args=[
+          Name(id='x')]))])
+Assign([Name('x', Store())], List([Constant(1), Tuple([Constant(2), Constant(3)])]))
+Module(body=[FunctionDef(name='f', args=arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]), body=[Pass()], decorator_list=[], type_params=[])], type_ignores=[])
+1
+-2.5
+(1+2j)
+'s'
+b'b'
+[1, (2, 3), {4: {5}}]
+None
+True
+set()
+{'a': [1]}
+ValueError malformed node or string on line 1: Name(id='x', ctx=Load())
+ValueError malformed node or string on line 1: BinOp(left=Constant(value=1, kind=None), op=Add(), right=Name(id='x', ctx=Load()))
+ValueError malformed node or string on line 1: Call(func=Name(id='f', ctx=Load()), args=[], keywords=[])
+ValueError malformed node or string on line 1: Name(id='a', ctx=Load())
+ValueError malformed node or string: None
+ValueError malformed node or string on line 1: IfExp(test=Constant(value=2, kind=None), body=Constant(value=1, kind=None), orelse=Constant(value=3, kind=None))
+(1, 'two')
+['Call', 'Constant', 'Expr', 'Load', 'Load', 'Module', 'Name', 'Name', 'keyword']
+['Name', 'BinOp']
+[('targets', 'list'), ('value', 'Constant'), ('type_comment', 'NoneType')]
+[('a', 'Store', 1, 0), ('b', 'Load', 1, 4), ('c', 'Load', 1, 8), ('i', 'Store', 2, 4), ('d', 'Load', 2, 9), ('e', 'Load', 3, 4), ('i', 'Load', 3, 10)]
+def f(x):
+    return X + Y
+3 11
+'compute(a,\n                 b)'
+'         compute(a,\n                 b)'
+"'é'"
+"result = compute(a,\n                 b) + 'é'"
+[(11, 11), (12, 12)]
+1 4 1 5
+1 0 1
+3
+['v = 1', 'w = 1', 'x = 1', 'y = 1', 'z = 1']
+Module(body=[Pass(lineno=1, col_offset=0, end_lineno=1, end_col_offset=4)])
+Module(body=[ClassDef(name='A', body=[Pass(lineno=2, col_offset=4, end_lineno=2, end_col_offset=8)], lineno=1, col_offset=0, end_lineno=2, end_col_offset=14)])
+Module(body=[FunctionDef(name='f', args=arguments(), body=[Return(value=Constant(value=1, lineno=3, col_offset=11, end_lineno=3, end_col_offset=12), lineno=3, col_offset=4, end_lineno=3, end_col_offset=12)], lineno=1, col_offset=0, end_lineno=3, end_col_offset=12)])
+JoinedStr(values=[FormattedValue(value=Name(id='a'), conversion=115), Constant(value=' and '), FormattedValue(value=Name(id='b'), conversion=114, format_spec=Constant(value='5')), Constant(value='|'), FormattedValue(value=Name(id='c'), conversion=97, format_spec=Constant(value='.2')), Constant(value=' %')])
+BinOp(left=Constant(value='%d'), op=Mod(), right=Tuple(elts=[Name(id='a')]))
+BinOp(left=Constant(value='%s %s'), op=Mod(), right=Tuple(elts=[Name(id='a')]))
+JoinedStr(values=[FormattedValue(value=Name(id='a'), conversion=115, format_spec=Constant(value='>12.34'))])
+BinOp(left=Constant(value='%100s'), op=Mod(), right=Tuple(elts=[Name(id='a')]))
+BinOp(left=Constant(value='%.100s'), op=Mod(), right=Tuple(elts=[Name(id='a')]))
+BinOp(left=Constant(value='%s'), op=Mod(), right=Tuple(elts=[Starred(value=Name(id='a'))]))
+Point(x=1) []
+TypeError: Point.__init__ missing 1 required positional argument: 'x'
+TypeError: Point got multiple values for argument 'x'
+True {'id': <class 'str'>, 'ctx': <class 'ast.expr_context'>}
+--- exit 0

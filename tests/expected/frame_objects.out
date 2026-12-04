@@ -1,0 +1,66 @@
+inner ('inner', 31) ('outer', 39) ('<module>', 42)
+same object True True
+locals ['a', 'b', 'f', 'x'] ['n', 'y']
+finished 34 ('outer', 39) True
+chain ends here True
+module <module> None True True
+builtins True True
+lasti int None True False
+currentframe True
+too deep -> ValueError: call stack is not deep enough
+set f_lineno -> ValueError: f_lineno can only be set in a trace function
+set f_globals -> AttributeError: attribute 'f_globals' of 'frame' objects is not writable
+new attribute -> AttributeError: 'frame' object has no attribute 'spam' and no __dict__ for setting new attributes
+clear running -> RuntimeError: cannot clear an executing frame
+f_trace kept True
+live f_lineno 1
+wrote 42 e True 3 FrameLocalsProxy
+del variable -> ValueError: cannot remove local variables from FrameLocalsProxy
+extra gone False ['proxy', 'x']
+missing -> KeyError: "local variable ''nope'' is not defined"
+get 42 0 42
+copy is a dict dict True
+hash -> TypeError: unhashable type: 'FrameLocalsProxy'
+closure sees 10
+closure wrote 11
+caller's variable replaced
+snapshot {'a': 1} {'a': 2, 'd': {'a': 1}, 'b': 3}
+class body C True <module>
+class attribute yes 132
+eval frame <module> <module>
+exec frame <string> <module>
+eval sees locals (6, [5])
+exec as value 7
+as values (14, [7], {'q': 7}, {'q': 7}, ['q'])
+exec namespace 1 True
+separate locals [] ['x', 'y']
+locals keyword True True 2
+function skips exec locals -> NameError: name 'a' is not defined
+comprehension sees exec locals [1, 1]
+exec in function 6 __main__ <string>
+function keeps 5 [5, 6] [['i', 'q']]
+declared global 7
+stored in globals 7
+gen created True False False gen
+gen frame True None True True 187
+gen state GEN_SUSPENDED {'x': 1}
+clear suspended -> RuntimeError: cannot clear an suspended frame
+gen finished None GEN_CLOSED {}
+gen running (True, True, 'GEN_RUNNING')
+yieldfrom while running None
+yieldfrom delegate
+coro CORO_CREATED coro False None None False coro
+coro done 1 CORO_CLOSED None
+async gen agen False None AGEN_CREATED
+frameinfo tools 247 ['    info = inspect.getframeinfo(fr)\n'] 0
+outer frames [('tools', 249), ('call_tools', 259), ('<module>', 262)]
+stack ['tools', 'call_tools', '<module>']
+extract_stack [('call_tools', 259, 'tools()'), ('tools', 251, 'print("extract_stack", [(s.name, s.lineno, s.line) for s in traceback.extract_stack()][-2:])')]
+walk_stack [('tools', 252), ('call_tools', 259)]
+print_stack File "FILE", line 254, in tools
+    traceback.print_stack(limit=1, file=buf)
+warning 271 True careful
+logging log_here:282:frame_objects:hi
+module names ('__main__', '__main__', '__main__')
+repr <frame
+--- exit 0

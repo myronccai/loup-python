@@ -1,0 +1,221 @@
+@mode(host.native)
+
+## Setting a frame's f_lineno from a trace function or a sys.monitoring
+## callback (a jump), after CPython's frame_setlineno
+## (Objects/frameobject.c): the line becomes the first line at or after the
+## one asked for that starts a run of instructions, and the frame goes to
+## the instruction of that line with the deepest value stack that the
+## frame's stack can become by popping entries (CPython's marklines,
+## first_line_not_before, compatible_stack and explain_incompatible_stack).
+##
+## CPython works the stacks out by abstract interpretation of the bytecode
+## (mark_stacks); here the compiler, compiling the function again, records
+## them from its blocks (compiler.functionStacks: Compiler.stackKinds), so
+## an entry's kind is its block's: a `for` loop's iterable and cursor, a
+## `with` statement's manager, an except or finally block's exception.
+## Interp.frameJump makes the checks that need the running frame, and
+## Interp.monStep moves the frame (popping the entries, an except block's
+## exception from the exceptions being handled too).
+
+from values import (CodeObj);
+from monitor import (monJumps);
+from compiler import (SK_ITER, SK_EXCEPT, SK_EXC_PENDING, SK_STAR, SK_TEMP);
+
+## What a jump does: the ops index the frame goes to and the kinds of the
+## stack entries it pops (top first); or the ValueError's message.
+pub class JumpPlan {
+    pub var to: int = -1;
+    pub var pops: list[int] = [];
+    pub var err: string = "";
+
+    pub modifier func setTo(to: int, pops: list[int]): void {
+        this.to = to;
+        this.pops = pops;
+    }
+
+    pub modifier func setErr(msg: string): void {
+        this.err = msg;
+    }
+}
+
+## For each instruction (ops index / 2), whether the code can get there
+## (CPython's compiler drops the rest, so a jump never goes there): from
+## the start, along each instruction's ways on (its jump, and the next
+## one unless it jumps, returns or raises), and to the handler of each
+## instruction it gets to.
+pub func jumpReachable(code: CodeObj): list[bool] {
+    let n = code.ops.len() / 2;
+    var seen: list[bool] = [];
+    var k = 0;
+    while (k < n) {
+        seen.push(false);
+        k += 1;
+    }
+    var work: list[int] = [0];
+    while (work.len() > 0) {
+        let i = work.pop();
+        if (i < 0 or i >= n or seen[i]) {
+            continue;
+        }
+        seen[i] = true;
+        let op = code.opAt(2 * i);
+        if (monJumps(op)) {
+            work.push(code.ops[2 * i + 1] / 2);
+        }
+        # JUMP, JUMP_NI, RETURN_VALUE, RERAISE, RAISE_VARARGS, RAISE_SYNTAX
+        if (op != 11 and op != 112 and op != 9 and op != 54 and op != 87 and op != 110) {
+            work.push(i + 1);
+        }
+        let h = code.eh[2 * i];
+        if (h >= 0 and h < code.ehTarget.len()) {
+            work.push(code.ehTarget[h] / 2);
+        }
+    }
+    return seen;
+}
+
+## For each instruction (ops index / 2), the line whose run of instructions
+## it starts, or -1 (CPython's marklines: lines change at the first
+## instruction of each run; instructions without a line belong to the run
+## before them; code the frame cannot get to has none).
+pub func jumpLineStarts(code: CodeObj): list[int] {
+    let reach = jumpReachable(code);
+    var out: list[int] = [];
+    var last = -1;
+    var i = 0;
+    while (i < code.ops.len()) {
+        let line = code.lines[i];
+        if (!reach[i / 2]) {
+            out.push(-1);
+        } else if (line >= 0 and line != last) {
+            out.push(line);
+            last = line;
+        } else {
+            out.push(-1);
+        }
+        i += 2;
+    }
+    return out;
+}
+
+## The first line at or after `line` that starts a run, or -1 (CPython's
+## first_line_not_before).
+pub func jumpFirstLineNotBefore(starts: list[int], line: int): int {
+    var result = -1;
+    for (l in starts) {
+        if (l >= line and (result < 0 or l < result)) {
+            result = l;
+        }
+    }
+    return result;
+}
+
+## Whether stack entries of kinds a and b can stand for each other (an
+## exception is one whether or not its handler has taken it up yet).
+func jumpKindsMatch(a: int, b: int): bool {
+    if (a == b) {
+        return true;
+    }
+    return (a == SK_EXCEPT or a == SK_EXC_PENDING) and (b == SK_EXCEPT or b == SK_EXC_PENDING);
+}
+
+## Whether the stack `src` becomes `to` by popping entries (CPython's
+## compatible_stack); an unknown stack ([-1]) never does.
+pub func jumpCompatible(src: list[int], to: list[int]): bool {
+    if ((src.len() > 0 and src[0] < 0) or (to.len() > 0 and to[0] < 0)) {
+        return false;
+    }
+    if (to.len() > src.len()) {
+        return false;
+    }
+    var i = 0;
+    while (i < to.len()) {
+        if (!jumpKindsMatch(src[i], to[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+## Why the frame cannot go where the stack is `to` (CPython's
+## explain_incompatible_stack).
+pub func jumpExplain(to: list[int]): string {
+    if (to.len() == 0 or to[0] < 0) {
+        return "can't jump into an exception handler, or code may be unreachable";
+    }
+    let top = to[to.len() - 1];
+    if (top == SK_EXCEPT or top == SK_EXC_PENDING) {
+        return "can't jump into an 'except' block as there's no exception";
+    }
+    if (top == SK_ITER) {
+        return "can't jump into the body of a for loop";
+    }
+    return "incompatible stacks";
+}
+
+## The jump from the instruction at ops index `at` to line `newLine` of
+## code, whose stack kinds before each instruction are `stacks`.
+pub safe func jumpPlan(code: CodeObj, stacks: list[list[int]], at: int, newLine: int): JumpPlan {
+    var plan = JumpPlan();
+    let starts = jumpLineStarts(code);
+    let line = jumpFirstLineNotBefore(starts, newLine);
+    if (line < 0) {
+        plan.setErr(i"line {$ newLine.to_string() $} comes after the current code block");
+        return plan;
+    }
+    let start = stacks[at / 2];
+    var best = -1;
+    var bestDepth = -1;
+    var bestScore = -1;
+    var err = -1;
+    var msg = "cannot find bytecode for specified line";
+    var i = 0;
+    while (i < starts.len()) {
+        if (starts[i] == line) {
+            let target = stacks[i];
+            if (jumpCompatible(start, target)) {
+                err = 0;
+                # (the deepest stack, as CPython; but an expression's
+                # values kept count least: the line may start more than
+                # once in loup-python's code, amid another expression)
+                var temps = 0;
+                for (kd in target) {
+                    if (kd == SK_TEMP) {
+                        temps += 1;
+                    }
+                }
+                let score = (target.len() - temps) * 4096 + (4095 - temps);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestDepth = target.len();
+                    best = i;
+                }
+            } else if (err < 0) {
+                if (start.len() > 0 and start[0] < 0) {
+                    msg = "can't jump from unreachable code";
+                } else {
+                    msg = jumpExplain(target);
+                    err = 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    if (err != 0) {
+        plan.setErr(msg);
+        return plan;
+    }
+    var pops: list[int] = [];
+    var k = start.len() - 1;
+    while (k >= bestDepth) {
+        if (start[k] == SK_STAR) {
+            plan.setErr("can't jump out of an except* block");
+            return plan;
+        }
+        pops.push(start[k]);
+        k -= 1;
+    }
+    plan.setTo(best * 2, pops);
+    return plan;
+}

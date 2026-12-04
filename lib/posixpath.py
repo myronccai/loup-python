@@ -8,8 +8,9 @@ import _os
 __all__ = ["normcase", "isabs", "join", "splitdrive", "splitroot", "split", "splitext",
            "basename", "dirname", "commonprefix", "getsize", "exists", "lexists",
            "isdir", "isfile", "islink", "ismount", "expanduser", "expandvars",
-           "normpath", "abspath", "realpath", "relpath", "commonpath", "sep",
-           "curdir", "pardir", "extsep", "altsep", "pathsep", "defpath", "devnull"]
+           "normpath", "abspath", "realpath", "relpath", "commonpath", "samestat", "sep",
+           "curdir", "pardir", "extsep", "altsep", "pathsep", "defpath", "devnull",
+           "ALL_BUT_LAST", "ALLOW_MISSING"]
 
 curdir = "."
 pardir = ".."
@@ -220,7 +221,19 @@ def exists(path: str) -> bool:
     return result
 
 
-lexists = exists
+def lexists(path: str) -> bool:
+    """
+        True when the path exists, a broken symbolic link included.
+    """
+    if not _os.native():
+        result = exists(path=path)
+        return result
+    import os
+    try:
+        os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def isfile(path: str) -> bool:
@@ -241,16 +254,46 @@ def isdir(s: str) -> bool:
 
 def islink(path: str) -> bool:
     """
-        Symbolic links are not detected; always False.
+        True for a symbolic link (always False under loup run, which
+        cannot tell).
     """
-    return False
+    if not _os.native():
+        return False
+    import os
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    result = st.st_mode & _S_IFMT == _S_IFLNK
+    return result
 
 
 def ismount(path: str) -> bool:
     """
-        True only for "/".
+        True for a mount point: path/.. is on another device, or is path
+        itself (CPython's test); only "/" under loup run.
     """
-    result = abspath(path=path) in ("/", b"/")
+    if not _os.native():
+        result = abspath(path=path) in ("/", b"/")
+        return result
+    import os
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    if st.st_mode & _S_IFMT == _S_IFLNK:
+        return False
+    path = _fspath(path=path)
+    parent = join(path, _like(path, ".."))
+    try:
+        parent_st = os.lstat(parent)
+    except OSError:
+        parent = realpath(parent)
+        try:
+            parent_st = os.lstat(parent)
+        except OSError:
+            return False
+    result = st.st_dev != parent_st.st_dev or st.st_ino == parent_st.st_ino
     return result
 
 
@@ -266,7 +309,8 @@ def getsize(filename: str) -> int:
 
 def expanduser(path: str) -> str:
     """
-        Replaces a leading ~ with the home directory.
+        Replaces a leading ~ with the home directory ($HOME, else the
+        password database's), and ~user with that user's.
     """
     path = _fspath(path=path)
     tilde = _like(path, "~")
@@ -276,11 +320,20 @@ def expanduser(path: str) -> str:
     i = path.find(sep, 1)
     if i < 0:
         i = len(path)
-    if i != 1:
-        return path
-    home = _os.getenv("HOME")
+    home = _os.getenv("HOME") if i == 1 else None
     if home is None:
-        return path
+        import pwd
+        try:
+            if i == 1:
+                import posix
+                home = pwd.getpwuid(posix.getuid()).pw_dir
+            else:
+                name = path[1:i]
+                if isinstance(name, bytes):
+                    name = name.decode("utf-8")
+                home = pwd.getpwnam(name).pw_dir
+        except KeyError:
+            return path
     if isinstance(path, bytes):
         home = home.encode("utf-8")
     home = home.rstrip(sep)
@@ -404,12 +457,115 @@ def abspath(path: str) -> str:
     return result
 
 
-def realpath(filename: str, *, strict: bool = False) -> str:
+class _RealpathMode:
     """
-        Canonical path (symbolic links are not resolved).
+        The special values of realpath()'s strict argument (true, as in
+        CPython's genericpath).
     """
-    result = abspath(path=filename)
-    return result
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        return
+
+    def __repr__(self) -> str:
+        result = "os.path." + self._name
+        return result
+
+    def __reduce__(self) -> str:
+        return self._name
+
+
+ALL_BUT_LAST = _RealpathMode(name="ALL_BUT_LAST")
+ALLOW_MISSING = _RealpathMode(name="ALLOW_MISSING")
+_S_IFMT = 0o170000
+_S_IFLNK = 0o120000
+_S_IFDIR = 0o040000
+_ENOTDIR = 20
+_ELOOP = 62
+
+
+def realpath(filename: object, /, *, strict: object = False) -> object:
+    """Return the canonical path of the specified filename, eliminating any
+symbolic links encountered in the path."""
+    # CPython 3.15's posixpath.realpath (Lib/posixpath.py); without the C
+    # library (loup run) symbolic links are not resolved.
+    filename = _fspath(path=filename)
+    if not _os.native():
+        result = abspath(path=filename)
+        return result
+    import os
+    sep = _like(filename, "/")
+    curdir_ = _like(filename, ".")
+    pardir_ = _like(filename, "..")
+    if strict is ALLOW_MISSING or strict is ALL_BUT_LAST:
+        ignored_error = FileNotFoundError
+    elif strict:
+        ignored_error = ()
+    else:
+        ignored_error = OSError
+    # The unresolved parts, last first; None marks a resolved symbolic link
+    # whose path is the next item.
+    rest = filename.rstrip(sep).split(sep)[::-1]
+    part_count = len(rest)
+    if filename.startswith(sep):
+        path = sep
+    elif isinstance(filename, bytes):
+        path = os.getcwdb()
+    else:
+        path = os.getcwd()
+    trailing_sep = filename.endswith(sep)
+    # Symbolic links met so far and their resolved targets (None while
+    # unresolved, which detects loops).
+    seen = {}
+    while part_count > 0:
+        name = rest.pop()
+        if name is None:
+            seen[rest.pop()] = path
+            continue
+        part_count -= 1
+        if len(name) == 0 or name == curdir_:
+            continue
+        if name == pardir_:
+            path = path[:path.rindex(sep)]
+            if len(path) == 0:
+                path = sep
+            continue
+        if path == sep:
+            newpath = path + name
+        else:
+            newpath = path + sep + name
+        try:
+            st_mode = os.lstat(newpath).st_mode
+            if st_mode & _S_IFMT != _S_IFLNK:
+                is_dir = st_mode & _S_IFMT == _S_IFDIR
+                if strict and (part_count > 0 or trailing_sep) and not is_dir:
+                    raise OSError(_ENOTDIR, os.strerror(_ENOTDIR), newpath)
+                path = newpath
+                continue
+            if newpath in seen:
+                path = seen[newpath]
+                if path is not None:
+                    continue
+                if strict:
+                    raise OSError(_ELOOP, os.strerror(_ELOOP), newpath)
+                path = newpath
+                continue
+            target = os.readlink(newpath)
+        except ignored_error:
+            if strict is ALL_BUT_LAST and part_count > 0:
+                raise
+        else:
+            if target.startswith(sep):
+                path = sep
+            seen[newpath] = None
+            rest.append(newpath)
+            rest.append(None)
+            target_parts = target.split(sep)[::-1]
+            rest.extend(target_parts)
+            part_count += len(target_parts)
+            continue
+        path = newpath
+    return path
 
 
 def relpath(path: str, start: object = None) -> str:
@@ -491,6 +647,14 @@ def commonpath(paths: object) -> str:
             break
     prefix = sep if paths[0].startswith(sep) else sep[:0]
     result = prefix + sep.join(common)
+    return result
+
+
+def samestat(s1: object, s2: object) -> bool:
+    """
+        True when two stat results describe the same file.
+    """
+    result = s1.st_ino == s2.st_ino and s1.st_dev == s2.st_dev
     return result
 
 

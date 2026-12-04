@@ -9,8 +9,10 @@
     changes.
 
     Encoding: a variant is its index as an unsigned varint followed by its
-    fields in declaration order. Unsigned ints are varints, the value of
-    Expr.IntLit is a sign and a magnitude, bools are 0 or 1, strings and
+    fields in declaration order. Unsigned ints are varints, a variant's
+    `line_` field (a line or a packed PEP 657 position, see ast.loup's
+    mkPos) is its parts as small varints, the value of Expr.IntLit is a sign
+    and a magnitude, bools are 0 or 1, strings and
     floats (as their repr) are indexes into a string table, a list is its
     length and its items, and an Option is 0, or 1 and its value. The reader
     checks every read against the end of the data and only ever sets its
@@ -44,8 +46,12 @@ METHOD_OF = {
 }
 
 # FuncDef's fields as the codec writes them: (field, type, setter or "" for a
-# constructor field). The runtime-only fields (vmIdx, genIdx, codeIdx) are
+# constructor field). The runtime-only fields (vmIdx, codeIdx, cacheIdx) are
 # left out: a decoded FuncDef starts with their defaults, as a parsed one does.
+# cacheIdx numbers the FuncDef and ClassDef nodes in the order the codec
+# writes and reads them (after their contents): the writer sets it, the
+# reader lists the nodes in funcDefs and classDefs, so that code objects in
+# the same file (codecache.loup) can refer to them.
 FUNCDEF_FIELDS = [
     ("name", "string", ""),
     ("params", "list[Param]", ""),
@@ -62,6 +68,7 @@ FUNCDEF_FIELDS = [
     ("posOnly", "int", "setPosOnly"),
     ("annScope", "bool", "setAnnScope"),
     ("bindName", "string", "setBindName"),
+    ("futureAnn", "bool", "setFutureAnn"),
 ]
 
 # ClassDef's constructor fields (staticAttrs and staticDone are worked out at
@@ -78,6 +85,13 @@ CLASSDEF_FIELDS = [
 # Signed int fields; every other int field is a line, an operator code, a
 # count or a level, which are never negative.
 SIGNED_FIELDS = {("Expr", "IntLit", "v_")}
+
+# The variant field that holds a line or a packed position (AstWriter.at).
+POSITION_FIELD = "line_"
+
+# Part of the fingerprint (ast_version): changing the encoding changes it, so
+# caches written in an older encoding are not read.
+ENCODING_TAG = "\ncodec encoding 2: positions"
 
 HEADER = """@mode(host.native)
 
@@ -126,6 +140,9 @@ pub class AstWriter {{
     ## Set when a value cannot be encoded (a negative count): the cache is
     ## not written.
     pub var bad: bool = false;
+    ## The FuncDef and ClassDef nodes written so far (their cacheIdx).
+    pub var nFuncs: int = 0;
+    pub var nClasses: int = 0;
 
     new() {{
     }}
@@ -159,6 +176,36 @@ pub class AstWriter {{
 
     pub safe modifier func flag(b: bool): void {{
         this.out.push(if (b) {{ 1 }} else {{ 0 }});
+    }}
+
+    ## A line or a packed position (ast.loup's mkPos): the line times four
+    ## plus its kind (0 a bare line, 1 one line with columns, 2 several
+    ## lines), then the start column + 1, then the width (kind 1) or the
+    ## line count and the end column + 1 (kind 2).
+    pub safe modifier func at(p: int): void {{
+        if (p < 0) {{
+            this.bad = true;
+            this.out.push(0);
+            return;
+        }}
+        let line = p & 0xFFFFF;
+        let c1 = (p >> 20) & 0x7FFF;
+        if (c1 == 0) {{
+            this.u(p * 4);
+            return;
+        }}
+        let e1 = (p >> 35) & 0x7FFF;
+        let dl = (p >> 50) & 0xFFF;
+        if (dl == 0 and e1 >= c1) {{
+            this.u(line * 4 + 1);
+            this.u(c1);
+            this.u(e1 - c1);
+            return;
+        }}
+        this.u(line * 4 + 2);
+        this.u(c1);
+        this.u(dl);
+        this.u(e1);
     }}
 
     ## A string, as its index in the string table.
@@ -209,6 +256,9 @@ pub class AstReader {{
     var strs: list[string] = [];
     ## Set when the data is malformed or ends early.
     pub var bad: bool = false;
+    ## The FuncDef and ClassDef nodes read so far, by cacheIdx.
+    pub var funcDefs: list[FuncDef] = [];
+    pub var classDefs: list[ClassDef] = [];
 
     new(data: bytes) {{
         this.data = data;
@@ -243,6 +293,30 @@ pub class AstReader {{
 
     pub safe modifier func flag(): bool {{
         return this.u() == 1;
+    }}
+
+    ## A line or a packed position (AstWriter.at).
+    pub safe modifier func at(): int {{
+        let head = this.u();
+        let kind = head & 3;
+        let line = head >> 2;
+        if (kind == 0) {{
+            return line;
+        }}
+        let c1 = this.u();
+        var dl = 0;
+        var e1 = 0;
+        if (kind == 1) {{
+            e1 = c1 + this.u();
+        }} else {{
+            dl = this.u();
+            e1 = this.u();
+        }}
+        if (kind > 2 or line > 0xFFFFF or c1 > 0x7FFF or e1 > 0x7FFF or dl > 0xFFF) {{
+            this.bad = true;
+            return 0;
+        }}
+        return line | (c1 << 20) | (e1 << 35) | (dl << 50);
     }}
 
     ## The UTF-8 text of the next len bytes.
@@ -688,6 +762,9 @@ def writer_methods(enums: dict) -> list:
             lines.append("            {}.{}({}) => {{".format(enum, variant.name, ", ".join(names)))
             lines.append("                this.u({});".format(tag))
             for name, (fname, ftype) in zip(names, variant.fields):
+                if fname == POSITION_FIELD and ftype == "int":
+                    lines.append("                this.at({});".format(name))
+                    continue
                 signed = (enum, variant.name, fname) in SIGNED_FIELDS
                 lines.extend(emitter.encode(expr=name, ftype=ftype, signed=signed, indent="                "))
             lines.append("            },")
@@ -698,11 +775,17 @@ def writer_methods(enums: dict) -> list:
     lines.append("    pub safe modifier func funcDef(fd: FuncDef): void {")
     for fname, ftype, setter in FUNCDEF_FIELDS:
         lines.extend(emitter.encode(expr="fd." + fname, ftype=ftype, signed=False, indent="        "))
+    lines.append("        let fdm = fd;")
+    lines.append("        fdm.setCacheIdx(this.nFuncs);")
+    lines.append("        this.nFuncs += 1;")
     lines.append("    }")
     lines.append("")
     lines.append("    pub safe modifier func classDef(cd: ClassDef): void {")
     for fname, ftype in CLASSDEF_FIELDS:
         lines.extend(emitter.encode(expr="cd." + fname, ftype=ftype, signed=False, indent="        "))
+    lines.append("        let cdm = cd;")
+    lines.append("        cdm.setCacheIdx(this.nClasses);")
+    lines.append("        this.nClasses += 1;")
     lines.append("    }")
     return lines
 
@@ -729,6 +812,9 @@ def reader_methods(enums: dict) -> list:
             for fname, ftype in variant.fields:
                 local = emitter.fresh(base="f")
                 names.append(local)
+                if fname == POSITION_FIELD and ftype == "int":
+                    lines.append("            let {} = this.at();".format(local))
+                    continue
                 signed = (enum, variant.name, fname) in SIGNED_FIELDS
                 lines.extend(emitter.decode(target=local, ftype=ftype, signed=signed, indent="            "))
             lines.append("            return {};".format(construct(enum=enum, variant=variant, values=names, enums=enums)))
@@ -747,6 +833,8 @@ def reader_methods(enums: dict) -> list:
     for fname, ftype, setter in FUNCDEF_FIELDS:
         if setter not in ("", "annotations"):
             lines.append("        fd.{}(v_{});".format(setter, fname))
+    lines.append("        fd.setCacheIdx(this.funcDefs.len());")
+    lines.append("        this.funcDefs.push(fd);")
     lines.append("        return fd;")
     lines.append("    }")
     lines.append("")
@@ -754,7 +842,10 @@ def reader_methods(enums: dict) -> list:
     for fname, ftype in CLASSDEF_FIELDS:
         lines.extend(emitter.decode(target="v_" + fname, ftype=ftype, signed=False, indent="        "))
     ctor = ", ".join("{} = v_{}".format(fname, fname) for fname, ftype in CLASSDEF_FIELDS)
-    lines.append("        return ClassDef({});".format(ctor))
+    lines.append("        let cd = ClassDef({});".format(ctor))
+    lines.append("        cd.setCacheIdx(this.classDefs.len());")
+    lines.append("        this.classDefs.push(cd);")
+    lines.append("        return cd;")
     lines.append("    }")
     return lines
 
@@ -768,7 +859,7 @@ def ast_version(source: str) -> str:
         :returns: Eight hex digits.
     """
     value = 2166136261
-    for ch in source.encode("utf-8"):
+    for ch in (source + ENCODING_TAG).encode("utf-8"):
         value = ((value ^ ch) * 16777619) & 0xFFFFFFFF
     fingerprint = "{:08x}".format(value)
     return fingerprint
@@ -783,7 +874,7 @@ def check_classes(source: str) -> None:
 
         :raises: ValueError
     """
-    runtime_only = {"vmIdx", "genIdx", "codeIdx", "staticAttrs", "staticDone"}
+    runtime_only = {"vmIdx", "codeIdx", "cacheIdx", "staticAttrs", "staticDone"}
     known = {name for name, t, s in FUNCDEF_FIELDS} | {name for name, t in CLASSDEF_FIELDS}
     for match in re.finditer(r"^pub class (FuncDef|ClassDef) \{\n(.*?)^\}", source, re.M | re.S):
         for field in re.finditer(r"^    pub (?:let|var) (\w+):", match.group(2), re.M):

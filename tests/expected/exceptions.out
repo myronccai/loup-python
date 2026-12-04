@@ -39,4 +39,32 @@ TypeError: kw() takes 2 positional arguments but 3 were given
 TypeError: kw() got an unexpected keyword argument 'd'
 TypeError: kw() got multiple values for argument 'a'
 TypeError: kw() missing 1 required keyword-only argument: 'c'
+SyntaxError msg 'm' 42 None None
+SyntaxError filename None 42 None None
+SyntaxError lineno None 42 None None
+SyntaxError offset None 42 None None
+SyntaxError end_lineno None 42 None None
+SyntaxError end_offset None 42 None None
+SyntaxError text None 42 None None
+SyntaxError print_file_and_line None 42 None None
+SyntaxError _metadata None 42 None None
+ImportError msg 'm' 42 None None
+ImportError name None 42 None None
+ImportError path None 42 None None
+ImportError name_from None 42 None None
+SystemExit code 1 42 None None
+StopIteration value None 42 None None
+NameError name None 42 None None
+AttributeError name None 42 None None
+AttributeError obj None 42 None None
+UnicodeDecodeError reason 'r' 42 None None
+UnicodeDecodeError start 0 None "TypeError: can't delete numeric/char attribute" "TypeError: can't delete numeric/char attribute"
+StopAsyncIteration value 'MISSING' 42 'MISSING' "AttributeError: 'StopAsyncIteration' object has no attribute 'value'"
+KeyError args () None "TypeError: 'int' object is not iterable" 'TypeError: args may not be deleted'
+OSError errno 2 42 None None
+OSError strerror 'm' 42 None None
+OSError filename None 42 None None
+OSError filename2 None 42 None None
+OSError characters_written 'MISSING' 42 'MISSING' 'AttributeError: characters_written'
+sub None
 --- exit 0

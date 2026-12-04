@@ -6,14 +6,25 @@
 from core.math import (floor);
 from bigint import (exactDigits);
 from values import (reversedStrings);
+import unicodedb as udb;
 
 pub const MAX_INT: int = 9223372036854775807;
 
+## The code point of a one-character string; a lone surrogate is stored as
+## U+DD800..U+DDFFF (unicodedb.SURROGATE_STORE).
 pub func codeOf(c: string): int {
-    return (char.fromString(c) ?? c"?").toInt();
+    let n = (char.fromString(c) ?? c"?").toInt();
+    if (n >= 0xDD800 and n <= 0xDDFFF) {
+        return n - 0xD0000;
+    }
+    return n;
 }
 
+## The one-character string of a code point (chr), surrogates included.
 pub func charOf(n: int): string {
+    if (n >= 0xD800 and n <= 0xDFFF) {
+        return (char.of(n + 0xD0000) ?? c"?").toString();
+    }
     return (char.of(n) ?? c"?").toString();
 }
 
@@ -95,20 +106,10 @@ pub func floatRepr(f: float): string {
     return if (neg) { "-" + out } else { out };
 }
 
+## str.isprintable() of one character, which repr() also escapes by: not
+## in Unicode categories C* and Z*, except the space.
 pub func isPrintableCode(n: int): bool {
-    if (n < 32 or n == 127) {
-        return false;
-    }
-    if (n >= 128 and n <= 160) {
-        return false;
-    }
-    if (n == 173 or n == 0x1680 or (n >= 0x2000 and n <= 0x200F) or (n >= 0x2028 and n <= 0x202F)
-        or (n >= 0x205F and n <= 0x2064) or (n >= 0x2066 and n <= 0x206F) or n == 0x3000
-        or n == 0xFEFF or (n >= 0xD800 and n <= 0xF8FF) or n == 0xFFF9 or n == 0xFFFA
-        or n == 0xFFFB or n == 0x061C or n == 0x180E or n >= 0xE0000) {
-        return false;
-    }
-    return true;
+    return udb.isPrintable(n);
 }
 
 pub func hex2(n: int): string {
@@ -227,6 +228,7 @@ pub func isDigitChar(c: string): bool {
     return c >= "0" and c <= "9";
 }
 
+## str.isalpha() of one character: Unicode categories Lu, Ll, Lt, Lm and Lo.
 pub func isAlphaChar(c: string): bool {
     if ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z")) {
         return true;
@@ -234,15 +236,94 @@ pub func isAlphaChar(c: string): bool {
     if (c <= "\u{7f}") {
         return false;
     }
-    return c.toLowerCase() != c.toUpperCase() or codeOf(c) >= 0x3040;
+    return udb.isAlpha(codeOf(c));
 }
 
+## Whether str.title() treats c as a letter: one with case, or any
+## character from U+3040 on (an approximation of CPython's cased
+## characters, whose case data loup-python takes from Loup).
+## Whether c has the Uppercase property (str.isupper's test, CPython's
+## _PyUnicode_IsUppercase): Lu and Other_Uppercase, never Lt.
 pub func isUpperChar(c: string): bool {
-    return c != c.toLowerCase();
+    if (c <= "\u{7f}") {
+        return c >= "A" and c <= "Z";
+    }
+    let cp = codeOf(c);
+    let cat = udb.category(cp, false);
+    if (cat == "Lt") {
+        return false;
+    }
+    return c != c.toLowerCase() or cat == "Lu" or udb.isOtherUpper(cp);
 }
 
+## Whether c has the Lowercase property (str.islower's test): Ll and
+## Other_Lowercase, never Lt.
 pub func isLowerChar(c: string): bool {
-    return c != c.toUpperCase();
+    if (c <= "\u{7f}") {
+        return c >= "a" and c <= "z";
+    }
+    let cp = codeOf(c);
+    let cat = udb.category(cp, false);
+    if (cat == "Lt") {
+        return false;
+    }
+    return c != c.toUpperCase() or cat == "Ll" or udb.isOtherLower(cp);
+}
+
+## Whether c is a titlecase letter (Lt), as str.istitle reads it.
+pub func isTitleChar(c: string): bool {
+    if (c <= "\u{7f}") {
+        return false;
+    }
+    return udb.category(codeOf(c), false) == "Lt";
+}
+
+## Whether c is cased (Lowercase, Uppercase or Lt; CPython's
+## _PyUnicode_IsCased).
+pub func isCasedChar(c: string): bool {
+    if (c <= "\u{7f}") {
+        return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z");
+    }
+    return isUpperChar(c) or isLowerChar(c) or isTitleChar(c);
+}
+
+## The titlecase mapping of c (str.title and str.capitalize).
+pub func titleChar(c: string): string {
+    if (c <= "\u{7f}") {
+        return c.toUpperCase();
+    }
+    let special = udb.titleSpecial(codeOf(c));
+    if (special.len() == 0) {
+        return c.toUpperCase();
+    }
+    return udb.stringOf(special);
+}
+
+## The lowercase mapping of cs[i], with CPython's final-sigma rule
+## (handle_capital_sigma in Objects/unicodeobject.c): a capital sigma
+## after a cased character and not before one, case-ignorable characters
+## skipped, becomes the final form.
+pub func lowerAt(cs: list[string], i: int): string {
+    let c = cs[i];
+    if (c != "\u{3a3}") {
+        return c.toLowerCase();
+    }
+    var j = i - 1;
+    while (j >= 0 and udb.isCaseIgnorable(codeOf(cs[j]))) {
+        j -= 1;
+    }
+    let after = j >= 0 and isCasedChar(cs[j]);
+    if (!after) {
+        return "\u{3c3}";
+    }
+    var k = i + 1;
+    while (k < cs.len() and udb.isCaseIgnorable(codeOf(cs[k]))) {
+        k += 1;
+    }
+    if (k < cs.len() and isCasedChar(cs[k])) {
+        return "\u{3c3}";
+    }
+    return "\u{3c2}";
 }
 
 ## str.split() with no separator: runs of whitespace separate, ends ignored.
@@ -374,40 +455,99 @@ pub func stripChars(s: string, chars: string, left: bool, right: bool, whitespac
     return cs.slice(a, b).join("");
 }
 
-pub func titleCase(s: string): string {
+## str.lower(): Loup's lowercasing, with CPython's final-sigma rule when
+## there is a capital sigma.
+pub func lowerStr(s: string): string {
+    if (!s.contains("\u{3a3}")) {
+        return s.toLowerCase();
+    }
+    let cs = s.chars();
     var out: list[string] = [];
-    var prevLetter = false;
-    for (c in s.chars()) {
-        let letter = isAlphaChar(c);
-        if (letter) {
-            out.push(if (prevLetter) { c.toLowerCase() } else { c.toUpperCase() });
-        } else {
-            out.push(c);
-        }
-        prevLetter = letter;
+    var i = 0;
+    while (i < cs.len()) {
+        out.push(lowerAt(cs, i));
+        i += 1;
     }
     return out.join("");
 }
 
+## str.casefold(): the full case folding (CaseFolding.txt's C and F
+## mappings), the lowercase mapping where it has none.
+pub func casefoldStr(s: string): string {
+    if (asciiOnly(s)) {
+        return s.toLowerCase();
+    }
+    var out: list[string] = [];
+    for (c in s.chars()) {
+        let special = udb.foldSpecial(codeOf(c));
+        out.push(if (special.len() > 0) { udb.stringOf(special) } else { c.toLowerCase() });
+    }
+    return out.join("");
+}
+
+## str.title(): a cased character after another becomes lowercase,
+## any other its titlecase (CPython's do_title).
+pub func titleCase(s: string): string {
+    if (asciiOnly(s)) {
+        var out: list[string] = [];
+        var prev = false;
+        for (c in s.chars()) {
+            let cased = (c >= "a" and c <= "z") or (c >= "A" and c <= "Z");
+            out.push(if (!cased) { c } else if (prev) { c.toLowerCase() } else { c.toUpperCase() });
+            prev = cased;
+        }
+        return out.join("");
+    }
+    let cs = s.chars();
+    var out: list[string] = [];
+    var prev = false;
+    var i = 0;
+    while (i < cs.len()) {
+        let c = cs[i];
+        out.push(if (prev) { lowerAt(cs, i) } else { titleChar(c) });
+        prev = isCasedChar(c);
+        i += 1;
+    }
+    return out.join("");
+}
+
+## str.capitalize(): the first character's titlecase, then the rest in
+## lowercase (CPython's do_capitalize).
 pub func capitalizeStr(s: string): string {
     if (s.len() == 0) {
         return s;
     }
+    if (asciiOnly(s)) {
+        let first = s.slice(0, 1);
+        let rest = s.slice(1);
+        return first.toUpperCase() + rest.toLowerCase();
+    }
     let cs = s.chars();
-    let rest: string = cs.slice(1).join("");
-    return cs[0].toUpperCase() + rest.toLowerCase();
+    var out: list[string] = [titleChar(cs[0])];
+    var i = 1;
+    while (i < cs.len()) {
+        out.push(lowerAt(cs, i));
+        i += 1;
+    }
+    return out.join("");
 }
 
+## str.swapcase(): Uppercase characters to lowercase, Lowercase ones to
+## uppercase, the others (Lt among them) unchanged.
 pub func swapCase(s: string): string {
+    let cs = s.chars();
     var out: list[string] = [];
-    for (c in s.chars()) {
+    var i = 0;
+    while (i < cs.len()) {
+        let c = cs[i];
         if (isUpperChar(c)) {
-            out.push(c.toLowerCase());
+            out.push(lowerAt(cs, i));
         } else if (isLowerChar(c)) {
             out.push(c.toUpperCase());
         } else {
             out.push(c);
         }
+        i += 1;
     }
     return out.join("");
 }
@@ -416,7 +556,107 @@ pub func countSub(s: string, sub: string): int {
     if (sub.len() == 0) {
         return s.len() + 1;
     }
+    if (wantsLinear(s, sub)) {
+        return kmpOffsets(s, sub, true, false).len();
+    }
     return s.split(sub).len() - 1;
+}
+
+## Whether sub is searched for in s in linear time: a long needle in a long
+## haystack, where a naive search can take len(s) * len(sub) steps
+## (CPython's str.find is O(n + m)). Shorter searches use Loup's own.
+pub func wantsLinear(s: string, sub: string): bool {
+    return sub.byteLength() >= 32 and s.byteLength() >= 2048;
+}
+
+## The Knuth-Morris-Pratt failure table of p's UTF-8 bytes.
+func kmpTable(p: string): list[int] {
+    let m = p.byteLength();
+    var fail: list[int] = [0];
+    var k = 0;
+    var i = 1;
+    while (i < m) {
+        let c = p.byteAt(i);
+        while (k > 0 and c != p.byteAt(k)) {
+            k = fail[k - 1];
+        }
+        if (c == p.byteAt(k)) {
+            k += 1;
+        }
+        fail.push(k);
+        i += 1;
+    }
+    return fail;
+}
+
+## The byte offsets of sub in s, by Knuth-Morris-Pratt over their UTF-8
+## bytes (valid UTF-8 matches only at character boundaries): the first
+## (`all` false), or every one, overlapping (`overlap`) or not.
+pub func kmpOffsets(s: string, sub: string, all: bool, overlap: bool): list[int] {
+    let fail = kmpTable(sub);
+    let n = s.byteLength();
+    let m = sub.byteLength();
+    var out: list[int] = [];
+    var k = 0;
+    var i = 0;
+    while (i < n) {
+        let c = s.byteAt(i);
+        while (k > 0 and c != sub.byteAt(k)) {
+            k = fail[k - 1];
+        }
+        if (c == sub.byteAt(k)) {
+            k += 1;
+        }
+        if (k == m) {
+            out.push(i - m + 1);
+            if (!all) {
+                return out;
+            }
+            k = if (overlap) { fail[k - 1] } else { 0 };
+        }
+        i += 1;
+    }
+    return out;
+}
+
+## The code point index of byte offset b of s.
+func charIndexOfByte(s: string, b: int): int {
+    var count = 0;
+    var i = 0;
+    while (i < b) {
+        let c = s.byteAt(i);
+        # (not a UTF-8 continuation byte, 0x80-0xBF)
+        if (c < 128 or c >= 192) {
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+
+## Code point index of the first sub in s, or -1, in linear time.
+pub func linearFind(s: string, sub: string): int {
+    let offs = kmpOffsets(s, sub, false, false);
+    if (offs.len() == 0) {
+        return -1;
+    }
+    return charIndexOfByte(s, offs[0]);
+}
+
+## Whether sub occurs in s (`in`), in linear time for long strings.
+pub func containsSub(s: string, sub: string): bool {
+    if (wantsLinear(s, sub)) {
+        return kmpOffsets(s, sub, false, false).len() > 0;
+    }
+    return s.contains(sub);
+}
+
+## Position of the first sub in s, Loup's search or a linear one.
+pub func findSub(s: string, sub: string): int {
+    if (wantsLinear(s, sub)) {
+        return linearFind(s, sub);
+    }
+    return s.index_of(sub);
 }
 
 ## Position (in code points) of the first occurrence of sub at or after start.
@@ -429,7 +669,7 @@ pub func findFrom(s: string, sub: string, start: int): int {
         return -1;
     }
     let tail = cs.slice(start).join("");
-    let at = tail.index_of(sub);
+    let at = findSub(tail, sub);
     if (at < 0) {
         return -1;
     }
@@ -437,6 +677,13 @@ pub func findFrom(s: string, sub: string, start: int): int {
 }
 
 pub func rfind(s: string, sub: string): int {
+    if (sub.len() > 0 and wantsLinear(s, sub)) {
+        let offs = kmpOffsets(s, sub, true, true);
+        if (offs.len() == 0) {
+            return -1;
+        }
+        return charIndexOfByte(s, offs[offs.len() - 1]);
+    }
     let parts = s.split(sub);
     if (parts.len() < 2) {
         return if (sub.len() == 0) { s.len() } else { -1 };
@@ -511,6 +758,19 @@ pub func cleanDoc(doc: string): string {
     return out.join("\n");
 }
 
+## Whether str.splitlines() ends a line at c: the line breaks of the
+## Unicode database (bidirectional class B, U+2028, U+2029, \v and \f).
+func isLineBreak(c: string): bool {
+    if (c == "\n" or c == "\r") {
+        return true;
+    }
+    if (c > "\u{1e}" and c < "\u{7f}") {
+        return false;
+    }
+    let n = codeOf(c);
+    return n == 11 or n == 12 or n == 28 or n == 29 or n == 30 or n == 133 or n == 0x2028 or n == 0x2029;
+}
+
 pub func splitLines(s: string, keepends: bool): list[string] {
     var out: list[string] = [];
     var cur: list[string] = [];
@@ -518,7 +778,7 @@ pub func splitLines(s: string, keepends: bool): list[string] {
     var i = 0;
     while (i < cs.len()) {
         let c = cs[i];
-        if (c == "\n" or c == "\r") {
+        if (isLineBreak(c)) {
             var ending = c;
             if (c == "\r" and i + 1 < cs.len() and cs[i + 1] == "\n") {
                 ending = "\r\n";
@@ -556,6 +816,15 @@ pub struct FmtSpec {
 
 pub class FormatError : Exception {}
 
+## acc * 10 + d for a width or precision: CPython's error past
+## PY_SSIZE_T_MAX.
+func specDigit(acc: int, d: int): int {
+    if (acc > (9223372036854775807 - d) / 10) {
+        throw FormatError("Too many decimal digits in format string");
+    }
+    return acc * 10 + d;
+}
+
 pub func parseSpec(spec: string): FmtSpec {
     let cs = spec.chars();
     let n = cs.len();
@@ -587,7 +856,7 @@ pub func parseSpec(spec: string): FmtSpec {
     }
     var width = -1;
     while (i < n and isDigitChar(cs[i])) {
-        width = (if (width < 0) { 0 } else { width }) * 10 + codeOf(cs[i]) - 48;
+        width = specDigit(if (width < 0) { 0 } else { width }, codeOf(cs[i]) - 48);
         i += 1;
     }
     var grouping = "";
@@ -601,7 +870,7 @@ pub func parseSpec(spec: string): FmtSpec {
         precision = 0;
         var any = false;
         while (i < n and isDigitChar(cs[i])) {
-            precision = precision * 10 + codeOf(cs[i]) - 48;
+            precision = specDigit(precision, codeOf(cs[i]) - 48);
             i += 1;
             any = true;
         }
@@ -956,4 +1225,16 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
         body = groupDigits(intPart, spec.grouping, 3) + rest;
     }
     return padFormatted(signPrefix(neg, spec.sign), body, spec, ">");
+}
+
+## The position of name in names, -1 when it is not there.
+pub func nameIndex(names: list[string], name: string): int {
+    var k = 0;
+    while (k < names.len()) {
+        if (names[k] == name) {
+            return k;
+        }
+        k += 1;
+    }
+    return -1;
 }

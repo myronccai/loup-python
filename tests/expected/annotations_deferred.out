@@ -1,0 +1,72 @@
+func annotations {'x': <class 'int'>, 'args': <class 'str'>, 'y': 'fwd', 'kw': list[int], 'return': None}
+func annotate name __annotate__
+func annotate qualname func.__annotate__
+func annotate varnames ('format',)
+func annotate(1) {'x': <class 'int'>, 'args': <class 'str'>, 'y': 'fwd', 'kw': list[int], 'return': None}
+func annotate(2) {'x': <class 'int'>, 'args': <class 'str'>, 'y': 'fwd', 'kw': list[int], 'return': None}
+func annotate(3) raises NotImplementedError 
+func annotate(4) raises NotImplementedError 
+late VALUE raises NameError name 'Undefined' is not defined
+late FORWARDREF {'a': ForwardRef('Undefined', owner=<function late>), 'b': list[ForwardRef('Undefined', owner=<function late>)], 'return': ForwardRef('Undefined.attr', owner=<function late>)}
+late STRING {'a': 'Undefined', 'b': 'list[Undefined]', 'return': 'Undefined.attr'}
+late VALUE after define raises AttributeError type object 'int' has no attribute 'attr'
+class annotate in dict True
+class annotations {'x': <class 'int'>, 'y': 'Point', 'z': list[__main__.Later], 'w': <class 'float'>}
+class annotations cached True
+class annotate(1) {'x': <class 'int'>, 'y': 'Point', 'z': list[__main__.Later], 'w': <class 'float'>}
+class FORWARDREF {'x': <class 'int'>, 'y': 'Point', 'z': list[__main__.Later], 'w': <class 'float'>}
+class STRING {'x': 'int', 'y': 'Point', 'z': 'list[Later]', 'w': 'float', 'never': 'str'}
+method annotations {'other': 'Point', 'return': <class 'bool'>}
+no annotations {}
+no annotate None
+builtin annotations raises AttributeError type object 'int' has no attribute '__annotations__'
+class namespace first {'attr': <class 'str'>}
+closure class {'a': <class 'bytes'>, 'b': 'local_type'}
+closure func {'p': <class 'bytes'>, 'return': <class 'bytes'>}
+closure freevars ('__classdict__', 'local_type')
+set annotations {'b': <class 'str'>}
+annotate after set None
+set annotate {'c': 1}
+set annotate bad raises TypeError __annotate__ must be callable or None
+del annotate raises TypeError cannot delete __annotate__ attribute
+after del {}
+int set raises TypeError cannot set '__annotations__' attribute of immutable type 'int'
+plain func annotations {}
+plain func annotate None
+bad return raises TypeError __annotate__() must return a dict, not int
+good return {'x': 1}
+annotate after annotations None
+module empty ({}, None)
+module conditional True
+module annotate(1) error raises NameError name 'undefined_name' is not defined
+module FORWARDREF {'x': <class 'int'>, 'z': ForwardRef('undefined_name')}
+this module {}
+target evaluated raises NameError name 'nope' is not defined
+subscript target raises NameError name 'undefined_key' is not defined
+rebound set raises TypeError 'int' object is not a set
+annotations_to_string {'a': 'int', 'b': 'list[str]', 'c': 'x'}
+ForwardRef evaluate <class 'int'>
+ForwardRef repr ForwardRef('x', module='m')
+ForwardRef eq True
+custom __ne__ ne-result
+cell type True
+cell contents 0
+cell live 1
+cell write 11
+plain closure None
+new cell 5
+empty cell raises ValueError Cell is empty
+cell compare (True, True)
+cell hash raises TypeError unhashable type: 'cell'
+FunctionType defaults raises TypeError adder() missing 1 required keyword-only argument: 'c'
+FunctionType closure 101
+FunctionType bad code raises TypeError function() argument 'code' must be code, not int
+FunctionType bad globals raises TypeError function() argument 'globals' must be dict, not int
+FunctionType bad closure raises TypeError arg 5 (closure) must be tuple
+FunctionType closure size raises ValueError adder requires closure of length 0, not 1
+FunctionType kwdefaults raises TypeError arg 6 (kwdefaults) must be None or dict
+dict subclass globals missing:some_global_name
+range subscript raises TypeError type 'range' is not subscriptable
+list subscript list[int]
+attribute error name ('missing_attr', 'object')
+--- exit 0

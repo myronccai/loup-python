@@ -1,0 +1,45 @@
+kill: ['SIGUSR1']
+raise_signal: ['SIGUSR1', 'SIGUSR1']
+loop: ['SIGALRM'] True
+sleep resumed: ['SIGALRM'] True
+sleep interrupted: signal 14 True
+read interrupted: signal 14
+alarm cleared: 0
+setitimer: (0.0, 0.0)
+getitimer: True 1.0
+cleared: 1.0
+KeyboardInterrupt in a loop
+KeyboardInterrupt in sleep
+uncaught: -2 KeyboardInterrupt
+raised: -2
+ignored: still here
+SIGTERM: -15
+set_wakeup_fd: -1
+wakeup bytes: [30] ['SIGUSR1']
+reset: True
+blocking fd -> the fd <fd> must be in non-blocking mode
+old mask: []
+pending: [<Signals.SIGUSR2: 31>] []
+sigwait: SIGUSR2
+after sigwait: []
+still blocked: []
+unblock: [<Signals.SIGUSR2: 31>] ['SIGUSR2']
+mask now: []
+SIGINT: True
+SIGUSR1: True
+restore: True 0
+strsignal: Interrupt: 2
+signal 0 -> ValueError signal number out of range
+SIGKILL -> OSError [Errno 22] Invalid argument
+bad handler -> TypeError signal handler must be signal.SIG_IGN, signal.SIG_DFL, or a callable object
+alarm float -> TypeError 'float' object cannot be interpreted as an integer
+setitimer which -> ItimerError [Errno 22] Invalid argument
+setitimer str -> TypeError must be real number, not str
+ItimerError -> True
+sigmask how -> OSError [Errno 22] Invalid argument
+sigset range -> ValueError signal number 0 out of range [1; 31]
+sigset type -> TypeError 'str' object cannot be interpreted as an integer
+sigwait range -> ValueError signal number 99 out of range [1; 31]
+pthread_kill -> ProcessLookupError [Errno 3] No such process
+bad wakeup fd -> OSError [Errno 9] Bad file descriptor
+--- exit 0

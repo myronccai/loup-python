@@ -22,14 +22,40 @@ def abstractmethod(funcobj: object) -> object:
 
 
 class abstractclassmethod(classmethod):
+    """
+        A decorator indicating abstract classmethods (CPython's).
+
+        Deprecated, use 'classmethod' with 'abstractmethod' instead.
+    """
+
     __isabstractmethod__ = True
+
+    def __init__(self, callable: object):
+        callable.__isabstractmethod__ = True
+        super().__init__(callable)
 
 
 class abstractstaticmethod(staticmethod):
+    """
+        A decorator indicating abstract staticmethods (CPython's).
+
+        Deprecated, use 'staticmethod' with 'abstractmethod' instead.
+    """
+
     __isabstractmethod__ = True
+
+    def __init__(self, callable: object):
+        callable.__isabstractmethod__ = True
+        super().__init__(callable)
 
 
 class abstractproperty(property):
+    """
+        A decorator indicating abstract properties (CPython's).
+
+        Deprecated, use 'property' with 'abstractmethod' instead.
+    """
+
     __isabstractmethod__ = True
 
 
@@ -108,7 +134,12 @@ class ABCMeta(type):
         return subclass
 
     def __instancecheck__(cls, instance):
-        subclass = instance.__class__
+        try:
+            subclass = instance.__class__
+        except AttributeError:
+            # The type when the instance has no __class__, as the built-in
+            # isinstance() does (CPython's gh-153772).
+            subclass = type(instance)
         if subclass in cls._abc_cache:
             return True
         subtype = type(instance)

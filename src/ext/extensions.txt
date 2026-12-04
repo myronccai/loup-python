@@ -12,3 +12,10 @@
 
 _loupext_demo ext.loupext_demo
 _loupext_api ext.loupext_api bindings
+unicodedata ext.unicodedata
+binascii ext.binascii
+_random ext.randommod
+_sha2 ext.sha2
+cmath ext.cmath
+_statistics ext.statisticsmod
+_json ext.json

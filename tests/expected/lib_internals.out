@@ -1,0 +1,53 @@
+{'x': <class 'int'>, 'y': 'str', 'return': <class 'bool'>} True
+None {}
+{'z': <class 'float'>} None
+{}
+TypeError: __annotate__ must be callable or None
+TypeError: __annotate__ must be callable or None
+TypeError: __annotate__ cannot be deleted
+TypeError: __annotations__ must be set to a dict object
+['extra']
+{}
+True
+7
+builtins True False
+2
+ModuleNotFoundError import of blocked_mod halted; None in sys.modules
+42
+42
+'shown'
+shown True
+{} H
+TypeError: calling <class '__main__.NotAnInstance'> should have returned an instance of BaseException, not <class 'type'>
+True False True False
+True True
+2 <Color.RED: 1>
+([12, 'AB', 3], '!x')
+ValueError: Cannot use capturing groups in re.Scanner
+.{3402823669 OverflowError the repetition number is too large
+x{2,10995116 OverflowError the repetition number is too large
+(?P< PatternError missing group name at position 4
+(?( PatternError missing group name at position 3
+(?(-1)) PatternError bad character in group name '-1' at position 3
+(?< PatternError unexpected end of pattern at position 3
+(? PatternError unexpected end of pattern at position 2
+[a-\w] PatternError bad character range a-\w at position 1
+[z-a] PatternError bad character range z-a at position 1
+[('a', '0', '>{w}', 'r'), ('b{', None, None, None), ('c}', None, None, None), ('d', None, None, None)]
+x [(True, 'y'), (False, 0), (False, 'k')]
+3 []
+ValueError: Single '{' encountered in format string
+ValueError: Single '}' encountered in format string
+ValueError: unmatched '{' in format spec
+ValueError: expected ':' after conversion specifier
+   ab|'n'|b
+' bar  |X' ' bar  |X'
+tim likes pie
+~T ~KT +VT_co <class 'type'>
+typing.ReadOnly[int] typing.TypeIs[str] NoExtraItems
+typing.Pattern[str] typing.Match[bytes]
+True False ['meth', 'x']
+True True
+TypeError: @runtime_checkable can be only applied to protocol classes, got <class 'int'>
+True True
+--- exit 0

@@ -1,0 +1,81 @@
+0 0 /var/root /bin/sh root 7 struct_passwd
+True True 7 7 0
+True
+True True True
+list True True
+getpwnam missing -> KeyError "getpwnam(): name not found: 'no-such-user-for-loup'"
+getpwnam bytes -> TypeError getpwnam() argument must be str, not bytes
+getpwnam null -> ValueError embedded null byte
+getpwuid missing -> KeyError 'getpwuid(): uid not found: 2147483641'
+getpwuid -1 -> KeyError 'getpwuid(): uid not found: -1'
+getpwuid huge -> KeyError 'getpwuid(): uid not found'
+getpwuid str -> TypeError uid should be integer, not str
+struct_passwd -> TypeError pwd.struct_passwd() takes a 7-sequence (2-sequence given)
+pwd.struct_passwd(pw_name='a', pw_passwd='b', pw_uid=1, pw_gid=2, pw_gecos='c', pw_dir='d', pw_shell='e')
+0 list True 4
+True
+True True
+getgrnam missing -> KeyError "getgrnam(): name not found: 'no-such-group-for-loup'"
+getgrgid missing -> KeyError 'getgrgid(): gid not found: 2147483641'
+getgrgid str -> TypeError gid should be integer, not str
+getgrgid huge -> OverflowError gid is less than minimum
+getgrnam int -> TypeError getgrnam() argument 'name' must be str, not int
+True True False
+7 20 b'\x03' True
+echo off: True
+raw: False 1 0
+restored: True
+(24, 80) os.terminal_size(columns=80, lines=24)
+b'typed\n'
+tcgetattr pipe -> error (25, 'Inappropriate ioctl for device')
+tcgetattr -1 -> ValueError file descriptor cannot be a negative integer (-1)
+tcgetattr str -> TypeError argument must be an int, or have a fileno() method.
+tcsetattr list -> TypeError tcsetattr, arg 3: must be 7 element list
+tcsetattr cc -> TypeError tcsetattr: attributes[6] must be 20 element list
+tcsetattr item -> TypeError tcsetattr: elements of attributes must be bytes objects of length 1 or integers
+tcsetwinsize -> TypeError tcsetwinsize, arg 2: must be a two-item sequence
+tcsetwinsize range -> OverflowError winsize value(s) out of range.
+termios True 20 38400
+b'child: True\n' 7
+<mmap.mmap closed=False, access=ACCESS_DEFAULT, length=16, pos=0, offset=0> 16 0 b'\x00\x00\x00\x00'
+11 11 0 b'hello\n' b'world' 0
+b'HELlo\n' b'Hor\x00' 0 -1 7 -1 -1
+b'world\nworld' True [b'w', b'o', b'r']
+read_byte at end -> ValueError read byte out of range
+write past end -> ValueError data out of range
+seek -> ValueError seek out of range
+item -> IndexError mmap index out of range
+item value -> ValueError mmap item value must be in range(0, 256)
+slice size -> IndexError mmap slice assignment is wrong size
+move -> ValueError source, destination, or count out of range
+str -> TypeError a bytes-like object is required, not 'str'
+pickle -> TypeError cannot pickle 'mmap.mmap' object
+resize -> AttributeError 'mmap.mmap' object has no attribute 'resize'
+True <mmap.mmap closed=True>
+closed -> ValueError mmap closed or invalid
+readonly -> TypeError mmap can't modify a readonly memory map.
+access and prot -> ValueError mmap can't specify both access and flags, prot.
+negative -> OverflowError memory mapped length must be positive
+10 b'0123456789' 10
+b'AB23'
+b'zB2' b'AB2'
+too long -> ValueError mmap length is greater than file size
+offset -> ValueError mmap offset is greater than file size
+empty -> ValueError cannot mmap an empty file
+True 1 2 3
+8 31 8 128
+True
+syslog bytes -> TypeError syslog() argument 1 must be str, not bytes
+syslog args -> TypeError syslog.syslog requires 1 to 2 arguments
+openlog bytes -> TypeError openlog() argument 'ident' must be str, not bytes
+editline 0
+first line back\slash None
+'_HiStOrY_V2_\nfirst\\040line\nback\\134slash\n'
+2 back\slash
+missing file -> FileNotFoundError [Errno 2] No such file or directory
+replaced 1
+remove -> ValueError No history item at position 5
+add int -> TypeError bad argument type for built-in operation
+completer -> TypeError set_completer(func): argument not callable
+' ' None
+--- exit 0

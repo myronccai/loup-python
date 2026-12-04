@@ -1,0 +1,395 @@
+@mode(host.native)
+
+## The interactive prompt: CPython's basic REPL (Python/pythonrun.c's
+## PyRun_InteractiveLoop, which CPython runs when stdin is not a terminal
+## or $PYTHON_BASIC_REPL is set). loup-python runs it on a terminal too,
+## without line editing. The prompts (sys.ps1, sys.ps2) go to stderr; each
+## statement runs in __main__, and the values of its expression statements
+## go through sys.displayhook.
+
+from interp import (Interp);
+from values import (Value);
+from runtime import (PyExc, excValue);
+from lexer import (SyntaxErr);
+from parser import (parseProgram);
+from ast import (Module);
+from strutil import (stripChars, intText);
+
+## Whether stdin is a terminal (never under `loup run`).
+pub safe func stdinIsInteractive(edits it: Interp): bool {
+    return it.pn.available() and it.pn.isTerminal(0);
+}
+
+## Lines from stdin, read as they come (a terminal gives one per read), or
+## all at once under `loup run`.
+pub class LineReader {
+    var pending: string = "";
+    var eof: bool = false;
+
+    ## The next line without its newline, or None at the end of input.
+    pub safe modifier func readLine(edits it: Interp): Option[string] {
+        while (true) {
+            let nl = this.pending.indexOf("\n");
+            if (nl >= 0) {
+                let line = this.pending.slice(0, nl);
+                this.pending = this.pending.slice(nl + 1, this.pending.len());
+                return Some(line);
+            }
+            if (this.eof) {
+                if (this.pending == "") {
+                    return None;
+                }
+                let last = this.pending;
+                this.pending = "";
+                return Some(last);
+            }
+            this.fill(edits: it);
+        }
+        return None;
+    }
+
+    safe modifier func fill(edits it: Interp): void {
+        if (!it.pn.available()) {
+            try {
+                this.pending = this.pending + readText("/dev/stdin");
+            } catch (IoError as e) {
+            }
+            this.eof = true;
+            return;
+        }
+        let (data, err) = it.pn.readFd(0, 4096, -1);
+        match data {
+            Some(b) => {
+                if (b.length() == 0) {
+                    this.eof = true;
+                } else {
+                    this.pending = this.pending + b.decode();
+                }
+            },
+            None => { this.eof = true; },
+        }
+    }
+}
+
+## Runs the interactive prompt until the end of input or an exit. Returns
+## the exit status.
+pub safe func interactiveLoop(edits it: Interp): int {
+    let sys = it.importModule("sys");
+    for ((name, text) in [("ps1", ">>> "), ("ps2", "... ")]) {
+        match it.getAttrOpt(sys, name) {
+            Some(_) => {},
+            None => { it.setAttr(sys, name, Value.VStr(s_ = text)); },
+        }
+    }
+    it.mainModule();
+    var reader = LineReader();
+    while (true) {
+        let (chunk, atEnd) = readStatement(edits: it, edits: reader);
+        match chunk {
+            Some(src) => {
+                let status = runInteractive(edits: it, src);
+                if (status >= 0) {
+                    return status;
+                }
+            },
+            None => {},
+        }
+        if (atEnd) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+## Writes a prompt (str() of sys.ps1 or sys.ps2) to stderr.
+safe func prompt(edits it: Interp, name: string): void {
+    it.flush();
+    var text = "";
+    try {
+        match it.getAttrOpt(it.importModule("sys"), name) {
+            Some(v) => { text = it.pyStr(v); },
+            None => {},
+        }
+    } catch (PyExc as e) {
+        text = "";
+    }
+    it.writeErrNow(text);
+}
+
+## Reads one interactive statement: a line, and more lines while it is
+## incomplete (an open bracket or triple-quoted string, a trailing
+## backslash, or a compound statement until an empty line). Returns its
+## text (None for an empty line) and whether input ended.
+safe func readStatement(edits it: Interp, edits reader: LineReader): (Option[string], bool) {
+    prompt(edits: it, "ps1");
+    var lines: list[string] = [];
+    match reader.readLine(edits: it) {
+        Some(line) => { lines.push(line); },
+        None => {
+            it.writeErr("\n");
+            return (None, true);
+        },
+    }
+    if (lines[0].trim() == "" or lines[0].trim().startsWith("#")) {
+        return (None, false);
+    }
+    while (needsMore(lines) and !brokenEarly(lines)) {
+        prompt(edits: it, "ps2");
+        match reader.readLine(edits: it) {
+            Some(line) => { lines.push(line); },
+            None => {
+                it.writeErr("\n");
+                return (Some(lines.join("\n")), true);
+            },
+        }
+        if (lines.len() > 1 and opensBlock(lines[0]) and startsStatement(lines[lines.len() - 1])) {
+            # A statement after a compound statement's block without the
+            # empty line that ends it: CPython's tokenizer stops here.
+            let before = lines.slice(0, lines.len() - 1).join("\n");
+            let (depth, openString, backslash) = scanOpen(before);
+            if (depth == 0 and !openString and !backslash and !afterDecorator(lines)) {
+                break;
+            }
+        }
+    }
+    return (Some(lines.join("\n")), false);
+}
+
+## Whether a statement whose brackets are still open already has a syntax
+## error before its end (`def g(:`), which CPython reports without
+## reading more lines.
+func brokenEarly(lines: list[string]): bool {
+    let src = lines.join("\n");
+    let (depth, openString, backslash) = scanOpen(src);
+    if (depth == 0 or openString or backslash) {
+        return false;
+    }
+    try {
+        parseProgram(src + "\n", "<stdin>");
+    } catch (SyntaxErr as se) {
+        return se.line <= lines.len() and !se.message.contains("newline");
+    }
+    return false;
+}
+
+## Whether the last line follows a decorator line (the decorated def or
+## class goes on at column 0).
+func afterDecorator(lines: list[string]): bool {
+    var k = lines.len() - 2;
+    while (k >= 0) {
+        let w = lines[k].trim();
+        if (w != "" and !w.startsWith("#")) {
+            return w.startsWith("@");
+        }
+        k -= 1;
+    }
+    return false;
+}
+
+## Whether the statement read so far needs another line.
+func needsMore(lines: list[string]): bool {
+    let src = lines.join("\n");
+    let (depth, openString, backslash) = scanOpen(src);
+    if (depth > 0 or openString or backslash) {
+        return true;
+    }
+    if (!opensBlock(lines[0])) {
+        return false;
+    }
+    # A compound statement ends with an empty line.
+    let last = lines[lines.len() - 1];
+    return lines.len() == 1 or last.trim() != "";
+}
+
+## Whether a statement's first line starts a block: a decorator, or a
+## line ending with ':' outside brackets and comments.
+func opensBlock(first: string): bool {
+    let t = first.trim();
+    if (t.startsWith("@")) {
+        return true;
+    }
+    var code = t;
+    let hash = codeEnd(t);
+    code = t.slice(0, hash).trim();
+    return code.endsWith(":");
+}
+
+## Where a line's code ends: the index of its comment's '#' outside
+## strings, or its length.
+func codeEnd(line: string): int {
+    var quote = "";
+    var k = 0;
+    let n = line.len();
+    while (k < n) {
+        let c = line.slice(k, k + 1);
+        if (quote != "") {
+            if (c == "\\") {
+                k += 2;
+                continue;
+            }
+            if (c == quote) {
+                quote = "";
+            }
+        } else if (c == "'" or c == "\"") {
+            quote = c;
+        } else if (c == "#") {
+            return k;
+        }
+        k += 1;
+    }
+    return n;
+}
+
+## The state at the end of source: the bracket depth, whether a
+## triple-quoted string is open, and whether the last line ends with a
+## backslash.
+func scanOpen(src: string): (int, bool, bool) {
+    var depth = 0;
+    var k = 0;
+    let n = src.len();
+    while (k < n) {
+        let c = src.slice(k, k + 1);
+        if (c == "#") {
+            while (k < n and src.slice(k, k + 1) != "\n") {
+                k += 1;
+            }
+            continue;
+        }
+        if (c == "'" or c == "\"") {
+            let triple = k + 3 <= n and src.slice(k, k + 3) == c + c + c;
+            let close = if (triple) { c + c + c } else { c };
+            k += close.len();
+            var closed = false;
+            while (k < n) {
+                let d = src.slice(k, k + 1);
+                if (d == "\\") {
+                    k += 2;
+                    continue;
+                }
+                if (!triple and d == "\n") {
+                    break;
+                }
+                if (src.slice(k, k + close.len()) == close) {
+                    k += close.len();
+                    closed = true;
+                    break;
+                }
+                k += 1;
+            }
+            if (!closed and triple) {
+                return (depth, true, false);
+            }
+            continue;
+        }
+        if (c == "(" or c == "[" or c == "{") {
+            depth += 1;
+        } else if ((c == ")" or c == "]" or c == "}") and depth > 0) {
+            depth -= 1;
+        }
+        k += 1;
+    }
+    let trimmed = stripChars(src, " \t", false, true, false);
+    return (depth, false, trimmed.endsWith("\\"));
+}
+
+## Runs one interactive statement in __main__. Returns -1 to go on, else
+## the exit status (SystemExit).
+safe func runInteractive(edits it: Interp, src: string): int {
+    let m = it.mainModule();
+    let lines = src.split("\n");
+    it.sources["<stdin>"] = lines;
+    var parsed: Option[Module] = None;
+    try {
+        try {
+            parsed = Some(parseProgram(src + "\n", "<stdin>"));
+        } catch (SyntaxErr as se) {
+            reportSyntaxError(edits: it, lines, se.line, se.message, false);
+            return -1;
+        }
+        let body = match parsed {
+            Some(pm) => pm.body,
+            None => [],
+        };
+        if (body.len() > 1 and opensBlock(lines[0])) {
+            # A statement after a compound one without the empty line that
+            # ends it, as CPython reports it.
+            reportSyntaxError(edits: it, lines, strayLine(lines), "invalid syntax", true);
+            return -1;
+        }
+        it.mainFile = "<stdin>";
+        it.pushFrame(Value.VNone, 1);
+        it.curPos = 0;
+        try {
+            it.execInteractive(body, m.scope, "<stdin>");
+        } catch (PyExc as te) {
+            it.tbHere(excValue(te), it.frameLines.len() - 1, Some(m.scope), it.curLine, it.curPos);
+            throw te;
+        } finally {
+            it.popFrame();
+        }
+    } catch (PyExc as e) {
+        if (it.excIs(excValue(e), "SystemExit")) {
+            let args = it.excArgs(excValue(e));
+            return it.exitCodeOf(if (args.len() > 0) { args[0] } else { Value.VNone });
+        }
+        it.flush();
+        try {
+            it.setLastExc(excValue(e));
+            if (!it.callUserExcepthook(e)) {
+                it.printException(e);
+            }
+        } catch (PyExc as he) {
+            if (it.excIs(excValue(he), "SystemExit")) {
+                let hargs = it.excArgs(excValue(he));
+                return it.exitCodeOf(if (hargs.len() > 0) { hargs[0] } else { Value.VNone });
+            }
+        }
+    }
+    it.flush();
+    return -1;
+}
+
+## Reports a syntax error in what was typed as CPython's REPL does: no
+## traceback, the line, a caret when the column is known (atStart: the
+## line's first character), then the message (sys.excepthook gets it when
+## a program set one).
+safe func reportSyntaxError(edits it: Interp, lines: list[string], line: int, message: string, atStart: bool): void {
+    let e = it.syntaxErrorValue(message, line, "<stdin>");
+    it.flush();
+    if (it.callUserExcepthook(PyExc(e, []))) {
+        return;
+    }
+    var text = i"  File \"<stdin>\", line {$ intText(line) $}\n";
+    if (line >= 1 and line <= lines.len()) {
+        let shown = stripChars(lines[line - 1], "", true, true, true);
+        text = text + "    " + shown + "\n";
+        if (atStart) {
+            text = text + "    ^\n";
+        }
+    }
+    it.writeErr(text + it.excHeader(e) + "\n");
+}
+
+## The line (from 1) of the statement that follows a compound statement's
+## block: the first later line that starts at column 0 and does not go on
+## with the statement (else, elif, except, finally).
+func strayLine(lines: list[string]): int {
+    var k = 1;
+    while (k < lines.len()) {
+        if (startsStatement(lines[k])) {
+            return k + 1;
+        }
+        k += 1;
+    }
+    return lines.len();
+}
+
+## Whether a line inside a compound statement starts a new statement: code
+## at column 0 that is not else, elif, except or finally.
+func startsStatement(l: string): bool {
+    let w = l.trim();
+    if (w == "" or l.startsWith(" ") or l.startsWith("\t") or w.startsWith("#")) {
+        return false;
+    }
+    return !(w.startsWith("else") or w.startsWith("elif") or w.startsWith("except") or w.startsWith("finally"));
+}

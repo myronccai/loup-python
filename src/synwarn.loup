@@ -1,0 +1,476 @@
+@mode(host.native)
+
+## The SyntaxWarnings CPython's compiler gives for a module (Python/
+## compile.c and codegen.c): `is` with a literal, a literal called or
+## subscripted (a missing comma), an assert of a tuple, and return, break
+## or continue leaving a finally block (PEP 765). The parser's tree is
+## walked once; the caller emits the warnings through the warnings module.
+
+from ast import (Expr, Arg, DictItem, CompFor, Param, Stmt, Handler, WithItem, MatchCase,
+    FuncDef, CMP_IS, CMP_ISNOT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN);
+
+pub class SynWarnings {
+    pub var msgs: list[string] = [];
+    pub var lines: list[int] = [];
+    ## The line of the statement being walked (most expressions have none).
+    var line: int = 0;
+
+    new() {
+    }
+
+    func add(msg: string, line: int): void {
+        this.msgs.push(msg);
+        # (Statement and expression positions are packed: ast.loup's mkPos;
+        # the line is the low 20 bits.)
+        this.lines.push(line & 1048575);
+    }
+
+    pub modifier func stmts(body: list[Stmt], inFinally: bool, inLoop: bool): void {
+        for (s in body) {
+            this.stmt(s, inFinally, inLoop);
+        }
+    }
+
+    ## inFinally: a return, break or continue here leaves a finally block;
+    ## inLoop: a break or continue here stays inside a loop of the block.
+    modifier func stmt(s: Stmt, inFinally: bool, inLoop: bool): void {
+        match s {
+            Stmt.ExprS(e, ln) => { this.at(ln); this.expr(e); },
+            Stmt.Assign(ts, v, ln) => {
+                this.at(ln);
+                this.exprs(ts);
+                this.expr(v);
+            },
+            Stmt.AugAssign(t, _, v, ln) => {
+                this.at(ln);
+                this.expr(t);
+                this.expr(v);
+            },
+            Stmt.AnnAssign(t, _, v, ln) => {
+                this.at(ln);
+                this.expr(t);
+                this.optExpr(v);
+            },
+            Stmt.If(t, b, o, ln) => {
+                this.at(ln);
+                this.expr(t);
+                this.stmts(b, inFinally, inLoop);
+                this.stmts(o, inFinally, inLoop);
+            },
+            Stmt.While(t, b, o, ln) => {
+                this.at(ln);
+                this.expr(t);
+                this.stmts(b, inFinally, true);
+                this.stmts(o, inFinally, inLoop);
+            },
+            Stmt.For(t, it, b, o, ln) => {
+                this.at(ln);
+                this.expr(t);
+                this.expr(it);
+                this.stmts(b, inFinally, true);
+                this.stmts(o, inFinally, inLoop);
+            },
+            Stmt.AsyncFor(t, it, b, o, ln) => {
+                this.at(ln);
+                this.expr(t);
+                this.expr(it);
+                this.stmts(b, inFinally, true);
+                this.stmts(o, inFinally, inLoop);
+            },
+            Stmt.Break(ln) => {
+                if (inFinally and !inLoop) {
+                    this.add("'break' in a 'finally' block", ln);
+                }
+            },
+            Stmt.Continue(ln) => {
+                if (inFinally and !inLoop) {
+                    this.add("'continue' in a 'finally' block", ln);
+                }
+            },
+            Stmt.Return(v, ln) => {
+                this.at(ln);
+                this.optExpr(v);
+                if (inFinally) {
+                    this.add("'return' in a 'finally' block", ln);
+                }
+            },
+            Stmt.FuncDefS(fd, decos, ln) => {
+                this.at(ln);
+                this.exprs(decos);
+                this.funcDef(fd);
+            },
+            Stmt.ClassDefS(cd, decos, ln) => {
+                this.at(ln);
+                this.exprs(decos);
+                this.exprs(cd.bases);
+                this.args(cd.keywords);
+                this.stmts(cd.body, false, false);
+            },
+            Stmt.Try(b, hs, o, f, ln) => {
+                this.at(ln);
+                this.stmts(b, inFinally, inLoop);
+                for (h in hs) {
+                    match h {
+                        Handler.H(typ, _, hb, hln) => {
+                            this.at(hln);
+                            this.optExpr(typ);
+                            this.stmts(hb, inFinally, inLoop);
+                        },
+                    }
+                }
+                this.stmts(o, inFinally, inLoop);
+                this.stmts(f, true, false);
+            },
+            Stmt.Raise(e, c, ln) => {
+                this.at(ln);
+                this.optExpr(e);
+                this.optExpr(c);
+            },
+            Stmt.Assert(t, m, ln) => {
+                this.at(ln);
+                match t {
+                    Expr.TupleLit(xs) => {
+                        if (xs.len() > 0) {
+                            this.add("assertion is always true, perhaps remove parentheses?", ln);
+                        }
+                    },
+                    _ => {},
+                }
+                this.expr(t);
+                this.optExpr(m);
+            },
+            Stmt.Delete(ts, ln) => { this.at(ln); this.exprs(ts); },
+            Stmt.With(items, b, ln) => {
+                this.at(ln);
+                this.withItems(items);
+                this.stmts(b, inFinally, inLoop);
+            },
+            Stmt.AsyncWith(items, b, ln) => {
+                this.at(ln);
+                this.withItems(items);
+                this.stmts(b, inFinally, inLoop);
+            },
+            Stmt.Match(subj, cases, ln) => {
+                this.at(ln);
+                this.expr(subj);
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(_, g, cb, cln) => {
+                            this.at(cln);
+                            this.optExpr(g);
+                            this.stmts(cb, inFinally, inLoop);
+                        },
+                    }
+                }
+            },
+            Stmt.YieldStmt(inner, _) => { this.stmt(inner, inFinally, inLoop); },
+            Stmt.LazyImport(_, _) => {},
+            _ => {},
+        }
+    }
+
+    modifier func at(ln: int): void {
+        if (ln > 0) {
+            this.line = ln;
+        }
+    }
+
+    modifier func funcDef(fd: FuncDef): void {
+        for (p in fd.params) {
+            match p {
+                Param.P(_, d, _) => { this.optExpr(d); },
+            }
+        }
+        let saved = this.line;
+        this.stmts(fd.body, false, false);
+        this.line = saved;
+    }
+
+    modifier func withItems(items: list[WithItem]): void {
+        for (w in items) {
+            match w {
+                WithItem.W(c, t) => {
+                    this.expr(c);
+                    this.optExpr(t);
+                },
+            }
+        }
+    }
+
+    modifier func exprs(xs: list[Expr]): void {
+        for (x in xs) {
+            this.expr(x);
+        }
+    }
+
+    modifier func optExpr(x: Option[Expr]): void {
+        match x {
+            Some(e) => { this.expr(e); },
+            None => {},
+        }
+    }
+
+    modifier func args(xs: list[Arg]): void {
+        for (a in xs) {
+            match a {
+                Arg.Pos(x) => { this.expr(x); },
+                Arg.Star(x) => { this.expr(x); },
+                Arg.Kw(_, x) => { this.expr(x); },
+                Arg.DStar(x) => { this.expr(x); },
+            }
+        }
+    }
+
+    modifier func expr(e: Expr): void {
+        match e {
+            Expr.BinOp(_, l, r, _) => {
+                this.expr(l);
+                this.expr(r);
+            },
+            Expr.UnaryOp(_, x, _) => { this.expr(x); },
+            Expr.BoolOp(_, xs) => { this.exprs(xs); },
+            Expr.Compare(l, ops, rs, ln) => {
+                this.compare(l, ops, rs, ln);
+                this.expr(l);
+                this.exprs(rs);
+            },
+            Expr.Call(callee, xs, ln) => {
+                let tn = callerType(callee);
+                if (tn != "") {
+                    this.add(i"'{$ tn $}' object is not callable; perhaps you missed a comma?", lineOr(ln, this.line));
+                }
+                this.expr(callee);
+                this.args(xs);
+            },
+            Expr.Attribute(x, _, _) => { this.expr(x); },
+            Expr.Subscript(x, idx, ln) => {
+                this.subscript(x, idx, lineOr(ln, this.line));
+                this.expr(x);
+                this.expr(idx);
+            },
+            Expr.Slice(lo, hi, st) => {
+                this.optExpr(lo);
+                this.optExpr(hi);
+                this.optExpr(st);
+            },
+            Expr.ListLit(xs) => { this.exprs(xs); },
+            Expr.TupleLit(xs) => { this.exprs(xs); },
+            Expr.SetLit(xs) => { this.exprs(xs); },
+            Expr.DictLit(items) => {
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            this.expr(k);
+                            this.expr(v);
+                        },
+                        DictItem.Splat(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Starred(x) => { this.expr(x); },
+            Expr.IfExp(t, b, o) => {
+                this.expr(t);
+                this.expr(b);
+                this.expr(o);
+            },
+            Expr.Lambda(fd) => { this.funcDef(fd); },
+            Expr.Comp(_, elt, v, gens, _) => {
+                this.expr(elt);
+                this.optExpr(v);
+                for (g in gens) {
+                    match g {
+                        CompFor.For(t, it, ifs) => {
+                            this.expr(t);
+                            this.expr(it);
+                            this.exprs(ifs);
+                        },
+                        CompFor.AsyncFor(t, it, ifs) => {
+                            this.expr(t);
+                            this.expr(it);
+                            this.exprs(ifs);
+                        },
+                    }
+                }
+            },
+            Expr.FString(parts) => { this.exprs(parts); },
+            Expr.Formatted(x, _, spec) => {
+                this.expr(x);
+                this.optExpr(spec);
+            },
+            Expr.NamedExpr(_, x, _) => { this.expr(x); },
+            Expr.Yield(x, _) => { this.optExpr(x); },
+            Expr.YieldFrom(x, _) => { this.expr(x); },
+            Expr.Await(x, _) => { this.expr(x); },
+            _ => {},
+        }
+    }
+
+    ## CPython's check_compare: `is` or `is not` with a literal.
+    modifier func compare(l: Expr, ops: list[int], rs: list[Expr], ln: int): void {
+        var left = l;
+        var k = 0;
+        while (k < ops.len() and k < rs.len()) {
+            let right = rs[k];
+            let op = ops[k];
+            if (op == CMP_IS or op == CMP_ISNOT) {
+                var tn = literalType(right);
+                if (tn == "") {
+                    tn = literalType(left);
+                }
+                if (tn != "") {
+                    let msg = if (op == CMP_IS) {
+                        i"\"is\" with '{$ tn $}' literal. Did you mean \"==\"?"
+                    } else {
+                        i"\"is not\" with '{$ tn $}' literal. Did you mean \"!=\"?"
+                    };
+                    this.add(msg, lineOr(ln, this.line));
+                    return;
+                }
+            }
+            left = right;
+            k += 1;
+        }
+    }
+
+    ## CPython's check_subscripter and check_index.
+    modifier func subscript(x: Expr, idx: Expr, ln: int): void {
+        let tn = subscripterType(x);
+        if (tn != "") {
+            this.add(i"'{$ tn $}' object is not subscriptable; perhaps you missed a comma?", ln);
+            return;
+        }
+        let it = inferType(idx);
+        if (it == "" or it == "int" or it == "bool" or it == "slice") {
+            return;
+        }
+        let xt = indexedType(x);
+        if (xt != "") {
+            this.add(i"{$ xt $} indices must be integers or slices, not {$ it $}; perhaps you missed a comma?", ln);
+        }
+    }
+}
+
+func lineOr(ln: int, fallback: int): int {
+    return if (ln > 0) { ln } else { fallback };
+}
+
+## True for a tuple display of constants only (CPython folds it into a
+## constant tuple).
+func constTuple(xs: list[Expr]): bool {
+    for (x in xs) {
+        if (literalType(x) == "" and !isSingleton(x)) {
+            match x {
+                Expr.TupleLit(inner) => {
+                    if (!constTuple(inner)) {
+                        return false;
+                    }
+                },
+                _ => { return false; },
+            }
+        }
+    }
+    return true;
+}
+
+func isSingleton(e: Expr): bool {
+    match e {
+        Expr.NoneLit => { return true; },
+        Expr.TrueLit => { return true; },
+        Expr.FalseLit => { return true; },
+        Expr.EllipsisLit => { return true; },
+        _ => { return false; },
+    }
+}
+
+## The type of a constant `is` should not be used with, or "": None,
+## True, False and ... are fine, and a negative number is an operation in
+## CPython's tree (the parser here folds it).
+func literalType(e: Expr): string {
+    match e {
+        Expr.IntLit(v) => { return if (v >= 0) { "int" } else { "" }; },
+        Expr.BigLit(_) => { return "int"; },
+        Expr.FloatLit(f) => { return if (f >= 0.0) { "float" } else { "" }; },
+        Expr.ImagLit(_) => { return "complex"; },
+        Expr.StrLit(_) => { return "str"; },
+        Expr.BytesLit(_) => { return "bytes"; },
+        Expr.TupleLit(xs) => { return if (constTuple(xs)) { "tuple" } else { "" }; },
+        _ => { return ""; },
+    }
+}
+
+## CPython's infer_type for the nodes it knows, or "".
+func inferType(e: Expr): string {
+    match e {
+        Expr.TupleLit(_) => { return "tuple"; },
+        Expr.ListLit(_) => { return "list"; },
+        Expr.DictLit(_) => { return "dict"; },
+        Expr.SetLit(_) => { return "set"; },
+        Expr.Comp(kind, _, _, _, _) => {
+            if (kind == COMP_LIST) { return "list"; }
+            if (kind == COMP_SET) { return "set"; }
+            if (kind == COMP_DICT) { return "dict"; }
+            return "generator";
+        },
+        Expr.Lambda(_) => { return "function"; },
+        Expr.FString(_) => { return "str"; },
+        Expr.Formatted(_, _, _) => { return "str"; },
+        Expr.IntLit(v) => { return if (v >= 0) { "int" } else { "" }; },
+        Expr.BigLit(_) => { return "int"; },
+        Expr.FloatLit(f) => { return if (f >= 0.0) { "float" } else { "" }; },
+        Expr.ImagLit(_) => { return "complex"; },
+        Expr.StrLit(_) => { return "str"; },
+        Expr.BytesLit(_) => { return "bytes"; },
+        Expr.NoneLit => { return "NoneType"; },
+        Expr.TrueLit => { return "bool"; },
+        Expr.FalseLit => { return "bool"; },
+        Expr.EllipsisLit => { return "ellipsis"; },
+        Expr.Slice(_, _, _) => { return "slice"; },
+        _ => { return ""; },
+    }
+}
+
+## check_caller: a display or constant called like a function.
+func callerType(e: Expr): string {
+    match e {
+        Expr.IntLit(v) => { return if (v >= 0) { "int" } else { "" }; },
+        Expr.FloatLit(f) => { return if (f >= 0.0) { "float" } else { "" }; },
+        Expr.Lambda(_) => { return ""; },
+        Expr.Slice(_, _, _) => { return ""; },
+        _ => { return inferType(e); },
+    }
+}
+
+## check_subscripter: a number, None, ..., a set, a generator or a lambda
+## subscripted.
+func subscripterType(e: Expr): string {
+    match e {
+        Expr.IntLit(v) => { return if (v >= 0) { "int" } else { "" }; },
+        Expr.BigLit(_) => { return "int"; },
+        Expr.FloatLit(f) => { return if (f >= 0.0) { "float" } else { "" }; },
+        Expr.ImagLit(_) => { return "complex"; },
+        Expr.NoneLit => { return "NoneType"; },
+        Expr.EllipsisLit => { return "ellipsis"; },
+        Expr.SetLit(_) => { return "set"; },
+        Expr.Comp(kind, _, _, _, _) => {
+            if (kind == COMP_SET) { return "set"; }
+            if (kind == COMP_GEN) { return "generator"; }
+            return "";
+        },
+        Expr.Lambda(_) => { return "function"; },
+        _ => { return ""; },
+    }
+}
+
+## check_index: a str, bytes, tuple or list indexed by a literal of a
+## type that is not an index.
+func indexedType(e: Expr): string {
+    match e {
+        Expr.StrLit(_) => { return "str"; },
+        Expr.BytesLit(_) => { return "bytes"; },
+        Expr.TupleLit(_) => { return "tuple"; },
+        Expr.ListLit(_) => { return "list"; },
+        Expr.Comp(kind, _, _, _, _) => { return if (kind == COMP_LIST) { "list" } else { "" }; },
+        Expr.FString(_) => { return "str"; },
+        _ => { return ""; },
+    }
+}

@@ -15,10 +15,9 @@
     call _encode_text and _decode_text here for an encoding they do not
     know, or an error handler they cannot apply.
 
-    Text cannot hold lone surrogates in loup-python, so the
-    surrogateescape and surrogatepass handlers fail as strict does, and a
-    lone surrogate a codec decodes becomes "?". namereplace and \\N{...}
-    escapes need the unicodedata module (specs/python-subset.md).
+    The native codecs also apply surrogateescape and surrogatepass; the
+    handlers here are CPython's for the other codecs and for direct calls.
+    namereplace and \\N{...} escapes use the unicodedata module.
 """
 
 from _loup import builtin_function as _builtin_function
@@ -38,8 +37,7 @@ _error_handlers = {}
 _BUILTIN_ERRORS = ("strict", "ignore", "replace", "xmlcharrefreplace", "backslashreplace",
                    "namereplace", "surrogateescape", "surrogatepass")
 
-# The error handlers the native decoders and encoders apply themselves
-# (without lone surrogates, surrogateescape and surrogatepass are strict).
+# The error handlers the native decoders and encoders apply themselves.
 _NATIVE_DECODE_ERRORS = ("strict", "ignore", "replace", "backslashreplace", "surrogateescape",
                          "surrogatepass")
 _NATIVE_ENCODE_ERRORS = ("strict", "ignore", "replace", "backslashreplace", "xmlcharrefreplace",
@@ -456,7 +454,9 @@ def _namereplace_errors(exc: object) -> tuple:
     """
         The namereplace error handler: \\N{name} for each character an
         encoder could not convert, or its backslash escape when it has no
-        name. It needs the unicodedata module.
+        name. Like CPython's, it names characters through unicodedata's
+        _ucnhash_CAPI, which also names the private-use code points
+        unicodedata stands for name aliases and named sequences with.
 
         :param exc: The UnicodeEncodeError.
 
@@ -465,11 +465,11 @@ def _namereplace_errors(exc: object) -> tuple:
     """
     if not isinstance(exc, UnicodeEncodeError):
         raise _cannot_handle(exc=exc)
-    import unicodedata
+    from unicodedata import _ucnhash_CAPI
     start, end = _error_span(exc=exc)
     parts = []
     for ch in exc.object[start:end]:
-        name = unicodedata.name(ch, None)
+        name = _ucnhash_CAPI.getname(ord(ch), True)
         if name is None:
             parts.append(_escape_code_point(code=ord(ch)))
         else:
@@ -478,33 +478,121 @@ def _namereplace_errors(exc: object) -> tuple:
     return result
 
 
+def _standard_encoding(name: object) -> tuple:
+    """
+        The UTF codec an exception's encoding names, as CPython's
+        get_standard_encoding reads it for surrogatepass.
+
+        :param name: The encoding attribute.
+
+        :returns: (width, little-endian): width 1 for UTF-8, 2 for UTF-16, 4
+            for UTF-32, 0 for any other codec.
+    """
+    if not isinstance(name, str):
+        result = (0, True)
+        return result
+    key = name.lower()
+    if key.startswith("utf") is False:
+        result = (0, True)
+        return result
+    key = key[3:]
+    if key.startswith("-") or key.startswith("_"):
+        key = key[1:]
+    table = {"8": (1, True), "16": (2, True), "16-le": (2, True), "16le": (2, True), "16_le": (2, True),
+             "16-be": (2, False), "16be": (2, False), "16_be": (2, False),
+             "32": (4, True), "32-le": (4, True), "32le": (4, True), "32_le": (4, True),
+             "32-be": (4, False), "32be": (4, False), "32_be": (4, False)}
+    result = table.get(key, (0, True))
+    return result
+
+
 def _surrogateescape(exc: object) -> tuple:
     """
-        The surrogateescape error handler. Text holds no lone surrogates in
-        loup-python, so it can neither make nor take one, and raises the
-        exception, as CPython's does for bytes and characters it cannot
-        escape.
+        The surrogateescape error handler (PEP 383): an encoder writes
+        U+DC80..U+DCFF as the bytes 0x80..0xFF, a decoder reads up to four
+        bytes from 0x80 on as U+DC80..U+DCFF.
 
         :param exc: The UnicodeError.
 
+        :returns: (replacement, where to go on).
         :raises: The exception, or TypeError.
     """
-    if isinstance(exc, (UnicodeEncodeError, UnicodeDecodeError)):
-        raise exc
+    if isinstance(exc, UnicodeEncodeError):
+        start, end = _error_span(exc=exc)
+        out = []
+        for ch in exc.object[start:end]:
+            code = ord(ch)
+            if code < 0xDC80 or code > 0xDCFF:
+                raise exc
+            out.append(code - 0xDC00)
+        result = (bytes(out), end)
+        return result
+    if isinstance(exc, UnicodeDecodeError):
+        start, end = _error_span(exc=exc)
+        data = exc.object
+        parts = []
+        consumed = 0
+        while consumed < 4 and consumed < end - start:
+            byte = data[start + consumed]
+            if byte < 128:
+                break
+            parts.append(chr(0xDC00 + byte))
+            consumed = consumed + 1
+        if consumed == 0:
+            raise exc
+        result = ("".join(parts), start + consumed)
+        return result
     raise _cannot_handle(exc=exc)
 
 
 def _surrogatepass(exc: object) -> tuple:
     """
-        The surrogatepass error handler, which raises the exception for the
-        same reason as surrogateescape.
+        The surrogatepass error handler: a UTF-8, UTF-16 or UTF-32 encoder
+        writes lone surrogates as any other code point, and a decoder reads
+        one back.
 
         :param exc: The UnicodeError.
 
+        :returns: (replacement, where to go on).
         :raises: The exception, or TypeError.
     """
-    if isinstance(exc, (UnicodeEncodeError, UnicodeDecodeError)):
-        raise exc
+    if isinstance(exc, UnicodeEncodeError):
+        start, end = _error_span(exc=exc)
+        width, little = _standard_encoding(name=exc.encoding)
+        if width == 0:
+            raise exc
+        out = bytearray()
+        for ch in exc.object[start:end]:
+            code = ord(ch)
+            if code < 0xD800 or code > 0xDFFF:
+                raise exc
+            if width == 1:
+                out += bytes((0xE0 | (code >> 12), 0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F)))
+            else:
+                order = "little" if little is True else "big"
+                out += code.to_bytes(width, order)
+        result = (bytes(out), end)
+        return result
+    if isinstance(exc, UnicodeDecodeError):
+        start, end = _error_span(exc=exc)
+        width, little = _standard_encoding(name=exc.encoding)
+        if width == 0:
+            raise exc
+        data = exc.object
+        size = 3 if width == 1 else width
+        code = 0
+        if len(data) - start >= size:
+            piece = data[start:start + size]
+            if width == 1:
+                if (piece[0] & 0xF0) == 0xE0 and (piece[1] & 0xC0) == 0x80 and (piece[2] & 0xC0) == 0x80:
+                    code = ((piece[0] & 0x0F) << 12) + ((piece[1] & 0x3F) << 6) + (piece[2] & 0x3F)
+            else:
+                order = "little" if little is True else "big"
+                code = int.from_bytes(piece, order)
+        if code < 0xD800 or code > 0xDFFF:
+            raise exc
+        result = (chr(code), start + size)
+        return result
     raise _cannot_handle(exc=exc)
 
 
@@ -941,7 +1029,15 @@ def _encode_builtin(text: str, codec: str, errors: str) -> bytes:
 
         :returns: The bytes.
     """
-    result = _encode_span(text=text, codec=codec, errors=errors)
+    bodies = {"utf-16": "utf-16-le", "utf-32": "utf-32-le", "utf-8-sig": "utf-8"}
+    body_codec = bodies.get(codec)
+    if body_codec is None:
+        result = _encode_span(text=text, codec=codec, errors=errors)
+        return result
+    # The signature once, then the text (each piece encoded alone would
+    # carry one).
+    body = _encode_span(text=text, codec=body_codec, errors=errors)
+    result = "".encode(codec) + body
     return result
 
 
@@ -1123,8 +1219,8 @@ def utf_8_encode(*args: object, **kwargs: object) -> tuple:
     """
     _check_positional(name="utf_8_encode", args=args, kwargs=kwargs, low=1, high=2)
     text = _text_argument(name="utf_8_encode", value=args[0])
-    _errors_argument(name="utf_8_encode", args=args, index=1)
-    result = (text.encode("utf-8"), len(text))
+    errors = _errors_argument(name="utf_8_encode", args=args, index=1)
+    result = (_encode_span(text=text, codec="utf-8", errors=errors), len(text))
     return result
 
 
@@ -1210,7 +1306,7 @@ def _wide_encode(name: str, args: tuple, kwargs: dict, base: str, order: object)
     high = 3 if order is None else 2
     _check_positional(name=name, args=args, kwargs=kwargs, low=1, high=high)
     text = _text_argument(name=name, value=args[0])
-    _errors_argument(name=name, args=args, index=1)
+    errors = _errors_argument(name=name, args=args, index=1)
     if order is None:
         order = 0
         if len(args) > 2:
@@ -1221,7 +1317,13 @@ def _wide_encode(name: str, args: tuple, kwargs: dict, base: str, order: object)
         codec = base + "-le"
     else:
         codec = base + "-be"
-    result = (text.encode(codec), len(text))
+    if errors in _NATIVE_ENCODE_ERRORS or codec != base:
+        result = (_encode_span(text=text, codec=codec, errors=errors), len(text))
+        return result
+    # A handler of Python's: the BOM, then the pieces in little-endian
+    # order (each encoded alone would carry a BOM of its own).
+    body = _encode_span(text=text, codec=base + "-le", errors=errors)
+    result = ("".encode(base) + body, len(text))
     return result
 
 
@@ -1569,7 +1671,7 @@ def _utf7_decode(data: bytes, errors: str, final: bool) -> tuple:
                             out.append(chr(unit))
                     continue
                 in_shift = False
-                if bits > 6:
+                if bits >= 6:
                     position = position + 1
                     problem = (shift_start, position, "partial character in shift sequence")
                 elif buffer != 0:
@@ -1656,8 +1758,22 @@ def utf_7_decode(*args: object, **kwargs: object) -> tuple:
 
 # ---------------------------------------------------------------- charmap
 
-# Each byte value as a bytes object of length one.
-_BYTES = [bytes((_index,)) for _index in range(256)]
+# Each byte value as a bytes object of length one, made on first use.
+_BYTES = []
+
+
+def _byte(value: int) -> bytes:
+    """
+        The bytes object of length one holding a byte.
+
+        :param value: The byte (0 to 255).
+
+        :returns: The bytes.
+    """
+    if len(_BYTES) == 0:
+        _BYTES.extend([bytes((index,)) for index in range(256)])
+    result = _BYTES[value]
+    return result
 
 
 class _EncodingMap:
@@ -1838,7 +1954,7 @@ def _charmap_encode_char(mapping: object, ch: str) -> object:
         byte = mapping._map.get(ord(ch))
         if byte is None:
             return None
-        result = _BYTES[byte]
+        result = _byte(value=byte)
         return result
     try:
         value = mapping[ord(ch)]
@@ -1849,7 +1965,7 @@ def _charmap_encode_char(mapping: object, ch: str) -> object:
     if isinstance(value, int):
         if value < 0 or value > 255:
             raise TypeError("character mapping must be in range(256)")
-        result = _BYTES[value]
+        result = _byte(value=value)
         return result
     if isinstance(value, bytes):
         return value
@@ -2019,8 +2135,28 @@ def _byte_escape(byte: int, quote: bool) -> str:
     return result
 
 
-_ESCAPE_ENCODE = [_byte_escape(byte=_index, quote=True).encode("ascii") for _index in range(256)]
-_UNICODE_ESCAPE_ENCODE = [_byte_escape(byte=_index, quote=False) for _index in range(256)]
+# The escape of each byte for escape_encode and unicode_escape_encode,
+# made on first use (building them costs a millisecond at import).
+_escape_tables = []
+
+
+def _escape_table(quote: bool) -> list:
+    """
+        The table of byte escapes for escape_encode (quote true: as bytes,
+        a single quote escaped) or unicode_escape_encode (as str).
+
+        :param quote: Which table.
+
+        :returns: The 256 escapes.
+    """
+    if len(_escape_tables) == 0:
+        _escape_tables.append([_byte_escape(byte=index, quote=True).encode("ascii") for index in range(256)])
+        _escape_tables.append([_byte_escape(byte=index, quote=False) for index in range(256)])
+    if quote is True:
+        result = _escape_tables[0]
+        return result
+    result = _escape_tables[1]
+    return result
 
 
 def escape_encode(*args: object, **kwargs: object) -> tuple:
@@ -2034,7 +2170,8 @@ def escape_encode(*args: object, **kwargs: object) -> tuple:
         err_msg = f"escape_encode() argument 1 must be bytes, not {_type_name(value=data)}"
         raise TypeError(err_msg)
     _errors_argument(name="escape_encode", args=args, index=1)
-    result = (b"".join([_ESCAPE_ENCODE[byte] for byte in data]), len(data))
+    table = _escape_table(quote=True)
+    result = (b"".join([table[byte] for byte in data]), len(data))
     return result
 
 
@@ -2336,10 +2473,11 @@ def unicode_escape_encode(*args: object, **kwargs: object) -> tuple:
     text = _text_argument(name="unicode_escape_encode", value=args[0])
     _errors_argument(name="unicode_escape_encode", args=args, index=1)
     parts = []
+    table = _escape_table(quote=False)
     for ch in text:
         code = ord(ch)
         if code < 256:
-            parts.append(_UNICODE_ESCAPE_ENCODE[code])
+            parts.append(table[code])
         elif code < 0x10000:
             parts.append(f"\\u{code:04x}")
         else:
@@ -2446,6 +2584,8 @@ def readbuffer_encode(*args: object, **kwargs: object) -> tuple:
 
 # The functions act as CPython's C functions do: they do not bind as
 # methods when a codec class stores one (encode = codecs.utf_8_encode).
+# globals() is read once: each call copies the module's namespace.
+_module_globals = globals()
 for _name in ("register", "unregister", "lookup", "encode", "decode", "_normalize_encoding",
               "register_error", "lookup_error", "_unregister_error",
               "utf_8_encode", "utf_8_decode", "utf_7_encode", "utf_7_decode",
@@ -2457,7 +2597,8 @@ for _name in ("register", "unregister", "lookup", "encode", "decode", "_normaliz
               "charmap_build", "charmap_encode", "charmap_decode",
               "escape_encode", "escape_decode", "unicode_escape_encode", "unicode_escape_decode",
               "raw_unicode_escape_encode", "raw_unicode_escape_decode", "readbuffer_encode"):
-    globals()[_name] = _builtin_function(globals()[_name], "_codecs." + _name)
+    _module_globals[_name] = _builtin_function(_module_globals[_name], "_codecs." + _name)
 del _name
+del _module_globals
 del _code
 del _index

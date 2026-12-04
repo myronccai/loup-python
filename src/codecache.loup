@@ -1,0 +1,552 @@
+@mode(host.native)
+
+## The module cache's file (Interp.parseCached): a module's syntax tree and,
+## when it was compiled, its code objects, so that a cached import neither
+## parses nor compiles (CPython's .pyc holds the code alone). Both are
+## written with the tree codec's writer (astcodec.loup) and share its string
+## table. A code object refers to the FuncDef and ClassDef nodes of the tree
+## by cacheIdx, their number in the order the codec writes them; a node the
+## tree does not hold (a generator expression's function, which the compiler
+## makes) is written whole where it is referred to.
+
+from ast import (Stmt, Expr, Pattern, FuncDef, ClassDef);
+from values import (Value, CodeObj, PyTuple);
+from astcodec import (AstWriter, AstReader);
+
+## A module read from the cache: its statements, and its code when it was
+## compiled.
+pub class CachedModule {
+    pub let body: list[Stmt];
+    pub let code: Option[CodeObj];
+
+    new(body: list[Stmt], code: Option[CodeObj]) {
+        this.body = body;
+        this.code = code;
+    }
+}
+
+## The cache file of a module: its statements and its code (None: the tree
+## alone), or None when they cannot be encoded.
+pub safe func encodeModuleCode(body: list[Stmt], code: Option[CodeObj], key: string): Option[bytes] {
+    let w = AstWriter();
+    w.u(body.len());
+    var k = 0;
+    while (k < body.len()) {
+        w.stmt(body[k]);
+        k += 1;
+    }
+    match code {
+        Some(c) => {
+            w.u(1);
+            writeCode(w, c);
+        },
+        None => { w.u(0); },
+    }
+    if (w.bad) {
+        return None;
+    }
+    return Some(w.finish(key));
+}
+
+## What a cache file holds, when its key is the given one and it decodes
+## cleanly.
+pub safe func decodeModuleCode(data: bytes, key: string): Option[CachedModule] {
+    let r = AstReader(data);
+    match r.start() {
+        Some(k) => {
+            if (k != key) {
+                return None;
+            }
+        },
+        None => { return None; },
+    }
+    var body: list[Stmt] = [];
+    let count = r.u();
+    var j = 0;
+    while (j < count and !r.bad) {
+        body.push(r.stmt());
+        j += 1;
+    }
+    var code: Option[CodeObj] = None;
+    if (!r.bad and r.u() == 1) {
+        code = Some(readCode(r));
+    }
+    if (r.bad or !r.atEnd()) {
+        return None;
+    }
+    return Some(CachedModule(body, code));
+}
+
+# ------------------------------------------------------------ writing
+
+## An int that may be negative, as one varint (zigzag).
+safe func writeInt(w0: AstWriter, v: int): void {
+    let w = w0;
+    if (v >= 0) {
+        w.u(v * 2);
+    } else {
+        w.u((0 - v) * 2 - 1);
+    }
+}
+
+safe func writeInts(w0: AstWriter, xs: list[int]): void {
+    let w = w0;
+    w.u(xs.len());
+    for (x in xs) {
+        writeInt(w, x);
+    }
+}
+
+## Ints that come in runs (the line and the handler of each instruction):
+## the count, then each run's value and length.
+safe func writeRuns(w0: AstWriter, xs: list[int]): void {
+    let w = w0;
+    w.u(xs.len());
+    var i = 0;
+    while (i < xs.len()) {
+        let v = xs[i];
+        var j = i + 1;
+        while (j < xs.len() and xs[j] == v) {
+            j += 1;
+        }
+        writeInt(w, v);
+        w.u(j - i);
+        i = j;
+    }
+}
+
+## The position tables (CodeObj.poss in runs, then altPoss), each position
+## in the tree codec's compact form (AstWriter.at).
+safe func writePoss(w0: AstWriter, xs: list[int], alt: dict[int, int]): void {
+    let w = w0;
+    w.u(xs.len());
+    var i = 0;
+    while (i < xs.len()) {
+        let v = xs[i];
+        var j = i + 1;
+        while (j < xs.len() and xs[j] == v) {
+            j += 1;
+        }
+        w.at(v);
+        w.u(j - i);
+        i = j;
+    }
+    w.u(alt.len());
+    for (k in alt.keys()) {
+        w.u(k);
+        w.at(alt[k]);
+    }
+}
+
+safe func writeStrs(w0: AstWriter, xs: list[string]): void {
+    let w = w0;
+    w.u(xs.len());
+    for (x in xs) {
+        w.s(x);
+    }
+}
+
+## A constant: the values the compiler puts in consts.
+safe func writeConst(w0: AstWriter, v: Value): void {
+    let w = w0;
+    match v {
+        Value.VNone => { w.u(0); },
+        Value.VBool(b) => { w.u(if (b) { 2 } else { 1 }); },
+        Value.VInt(i) => {
+            w.u(3);
+            w.signed(i);
+        },
+        Value.VFloat(f) => {
+            w.u(4);
+            w.f(f);
+        },
+        Value.VComplex(re, im) => {
+            w.u(5);
+            w.f(re);
+            w.f(im);
+        },
+        Value.VStr(s) => {
+            w.u(6);
+            w.s(s);
+        },
+        Value.VBytes(b) => {
+            w.u(7);
+            w.s(b);
+        },
+        Value.VEllipsis => { w.u(8); },
+        Value.VTuple(t) => {
+            w.u(9);
+            w.u(t.items.len());
+            for (x in t.items) {
+                writeConst(w, x);
+            }
+        },
+        _ => {
+            w.u(0);
+            w.bad = true;
+        },
+    }
+}
+
+## A FuncDef: its number when the file already holds it, else the node.
+safe func writeFuncRef(w0: AstWriter, fd: FuncDef): void {
+    let w = w0;
+    if (fd.cacheIdx >= 0 and fd.cacheIdx < w.nFuncs) {
+        w.u(0);
+        w.u(fd.cacheIdx);
+    } else {
+        w.u(1);
+        w.funcDef(fd);
+    }
+}
+
+safe func writeClassRef(w0: AstWriter, cd: ClassDef): void {
+    let w = w0;
+    if (cd.cacheIdx >= 0 and cd.cacheIdx < w.nClasses) {
+        w.u(0);
+        w.u(cd.cacheIdx);
+    } else {
+        w.u(1);
+        w.classDef(cd);
+    }
+}
+
+safe func writeCode(w0: AstWriter, c: CodeObj): void {
+    let w = w0;
+    w.s(c.name);
+    w.s(c.qualname);
+    w.s(c.filename);
+    w.u(c.kind);
+    w.flag(c.isGen);
+    writeInts(w, c.ops);
+    w.u(c.consts.len());
+    for (v in c.consts) {
+        writeConst(w, v);
+    }
+    writeStrs(w, c.names);
+    writeStrs(w, c.varnames);
+    w.u(c.nlocals);
+    w.u(c.nparams);
+    writeStrs(w, c.cellvars);
+    writeInts(w, c.cellArgs);
+    w.u(c.stmts.len());
+    for (s in c.stmts) {
+        w.stmt(s);
+    }
+    w.u(c.exprs.len());
+    for (e in c.exprs) {
+        w.expr(e);
+    }
+    w.u(c.pats.len());
+    for (p in c.pats) {
+        w.pattern(p);
+    }
+    w.u(c.patNames.len());
+    for (pn in c.patNames) {
+        writeStrs(w, pn);
+    }
+    writeRuns(w, c.lines);
+    writePoss(w, c.poss, c.altPoss);
+    writeRuns(w, c.eh);
+    writeInts(w, c.ehTarget);
+    writeInts(w, c.ehDepth);
+    writeInts(w, c.ehExcDepth);
+    w.u(c.funcs.len());
+    for (fd in c.funcs) {
+        writeFuncRef(w, fd);
+    }
+    writeStrs(w, c.funcQual);
+    writeInts(w, c.funcCode);
+    w.u(c.classes.len());
+    for (cd in c.classes) {
+        writeClassRef(w, cd);
+    }
+    writeStrs(w, c.classQual);
+    writeInts(w, c.classCode);
+    w.u(c.subcodes.len());
+    for (sc in c.subcodes) {
+        writeCode(w, sc);
+    }
+}
+
+# ------------------------------------------------------------ reading
+
+safe func readInt(r0: AstReader): int {
+    let r = r0;
+    let z = r.u();
+    if (z % 2 == 0) {
+        return z / 2;
+    }
+    return 0 - (z + 1) / 2;
+}
+
+safe func readInts(r0: AstReader): list[int] {
+    let r = r0;
+    var out: list[int] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(readInt(r));
+        k += 1;
+    }
+    return out;
+}
+
+safe func readRuns(r0: AstReader): list[int] {
+    let r = r0;
+    var out: list[int] = [];
+    let n = r.u();
+    while (out.len() < n and !r.bad) {
+        let v = readInt(r);
+        let len = r.u();
+        if (len < 1 or out.len() + len > n) {
+            r.bad = true;
+            return out;
+        }
+        var k = 0;
+        while (k < len) {
+            out.push(v);
+            k += 1;
+        }
+    }
+    return out;
+}
+
+safe func readPoss(r0: AstReader): list[int] {
+    let r = r0;
+    var out: list[int] = [];
+    let n = r.u();
+    while (out.len() < n and !r.bad) {
+        let v = r.at();
+        let len = r.u();
+        if (len < 1 or out.len() + len > n) {
+            r.bad = true;
+            return out;
+        }
+        var k = 0;
+        while (k < len) {
+            out.push(v);
+            k += 1;
+        }
+    }
+    return out;
+}
+
+safe func readAltPoss(r0: AstReader): dict[int, int] {
+    let r = r0;
+    var out: dict[int, int] = {};
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        let at = r.u();
+        out[at] = r.at();
+        k += 1;
+    }
+    return out;
+}
+
+safe func readStrs(r0: AstReader): list[string] {
+    let r = r0;
+    var out: list[string] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(r.s());
+        k += 1;
+    }
+    return out;
+}
+
+safe func readConst(r0: AstReader): Value {
+    let r = r0;
+    let tag = r.u();
+    if (tag == 0) {
+        return Value.VNone;
+    }
+    if (tag == 1) {
+        return Value.VBool(b_ = false);
+    }
+    if (tag == 2) {
+        return Value.VBool(b_ = true);
+    }
+    if (tag == 3) {
+        return Value.VInt(i_ = r.signed());
+    }
+    if (tag == 4) {
+        return Value.VFloat(f_ = r.f());
+    }
+    if (tag == 5) {
+        let re = r.f();
+        let im = r.f();
+        return Value.VComplex(re_ = re, im_ = im);
+    }
+    if (tag == 6) {
+        return Value.VStr(s_ = r.s());
+    }
+    if (tag == 7) {
+        return Value.VBytes(b_ = r.s());
+    }
+    if (tag == 8) {
+        return Value.VEllipsis;
+    }
+    if (tag == 9) {
+        var items: list[Value] = [];
+        let n = r.u();
+        var k = 0;
+        while (k < n and !r.bad) {
+            items.push(readConst(r));
+            k += 1;
+        }
+        return Value.VTuple(o_ = PyTuple(0, items));
+    }
+    r.bad = true;
+    return Value.VNone;
+}
+
+safe func readFuncRef(r0: AstReader): Option[FuncDef] {
+    let r = r0;
+    if (r.u() == 1) {
+        return Some(r.funcDef());
+    }
+    let k = r.u();
+    if (k >= r.funcDefs.len()) {
+        r.bad = true;
+        return None;
+    }
+    return Some(r.funcDefs[k]);
+}
+
+safe func readClassRef(r0: AstReader): Option[ClassDef] {
+    let r = r0;
+    if (r.u() == 1) {
+        return Some(r.classDef());
+    }
+    let k = r.u();
+    if (k >= r.classDefs.len()) {
+        r.bad = true;
+        return None;
+    }
+    return Some(r.classDefs[k]);
+}
+
+safe func readCode(r0: AstReader): CodeObj {
+    let r = r0;
+    let name = r.s();
+    let qualname = r.s();
+    let filename = r.s();
+    let kind = r.u();
+    let isGen = r.flag();
+    let ops = readInts(r);
+    var consts: list[Value] = [];
+    let nc = r.u();
+    var k = 0;
+    while (k < nc and !r.bad) {
+        consts.push(readConst(r));
+        k += 1;
+    }
+    let names = readStrs(r);
+    let varnames = readStrs(r);
+    let nlocals = r.u();
+    let nparams = r.u();
+    let cellvars = readStrs(r);
+    let cellArgs = readInts(r);
+    var stmts: list[Stmt] = [];
+    let ns = r.u();
+    k = 0;
+    while (k < ns and !r.bad) {
+        stmts.push(r.stmt());
+        k += 1;
+    }
+    var exprs: list[Expr] = [];
+    let ne = r.u();
+    k = 0;
+    while (k < ne and !r.bad) {
+        exprs.push(r.expr());
+        k += 1;
+    }
+    var pats: list[Pattern] = [];
+    let np = r.u();
+    k = 0;
+    while (k < np and !r.bad) {
+        pats.push(r.pattern());
+        k += 1;
+    }
+    var patNames: list[list[string]] = [];
+    let npn = r.u();
+    k = 0;
+    while (k < npn and !r.bad) {
+        patNames.push(readStrs(r));
+        k += 1;
+    }
+    let lines = readRuns(r);
+    let poss = readPoss(r);
+    let altPoss = readAltPoss(r);
+    let eh = readRuns(r);
+    let ehTarget = readInts(r);
+    let ehDepth = readInts(r);
+    let ehExcDepth = readInts(r);
+    var funcs: list[FuncDef] = [];
+    let nf = r.u();
+    k = 0;
+    while (k < nf and !r.bad) {
+        match readFuncRef(r) {
+            Some(fd) => { funcs.push(fd); },
+            None => {},
+        }
+        k += 1;
+    }
+    let funcQual = readStrs(r);
+    let funcCode = readInts(r);
+    var classes: list[ClassDef] = [];
+    let ncl = r.u();
+    k = 0;
+    while (k < ncl and !r.bad) {
+        match readClassRef(r) {
+            Some(cd) => { classes.push(cd); },
+            None => {},
+        }
+        k += 1;
+    }
+    let classQual = readStrs(r);
+    let classCode = readInts(r);
+    var subcodes: list[CodeObj] = [];
+    let nsub = r.u();
+    k = 0;
+    while (k < nsub and !r.bad) {
+        subcodes.push(readCode(r));
+        k += 1;
+    }
+    return CodeObj(
+        name = name,
+        qualname = qualname,
+        filename = filename,
+        kind = kind,
+        isGen = isGen,
+        ops = ops,
+        consts = consts,
+        names = names,
+        varnames = varnames,
+        nlocals = nlocals,
+        nparams = nparams,
+        cellvars = cellvars,
+        cellArgs = cellArgs,
+        stmts = stmts,
+        exprs = exprs,
+        pats = pats,
+        patNames = patNames,
+        lines = lines,
+        poss = poss,
+        altPoss = altPoss,
+        eh = eh,
+        ehTarget = ehTarget,
+        ehDepth = ehDepth,
+        ehExcDepth = ehExcDepth,
+        funcs = funcs,
+        funcQual = funcQual,
+        funcCode = funcCode,
+        classes = classes,
+        classQual = classQual,
+        classCode = classCode,
+        subcodes = subcodes
+    );
+}

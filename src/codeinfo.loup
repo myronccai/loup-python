@@ -1,0 +1,831 @@
+@mode(host.native)
+
+## What a code object tells about its code beyond its variables (Interp's
+## code objects): CPython's co_names, the literal constants for co_consts,
+## and an estimate of co_stacksize, found by walking the code's AST in the
+## order CPython's compiler emits it.
+
+from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
+    ImportName, FuncDef, COMP_GEN);
+from strutil import (floatRepr);
+
+# CPython 3.15's opcodes (Lib/_opcode_metadata.py) for co_code.
+const OPC_RETURN_VALUE: int = 33;
+const OPC_EXTENDED_ARG: int = 67;
+const OPC_IMPORT_FROM: int = 71;
+const OPC_IMPORT_NAME: int = 72;
+const OPC_LOAD_ATTR: int = 79;
+const OPC_LOAD_CONST: int = 81;
+const OPC_LOAD_GLOBAL: int = 91;
+const OPC_LOAD_NAME: int = 92;
+const OPC_STORE_ATTR: int = 109;
+const OPC_STORE_GLOBAL: int = 114;
+const OPC_STORE_NAME: int = 115;
+const OPC_RESUME: int = 128;
+
+## The walk over one code object's statements. `locals` are the names that
+## are its fast locals, cells or free variables (not in co_names); module
+## and class code has none. Names starting with "." are the parser's own
+## and never listed.
+pub class CodeNames {
+    pub var names: list[string] = [];
+    pub var seen: set[string] = {};
+    ## The literal constants in the order the compiler meets them, each
+    ## once (constKeys tells them apart), and whether code loads each one
+    ## (small ints and None have instructions of their own, and the items
+    ## of a constant tuple are folded into it).
+    pub var consts: list[Expr] = [];
+    pub var constKeys: list[string] = [];
+    pub var constUsed: list[bool] = [];
+    pub var stack: int = 1;
+    pub let locals: set[string];
+    ## Module (or exec) code: its names are LOAD_NAME/STORE_NAME ones.
+    pub let module: bool;
+    ## The loop variables of the inlined comprehensions being walked.
+    pub var compLocals: list[string] = [];
+    ## co_code: one CPython instruction per use of a name in co_names
+    ## (LOAD_GLOBAL, LOAD_ATTR, STORE_NAME, IMPORT_NAME, ...), with their
+    ## inline caches, in compile order, as bytes (see codeBytes).
+    pub var ops: list[int] = [];
+
+    new(locals: set[string], module: bool) {
+        this.locals = locals;
+        this.module = module;
+    }
+
+    ## Lists n in co_names (an attribute, import or global name); its index
+    ## there, -1 for the parser's own names.
+    pub modifier func add(n: string): int {
+        if (n.startsWith(".")) {
+            return -1;
+        }
+        if (!this.seen.contains(n)) {
+            this.seen.add(n);
+            this.names.push(n);
+            return this.names.len() - 1;
+        }
+        var k = 0;
+        while (k < this.names.len()) {
+            if (this.names[k] == n) {
+                return k;
+            }
+            k += 1;
+        }
+        return -1;
+    }
+
+    ## Emits instruction op with arg (EXTENDED_ARG first for a large one) and
+    ## `caches` inline cache entries.
+    pub modifier func emit(op: int, arg: int, caches: int) {
+        if (arg > 255) {
+            this.ops.push(OPC_EXTENDED_ARG);
+            this.ops.push((arg >> 8) & 255);
+        }
+        this.ops.push(op);
+        this.ops.push(arg & 255);
+        var k = 0;
+        while (k < caches) {
+            this.ops.push(0);
+            this.ops.push(0);
+            k += 1;
+        }
+    }
+
+    ## A variable read: listed unless it is a local of the code.
+    pub modifier func name(n: string): void {
+        if (this.locals.contains(n) or this.compLocals.contains(n)) {
+            return;
+        }
+        let i = this.add(n);
+        if (i < 0) {
+            return;
+        }
+        if (this.module) {
+            this.emit(OPC_LOAD_NAME, i, 0);
+        } else {
+            this.emit(OPC_LOAD_GLOBAL, i << 1, 4);
+        }
+    }
+
+    ## A variable bound or deleted: listed unless it is a local of the code.
+    pub modifier func storeName(n: string): void {
+        if (this.locals.contains(n) or this.compLocals.contains(n)) {
+            return;
+        }
+        let i = this.add(n);
+        if (i < 0) {
+            return;
+        }
+        this.emit(if (this.module) { OPC_STORE_NAME } else { OPC_STORE_GLOBAL }, i, 0);
+    }
+
+    ## An attribute read.
+    pub modifier func attr(n: string): void {
+        let i = this.add(n);
+        if (i >= 0) {
+            this.emit(OPC_LOAD_ATTR, i << 1, 9);
+        }
+    }
+
+    ## An attribute bound or deleted.
+    pub modifier func storeAttr(n: string): void {
+        let i = this.add(n);
+        if (i >= 0) {
+            this.emit(OPC_STORE_ATTR, i, 4);
+        }
+    }
+
+    ## co_code: RESUME, the name instructions, and `return co_consts[0]`.
+    pub modifier func codeBytes(): list[int] {
+        var out: list[int] = [OPC_RESUME, 0, 0, 0];
+        for (b in this.ops) {
+            out.push(b);
+        }
+        out.push(OPC_LOAD_CONST);
+        out.push(0);
+        out.push(OPC_RETURN_VALUE);
+        out.push(0);
+        return out;
+    }
+
+    ## The key that tells constant e apart ("" if e is not a constant).
+    pub modifier func constKey(e: Expr): string {
+        return match e {
+            Expr.IntLit(v) => "i" + v.to_string(),
+            Expr.BigLit(d) => "i" + d,
+            Expr.FloatLit(f) => "f" + floatRepr(f),
+            Expr.ImagLit(f) => "j" + floatRepr(f),
+            Expr.StrLit(s) => "s" + s,
+            Expr.BytesLit(s) => "b" + s,
+            Expr.NoneLit => "N",
+            Expr.TrueLit => "T",
+            Expr.FalseLit => "F",
+            Expr.EllipsisLit => "E",
+            Expr.TupleLit(elts) => {
+                var parts: list[string] = [];
+                for (x in elts) {
+                    let k = this.constKey(x);
+                    if (k == "") {
+                        return "";
+                    }
+                    parts.push(k);
+                }
+                "t(" + parts.join(",") + ")"
+            },
+            _ => "",
+        };
+    }
+
+    ## The code object of a nested function or lambda: a constant of its
+    ## own each time (Expr.Lambda stands for it).
+    pub modifier func codeConst(fd: FuncDef): void {
+        this.constKeys.push("c" + this.consts.len().to_string());
+        this.consts.push(Expr.Lambda(fd_ = fd));
+        this.constUsed.push(true);
+    }
+
+    ## Records a literal constant, loaded by the code when used.
+    pub modifier func constant(e: Expr, used: bool): void {
+        let key = this.constKey(e);
+        if (key == "") {
+            return;
+        }
+        var k = 0;
+        while (k < this.constKeys.len()) {
+            if (this.constKeys[k] == key) {
+                if (used) {
+                    this.constUsed[k] = true;
+                }
+                return;
+            }
+            k += 1;
+        }
+        this.constKeys.push(key);
+        this.consts.push(e);
+        this.constUsed.push(used);
+    }
+
+    ## A literal met as a value: small ints and None are not loaded from
+    ## co_consts.
+    pub modifier func literal(e: Expr): void {
+        let used = match e {
+            Expr.IntLit(v) => v < 0 or v > 255,
+            Expr.NoneLit => false,
+            _ => true,
+        };
+        this.constant(e, used);
+    }
+
+    ## co_consts as CPython 3.15 leaves it: the constants the code loads,
+    ## and the first one met (the docstring's place) even when unused;
+    ## (None,) when there are none.
+    pub modifier func finalConsts(): list[Expr] {
+        var out: list[Expr] = [];
+        var k = 0;
+        while (k < this.consts.len()) {
+            if (k == 0 or this.constUsed[k]) {
+                out.push(this.consts[k]);
+            }
+            k += 1;
+        }
+        if (out.len() == 0) {
+            out.push(Expr.NoneLit);
+        }
+        return out;
+    }
+
+    ## Notes that n values are on the stack at once.
+    pub modifier func depth(n: int): void {
+        if (n > this.stack) {
+            this.stack = n;
+        }
+    }
+
+    ## A function body: its docstring is its first constant.
+    pub modifier func body(stmts: list[Stmt], docstring: bool): void {
+        var k = 0;
+        for (s in stmts) {
+            if (k == 0 and docstring) {
+                match s {
+                    Stmt.ExprS(e, _) => {
+                        match e {
+                            Expr.StrLit(_) => { this.constant(e, true); },
+                            _ => {},
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            this.stmt(s);
+            k += 1;
+        }
+    }
+
+    pub modifier func stmts(body: list[Stmt]): void {
+        for (s in body) {
+            this.stmt(s);
+        }
+    }
+
+    pub modifier func optExpr(e: Option[Expr]): void {
+        match e {
+            Some(x) => { this.expr(x); },
+            None => {},
+        }
+    }
+
+    pub modifier func exprs(es: list[Expr]): void {
+        for (e in es) {
+            this.expr(e);
+        }
+    }
+
+    ## An assignment target (or a deleted one).
+    pub modifier func target(t: Expr): void {
+        match t {
+            Expr.Name(id, _) => { this.storeName(id); },
+            Expr.Attribute(obj, name, _) => {
+                this.expr(obj);
+                this.storeAttr(name);
+            },
+            Expr.Subscript(obj, idx, _) => {
+                this.expr(obj);
+                this.expr(idx);
+            },
+            Expr.TupleLit(elts) => {
+                for (x in elts) {
+                    this.target(x);
+                }
+            },
+            Expr.ListLit(elts) => {
+                for (x in elts) {
+                    this.target(x);
+                }
+            },
+            Expr.Starred(v) => { this.target(v); },
+            _ => { this.expr(t); },
+        }
+    }
+
+    pub modifier func paramDefaults(ps: list[Param]): void {
+        for (p in ps) {
+            match p {
+                Param.P(_, dflt, _) => { this.optExpr(dflt); },
+            }
+        }
+    }
+
+    pub modifier func importName(full: string, asname: string): void {
+        this.emit(OPC_IMPORT_NAME, this.add(full), 0);
+        if (asname == "") {
+            let parts = full.split(".");
+            this.storeName(parts[0]);
+            return;
+        }
+        # `import a.b.c as d` imports a.b.c, then takes b and c from it.
+        let parts = full.split(".");
+        var k = 1;
+        while (k < parts.len()) {
+            this.emit(OPC_IMPORT_FROM, this.add(parts[k]), 0);
+            k += 1;
+        }
+        this.storeName(asname);
+    }
+
+    pub modifier func stmt(s: Stmt): void {
+        match s {
+            Stmt.ExprS(e, _) => {
+                match e {
+                    # A constant on its own compiles to nothing.
+                    Expr.StrLit(_) => {},
+                    Expr.IntLit(_) => {},
+                    Expr.EllipsisLit => {},
+                    _ => { this.expr(e); },
+                }
+            },
+            Stmt.Assign(targets, value, _) => {
+                this.expr(value);
+                for (t in targets) {
+                    this.target(t);
+                }
+            },
+            Stmt.AugAssign(target, _, value, _) => {
+                this.target(target);
+                this.expr(value);
+            },
+            Stmt.AnnAssign(target, _, value, _) => {
+                # The annotation is not evaluated (PEP 649).
+                match value {
+                    Some(v) => {
+                        this.expr(v);
+                        this.target(target);
+                    },
+                    None => {},
+                }
+            },
+            Stmt.If(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.While(test, body, orelse, _) => {
+                this.expr(test);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.For(target, iter, body, orelse, _) => {
+                this.expr(iter);
+                this.target(target);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.AsyncFor(target, iter, body, orelse, _) => {
+                this.expr(iter);
+                this.target(target);
+                this.stmts(body);
+                this.stmts(orelse);
+            },
+            Stmt.Return(value, _) => { this.optExpr(value); },
+            Stmt.FuncDefS(fd, decorators, _) => {
+                this.exprs(decorators);
+                this.paramDefaults(fd.params);
+                this.codeConst(fd);
+                this.storeName(fd.name);
+            },
+            Stmt.ClassDefS(cd, decorators, _) => {
+                this.exprs(decorators);
+                this.exprs(cd.bases);
+                for (k in cd.keywords) {
+                    match k {
+                        Arg.Kw(_, x) => { this.expr(x); },
+                        Arg.DStar(x) => { this.expr(x); },
+                        Arg.Star(x) => { this.expr(x); },
+                        Arg.Pos(x) => { this.expr(x); },
+                    }
+                }
+                this.storeName(cd.bindName);
+            },
+            Stmt.Try(body, handlers, orelse, finalbody, _) => {
+                this.stmts(body);
+                this.stmts(orelse);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(typ, name, hbody, _) => {
+                            this.optExpr(typ);
+                            if (name != "") {
+                                this.storeName(name);
+                            }
+                            this.stmts(hbody);
+                        },
+                    }
+                }
+                this.stmts(finalbody);
+            },
+            Stmt.Raise(exc, cause, _) => {
+                this.optExpr(exc);
+                this.optExpr(cause);
+            },
+            Stmt.Import(names, _) => {
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => { this.importName(name, asname); },
+                    }
+                }
+            },
+            Stmt.ImportFrom(module, names, _, _) => {
+                this.emit(OPC_IMPORT_NAME, this.add(module), 0);
+                for (n in names) {
+                    match n {
+                        ImportName.N(name, asname) => {
+                            if (name != "*") {
+                                this.emit(OPC_IMPORT_FROM, this.add(name), 0);
+                                this.storeName(if (asname != "") { asname } else { name });
+                            }
+                        },
+                    }
+                }
+            },
+            Stmt.LazyImport(inner, _) => { this.stmt(inner); },
+            Stmt.Assert(test, msg, _) => {
+                this.expr(test);
+                this.optExpr(msg);
+            },
+            Stmt.Delete(targets, _) => {
+                for (t in targets) {
+                    this.target(t);
+                }
+            },
+            Stmt.With(items, body, _) => {
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.AsyncWith(items, body, _) => {
+                this.withItems(items);
+                this.stmts(body);
+            },
+            Stmt.Match(subject, cases, _) => {
+                this.expr(subject);
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(pat, guard, body, _) => {
+                            this.pattern(pat);
+                            this.optExpr(guard);
+                            this.stmts(body);
+                        },
+                    }
+                }
+            },
+            Stmt.YieldStmt(inner, _) => { this.stmt(inner); },
+            _ => {},
+        }
+    }
+
+    pub modifier func withItems(items: list[WithItem]): void {
+        for (it in items) {
+            match it {
+                WithItem.W(ctx, target) => {
+                    this.expr(ctx);
+                    match target {
+                        Some(t) => { this.target(t); },
+                        None => {},
+                    }
+                },
+            }
+        }
+    }
+
+    pub modifier func pattern(pat: Pattern): void {
+        match pat {
+            Pattern.PCapture(name) => { this.storeName(name); },
+            Pattern.PLit(e, _) => { this.expr(e); },
+            Pattern.PSeq(items) => {
+                for (x in items) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.PStar(name) => {
+                if (name != "" and name != "_") {
+                    this.storeName(name);
+                }
+            },
+            Pattern.PMap(keys, vals, rest) => {
+                this.exprs(keys);
+                for (x in vals) {
+                    this.pattern(x);
+                }
+                if (rest != "") {
+                    this.storeName(rest);
+                }
+            },
+            Pattern.PClass(cls, args, _, kwPats) => {
+                this.expr(cls);
+                for (x in args) {
+                    this.pattern(x);
+                }
+                for (x in kwPats) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.POr(alts) => {
+                for (x in alts) {
+                    this.pattern(x);
+                }
+            },
+            Pattern.PAs(inner, name) => {
+                this.pattern(inner);
+                if (name != "") {
+                    this.storeName(name);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    pub modifier func args(xs: list[Arg]): void {
+        this.depth(xs.len() + 2);
+        for (a in xs) {
+            match a {
+                Arg.Pos(e) => { this.expr(e); },
+                Arg.Star(e) => { this.expr(e); },
+                Arg.Kw(_, e) => { this.expr(e); },
+                Arg.DStar(e) => { this.expr(e); },
+            }
+        }
+    }
+
+    ## A comprehension: a generator expression's first iterable is all its
+    ## code object's caller runs; list, set and dict comprehensions are
+    ## inlined (CPython 3.12+), their loop variables hidden locals.
+    pub modifier func comp(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor]): void {
+        var k = 0;
+        let mark = this.compLocals.len();
+        for (g in gens) {
+            # (the parts taken one by one: a tuple of them made by a match,
+            # its list iterated, crashed the native build: loup-notes.md)
+            let target = match g {
+                CompFor.For(t, _, _) => t,
+                CompFor.AsyncFor(t, _, _) => t,
+            };
+            let iter = match g {
+                CompFor.For(_, i, _) => i,
+                CompFor.AsyncFor(_, i, _) => i,
+            };
+            if (k == 0 or kind != COMP_GEN) {
+                this.expr(iter);
+            }
+            if (kind == COMP_GEN) {
+                k += 1;
+                continue;
+            }
+            this.compTargets(target);
+            match g {
+                CompFor.For(_, _, ifs) => {
+                    for (c in ifs) {
+                        this.expr(c);
+                    }
+                },
+                CompFor.AsyncFor(_, _, ifs) => {
+                    for (c in ifs) {
+                        this.expr(c);
+                    }
+                },
+            }
+            k += 1;
+        }
+        if (kind != COMP_GEN) {
+            this.expr(elt);
+            this.optExpr(value);
+        }
+        while (this.compLocals.len() > mark) {
+            this.compLocals.pop();
+        }
+    }
+
+    pub modifier func compTargets(t: Expr): void {
+        match t {
+            Expr.Name(id, _) => { this.compLocals.push(id); },
+            Expr.TupleLit(elts) => {
+                for (x in elts) {
+                    this.compTargets(x);
+                }
+            },
+            Expr.ListLit(elts) => {
+                for (x in elts) {
+                    this.compTargets(x);
+                }
+            },
+            Expr.Starred(v) => { this.compTargets(v); },
+            _ => { this.target(t); },
+        }
+    }
+
+    pub modifier func expr(e: Expr): void {
+        match e {
+            Expr.Name(id, _) => { this.name(id); },
+            Expr.IntLit(_) => { this.literal(e); },
+            Expr.BigLit(_) => { this.literal(e); },
+            Expr.FloatLit(_) => { this.literal(e); },
+            Expr.ImagLit(_) => { this.literal(e); },
+            Expr.StrLit(_) => { this.literal(e); },
+            Expr.BytesLit(_) => { this.literal(e); },
+            Expr.NoneLit => { this.literal(e); },
+            Expr.TrueLit => { this.literal(e); },
+            Expr.FalseLit => { this.literal(e); },
+            Expr.EllipsisLit => { this.literal(e); },
+            Expr.BinOp(_, l, r, _) => {
+                this.expr(l);
+                this.expr(r);
+            },
+            Expr.UnaryOp(_, x, _) => { this.expr(x); },
+            Expr.BoolOp(_, values) => { this.exprs(values); },
+            Expr.Compare(left, _, rights, _) => {
+                this.expr(left);
+                this.exprs(rights);
+            },
+            Expr.Call(callee, args, _) => {
+                this.expr(callee);
+                this.args(args);
+            },
+            Expr.Attribute(obj, name, _) => {
+                this.expr(obj);
+                this.attr(name);
+            },
+            Expr.Subscript(obj, idx, _) => {
+                this.expr(obj);
+                this.expr(idx);
+            },
+            Expr.Slice(lo, up, st) => {
+                this.optExpr(lo);
+                this.optExpr(up);
+                this.optExpr(st);
+            },
+            Expr.ListLit(elts) => {
+                this.depth(elts.len() + 1);
+                this.exprs(elts);
+            },
+            Expr.TupleLit(elts) => {
+                this.depth(elts.len() + 1);
+                if (elts.len() > 0 and this.constKey(e) != "") {
+                    # Folded into one constant.
+                    for (x in elts) {
+                        this.constant(x, false);
+                    }
+                    this.constant(e, true);
+                } else {
+                    this.exprs(elts);
+                }
+            },
+            Expr.SetLit(elts) => {
+                this.depth(elts.len() + 1);
+                this.exprs(elts);
+            },
+            Expr.DictLit(items) => {
+                this.depth(2 * items.len() + 1);
+                for (it in items) {
+                    match it {
+                        DictItem.Pair(k, v) => {
+                            this.expr(k);
+                            this.expr(v);
+                        },
+                        DictItem.Splat(x) => { this.expr(x); },
+                    }
+                }
+            },
+            Expr.Starred(v) => { this.expr(v); },
+            Expr.IfExp(test, body, orelse) => {
+                this.expr(test);
+                this.expr(body);
+                this.expr(orelse);
+            },
+            Expr.Lambda(fd) => {
+                this.paramDefaults(fd.params);
+                this.codeConst(fd);
+            },
+            Expr.Comp(kind, elt, value, gens, line) => {
+                if (kind == COMP_GEN) {
+                    # A generator expression's code object, made first.
+                    this.constKeys.push("c" + this.consts.len().to_string());
+                    this.consts.push(Expr.Comp(kind_ = kind, elt_ = elt, value_ = None, gens_ = gens, line_ = line));
+                    this.constUsed.push(true);
+                }
+                this.comp(kind, elt, value, gens);
+            },
+            Expr.FString(parts) => { this.exprs(parts); },
+            Expr.Formatted(v, _, spec) => {
+                this.expr(v);
+                this.optExpr(spec);
+            },
+            Expr.NamedExpr(name, v, _) => {
+                this.expr(v);
+                this.storeName(name);
+            },
+            Expr.Yield(v, _) => { this.optExpr(v); },
+            Expr.YieldFrom(v, _) => { this.expr(v); },
+            Expr.Await(v, _) => { this.expr(v); },
+        }
+    }
+}
+
+## The CodeNames walk of a function's body, its locals (fast, cell and free
+## variables) left out.
+pub safe func functionCodeNames(fd: FuncDef, locals: set[string], docstring: bool): CodeNames {
+    let w = CodeNames(locals, false);
+    if (fd.isLambda and fd.body.len() == 1) {
+        # A lambda's body is its return value.
+        match fd.body[0] {
+            Stmt.Return(v, _) => {
+                w.optExpr(v);
+                return w;
+            },
+            _ => {},
+        }
+    }
+    w.body(fd.body, docstring);
+    return w;
+}
+
+## The CodeNames walk of module (or exec) code: every name is in co_names.
+pub safe func moduleCodeNames(body: list[Stmt]): CodeNames {
+    let none: set[string] = {};
+    let w = CodeNames(none, true);
+    w.stmts(body);
+    return w;
+}
+
+## The names declared global anywhere in body, nested functions and
+## classes included: CPython's compiler treats them as globals in the
+## module-level code too (symtable's st_global), so exec() with separate
+## locals stores them in the globals.
+pub safe func declaredGlobals(body: list[Stmt], edits out: set[string]): void {
+    collectGlobals(body, true, edits: out);
+}
+
+## The names a class body declares global (not those of the functions and
+## classes in it).
+pub safe func classGlobals(body: list[Stmt], edits out: set[string]): void {
+    collectGlobals(body, false, edits: out);
+}
+
+## The names declared global in body (deep: also in the functions and
+## classes it defines).
+safe func collectGlobals(body: list[Stmt], deep: bool, edits out: set[string]): void {
+    for (s in body) {
+        match s {
+            Stmt.Global(names, _) => {
+                for (n in names) {
+                    out.add(n);
+                }
+            },
+            Stmt.FuncDefS(fd, _, _) => {
+                if (!deep) {
+                    continue;
+                }
+                for (n in fd.globalsDecl) {
+                    out.add(n);
+                }
+                collectGlobals(fd.body, deep, edits: out);
+            },
+            Stmt.ClassDefS(cd, _, _) => {
+                if (deep) {
+                    collectGlobals(cd.body, deep, edits: out);
+                }
+            },
+            Stmt.If(_, b, o, _) => {
+                collectGlobals(b, deep, edits: out);
+                collectGlobals(o, deep, edits: out);
+            },
+            Stmt.While(_, b, o, _) => {
+                collectGlobals(b, deep, edits: out);
+                collectGlobals(o, deep, edits: out);
+            },
+            Stmt.For(_, _, b, o, _) => {
+                collectGlobals(b, deep, edits: out);
+                collectGlobals(o, deep, edits: out);
+            },
+            Stmt.AsyncFor(_, _, b, o, _) => {
+                collectGlobals(b, deep, edits: out);
+                collectGlobals(o, deep, edits: out);
+            },
+            Stmt.With(_, b, _) => { collectGlobals(b, deep, edits: out); },
+            Stmt.AsyncWith(_, b, _) => { collectGlobals(b, deep, edits: out); },
+            Stmt.Try(b, handlers, o, f, _) => {
+                collectGlobals(b, deep, edits: out);
+                for (h in handlers) {
+                    match h {
+                        Handler.H(_, _, hb, _) => { collectGlobals(hb, deep, edits: out); },
+                    }
+                }
+                collectGlobals(o, deep, edits: out);
+                collectGlobals(f, deep, edits: out);
+            },
+            Stmt.Match(_, cases, _) => {
+                for (c in cases) {
+                    match c {
+                        MatchCase.C(_, _, cb, _) => { collectGlobals(cb, deep, edits: out); },
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}

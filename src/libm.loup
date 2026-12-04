@@ -1,7 +1,7 @@
 @mode(host.native)
 
 ## Math functions CPython takes from the C library (libm) or computes
-## itself, for the `math` module.
+## itself, for the `math` and `cmath` modules.
 ##
 ## Natively, the functions CPython takes from libm (erf, erfc, expm1, log1p,
 ## asinh, acosh, atanh) are bound with `extern native`, so their results
@@ -24,6 +24,14 @@ extern native "m" func log1p(x: float): float;
 extern native "m" func asinh(x: float): float;
 extern native "m" func acosh(x: float): float;
 extern native "m" func atanh(x: float): float;
+extern native "m" func fma(x: float, y: float, z: float): float;
+@symbol("copysign") extern native "m" func cCopysign(x: float, y: float): float;
+@symbol("cbrt") extern native "m" func cCbrt(x: float): float;
+## Darwin's combined sine and cosine. It returns both in registers (d0 and
+## d1 on arm64); declared with one float result, the call reads the sine.
+## Darwin only, like posixnative.loup's bindings: a Linux build would bind
+## glibc's sincos instead.
+@symbol("__sincos_stret") extern native "m" func sincosStret(x: float): float;
 
 pub const MATH_OK: int = 0;
 pub const MATH_EDOM: int = 1;
@@ -107,10 +115,26 @@ pub func mAsinh(x: float): float {
     try {
         return asinh(x);
     } catch (TypeError as e) {
-        let a = fabs(x);
-        let r = if (a > 1e8) { log(a) + 0.6931471805599453 } else { log(a + sqrt(a * a + 1.0)) };
-        return copysign(r, x);
+        return asinhFallback(x);
     }
+}
+
+## fdlibm's asinh (s_asinh.c), for `loup run`.
+func asinhFallback(x: float): float {
+    let a = fabs(x);
+    if (isNan(x) or !isFinite(x) or a < 3.725290298461914e-9) {
+        return x;
+    }
+    var r = 0.0;
+    if (a > 268435456.0) {
+        r = log(a) + 0.6931471805599453;
+    } else if (a > 2.0) {
+        r = log(2.0 * a + 1.0 / (sqrt(a * a + 1.0) + a));
+    } else {
+        let t = a * a;
+        r = mLog1p(a + t / (1.0 + sqrt(1.0 + t)));
+    }
+    return copysign(r, x);
 }
 
 pub func mAcosh(x: float): float {
@@ -130,6 +154,90 @@ pub func mAtanh(x: float): float {
     } catch (TypeError as e) {
         return 0.5 * mLog1p(2.0 * x / (1.0 - x));
     }
+}
+
+## x * y + z rounded once (C's fma). cmath needs it: CPython's C compiler
+## contracts `a * b + c` in its sources into fused multiply-adds (clang's
+## default -ffp-contract=on), so matching its results bit for bit means
+## fusing the same operations. Under `loup run` an error-free product and
+## sum stand in for it, which can differ in rare double-rounding cases.
+pub func mFma(x: float, y: float, z: float): float {
+    try {
+        return fma(x, y, z);
+    } catch (TypeError as e) {
+        return fmaFallback(x, y, z);
+    }
+}
+
+## The cube root: the C library's natively, as CPython's math.cbrt; under
+## `loup run` pow and a Newton step (signed zeros, infinities and NaN kept).
+pub func mCbrt(x: float): float {
+    try {
+        return cCbrt(x);
+    } catch (TypeError as e) {
+        if (x == 0.0 or x != x or x - x != 0.0) {
+            return x;
+        }
+        let a = if (x < 0.0) { -x } else { x };
+        var c = pow(a, 1.0 / 3.0);
+        c = c - (c * c * c - a) / (3.0 * c * c);
+        return if (x < 0.0) { -c } else { c };
+    }
+}
+
+## C's signbit: whether x's sign bit is set, NaNs included. `loup run`
+## cannot read a NaN's sign and calls every NaN positive.
+pub func mSignbit(x: float): bool {
+    try {
+        return cCopysign(1.0, x) < 0.0;
+    } catch (TypeError as e) {
+        return isNegative(x);
+    }
+}
+
+## sin(x) as C code computes it next to cos(x) of the same x: clang then
+## calls Darwin's __sincos_stret for both, whose sine can differ from sin()
+## in the last bit (its cosine matches cos()). cmath needs this to match
+## CPython's results bit for bit. `loup run` uses sin().
+pub func mSinNextToCos(x: float): float {
+    try {
+        return sincosStret(x);
+    } catch (TypeError as e) {
+        return sin(x);
+    }
+}
+
+## Veltkamp's split of x into a high half and a low half.
+func splitHi(x: float): float {
+    let c = 134217729.0 * x;
+    return c - (c - x);
+}
+
+func fmaFallback(x: float, y: float, z: float): float {
+    let p = x * y;
+    if (!isFinite(p) or !isFinite(z) or fabs(x) > 1.0e300 or fabs(y) > 1.0e300 or p == 0.0) {
+        return p + z;
+    }
+    if (fabs(p) > 1.0e300) {
+        # Near the top of the range the split products can overflow:
+        # fma(x, y, z) == 2**600 * fma(x * 2**-600, y, z * 2**-600).
+        var sc = 1.0;
+        for (i in 0..600) {
+            sc = sc * 0.5;
+        }
+        return fmaFallback(x * sc, y, z * sc) / sc;
+    }
+    # p + e == x * y exactly (Dekker's product).
+    let xh = splitHi(x);
+    let xl = x - xh;
+    let yh = splitHi(y);
+    let yl = y - yh;
+    let e = ((xh * yh - p) + xh * yl + xl * yh) + xl * yl;
+    # s + t == p + z exactly (Knuth's sum).
+    let s = p + z;
+    let bv = s - p;
+    let t = (p - (s - bv)) + (z - bv);
+    return s + (t + e);
 }
 
 ## CPython 3.10's own erf (removed when it moved to libm): a series for

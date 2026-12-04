@@ -1,0 +1,6 @@
+[('default', 'DeprecationWarning', '__main__'), ('ignore', 'DeprecationWarning', None), ('ignore', 'PendingDeprecationWarning', None), ('ignore', 'ImportWarning', None), ('ignore', 'ResourceWarning', None)]
+1 x
+True True <capsule object "datetime.datetime_
+2020-01-05 03:04:00
+--- exit 0
+  f()

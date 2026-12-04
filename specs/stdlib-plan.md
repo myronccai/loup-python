@@ -31,6 +31,56 @@ modules that work as they are: `abc`, `atexit`, `bisect`, `heapq`, `cmd`,
 `http`, `keyword`, `linecache`, `mimetypes`, `numbers`, `operator`,
 `quopri`, `reprlib`, `stat`, `this`, `token`, `types` and `weakref`.
 
+**2026-12-03, later.** Milestones 1, 2, 3 and 5 are done apart from what
+waits on Loup (milestone 4's C-library bindings, and freeing values:
+`gc`, `__del__` and weakrefs that expire). 151 public modules work from
+CPython's sources ([stdlib-modules.md](stdlib-modules.md)); of the rest, 31
+wait on milestone 4, and `antigravity` and `pdb` are listed only because
+the survey's import of CPython's `os.py` or of an optional C module fails.
+`sys.settrace`, `sys.setprofile`, `bdb`, `pdb`, `trace` and `profile` work
+(`test_sys_settrace` 354 of 448, `test_bdb` 37 of 37, `test_pdb` 201 of
+236). Threads are OS threads under a GIL. In CPython's test suite, 76 of
+81 modules run and 6976 of their 9160 tests pass
+([cpython-tests.md](cpython-tests.md)). Of the 5 that do not run,
+`test_class` and `test_with` need `_testinternalcapi`, `test_collections`
+needs `array`, and `test_statistics` and `test_pickle` run out of memory
+because no value is ever freed.
+
+**2026-12-03.** `sys.monitoring` events fire from the VM and the tree
+walker, and `_lsprof` (Python over them), `faulthandler` and `_tracemalloc`
+(the API, no traces) exist, so CPython's `cProfile`, `profiling.tracing`,
+`pstats`, `faulthandler` and `tracemalloc` run. `test_monitoring` passes 39
+of 100 tests (10 before, CPython 52; 63 of 95 without
+`TestCApiEventGeneration`, which skips for want of `_testcapi` with its
+tool ids taken; most of the rest compare CPython's offsets),
+`test_faulthandler` 41 of 51 (CPython 42) and `test_tracemalloc` 30 of 51
+(CPython 41; its trace checks fail).
+`sys.settrace` and `sys.setprofile` still call nothing (milestone 5).
+
+**2026-12-03.** After `unicodedata` (a Loup extension module over tables
+generated from CPython 3.15's own; `\N{...}` escapes, `namereplace`, `re`'s
+`\d` and `\w` and `str`'s predicates use the same tables), 25 of the 49
+default test modules run, passing 614 of their 955 tests; none stops at
+`unicodedata` any more.
+
+**2026-12-03.** `pwd`, `grp`, `termios`, `mmap` and `syslog` call the C
+library; `readline` is a Python stand-in (history, no line editing).
+`posix` gained `posix_spawn`, the wait calls, `dir_fd`, `statvfs`,
+`sendfile`, `chown` and pseudo-terminals, and `_signal` handles signals
+from other processes (a kqueue polled by the interpreter). CPython's
+`tty`, `pty` and `getpass` run unmodified.
+
+**2026-12-03.** The import system is importlib's: CPython's `_bootstrap`
+and `_bootstrap_external` adapted (lib/_frozen_importlib*.py) over the
+native import, with `sys.meta_path`, `sys.path_hooks`, specs and loaders,
+CPython's `importlib`, `importlib.util`, `importlib.machinery` and
+`zipimport`, and `_imp` complete enough for them; also CPython's command
+line, `site` at startup and a basic REPL. With measurement-only stand-ins
+for what other packages provide (`unicodedata`, `binascii`, `marshal`,
+`_testmultiphase`), `test_cmd_line`, `test_cmd_line_script`, `test_import`,
+`test_importlib`, `test_pkgutil`, `test_runpy` and `test_modulefinder` run,
+passing 842 of their 1512 tests (none passed before).
+
 **2026-12-01.** After `_posixsubprocess`, `select` (with `poll` and
 `kqueue`), `fcntl`, `resource`, `_socket`, posix's process functions, `os`'s
 exec, spawn and popen functions, bytes paths, private name mangling and
@@ -130,11 +180,12 @@ stdlib-modules.md).
 - metaclasses, which are accepted and ignored;
 - weak references that expire, and `__del__` (both wait for Value release;
   `_weakref` exists, with references that never expire);
-- `__reduce_ex__` (the protocol `copy` and `pickle` use);
+- `__reduce_ex__` (the protocol `copy` and `pickle` use; done 2026-12-03);
 - `except*`;
 - 3.14's unparenthesized `except A, B:`.
 
-Assigning `obj.__class__` is silently ignored, which is a bug.
+Assigning `obj.__class__` was silently ignored (fixed 2026-12-03: it has
+CPython's checks, on instances and modules).
 
 **Startup.** loup-python parses library source on each import, at 5.5 µs
 per line natively. CPython compiles at 2.6 µs per line, and normally skips
@@ -200,7 +251,11 @@ import; the groundwork for everything after.
     parses, and with t-strings `annotationlib` gets as far as `_ast`);
   - `_ast`'s node classes (done 2026-11-29, generated from CPython: its
     `ast` imports; `annotationlib` then needs PEP 649's `type.__dict__`
-    descriptors, and `ast.parse` needs `compile()` to make an AST);
+    descriptors);
+  - `ast.parse` and `compile()` to and from syntax trees (done
+    2026-12-03: src/astparse.loup builds CPython's tree, positions and
+    SyntaxErrors; lib/_astcompile.py checks a tree and hands it to the
+    parser; `tools/ast_diff.py` compares every library file with CPython);
   - type parameters and `type` aliases (PEP 695; done 2026-11-29, with
     `_typing`: CPython's `typing.py` now gets as far as `annotationlib`'s
     template strings);
@@ -221,8 +276,12 @@ import; the groundwork for everything after.
   - weak references (`_weakref`), with `__del__` (done 2026-11-28 with
     references that never expire, since no object is freed yet; they
     become real when Value release works);
-  - `__reduce_ex__` and `copyreg`;
-  - `__class__` assignment;
+  - `__reduce_ex__` and `copyreg` (done 2026-12-03: `object.__reduce_ex__`,
+    `__getstate__` and the builtin types' reduce methods as in CPython's C
+    code; CPython's `copy.py` and `copyreg.py` replace loup-python's
+    `copy`, and its `pickle.py`, `pickletools` and `shelve` run unmodified);
+  - `__class__` assignment (done 2026-12-03, with `__dict__` assignment
+    and `types.ModuleType` subclasses);
   - `sys._getframe` with frame and code objects that carry `f_back`,
     `f_globals`, `f_locals`, `f_lineno`, `f_code` and `co_*` (functions'
     `__code__`, with every `co_*` but the bytecode ones, done 2026-11-27);
@@ -247,17 +306,17 @@ Unlocks 89 modules (112 cumulative), including:
 | `_io` | `_pyio` first; a Loup accelerator later (done 2026-11-29: lib/_io.py is `_pyio` adapted, under CPython's own `io.py`) |
 | `_sre` | Loup: CPython's `re` compiles patterns to SRE opcodes, so this is an SRE engine (the existing `_regex` engine takes another format) |
 | `_collections` | Loup: `deque`, `defaultdict`, `_count_elements`, `_tuplegetter` (done in Python 2026-11-29, without `_tuplegetter`, which CPython's `collections` does without) |
-| `_functools` | Loup: `partial`, `reduce`, `cmp_to_key`, `_lru_cache_wrapper` |
+| `_functools` | Loup: `partial`, `reduce`, `cmp_to_key`, `_lru_cache_wrapper` (until then CPython's `functools` uses its pure-Python fallbacks: done 2026-12-03, lib/functools.py deleted) |
 | `itertools` | Loup (loup-python has a Python version to start from) |
-| `_operator`, `_abc`, `_warnings`, `_json`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` | CPython's pure-Python fallbacks |
+| `_operator`, `_abc`, `_warnings`, `_json`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` | CPython's pure-Python fallbacks (done 2026-12-03 for `operator`, `heapq`, `bisect` and `warnings`: their `lib/` copies are deleted; loup-python keeps its own `abc`, which imports faster; `_statistics` is a Loup extension after all, 2026-12-03: the fallback rounds differently from the C module, which CPython's compiler builds with fused multiply-adds). `_json` is done in Loup instead (`src/ext/json.loup`), and `lib/json/` is deleted: CPython's `json` runs over it |
 | `_codecs` and the `encodings` package | Loup: UTF-8, UTF-16, UTF-32, Latin-1, ASCII and charmap codecs; the CJK codecs wait for milestone 4 (done 2026-11-29 as `lib/_codecs.py` over the native str/bytes codecs, with CPython's `codecs.py` and the `encodings` modules that need nothing more; the other 8-bit tables wait for the library on disk) |
-| `_struct`, `binascii`, `_string`, `_stat`, `errno`, `atexit` | Loup (small); `errno` and `atexit` done in Python, and CPython's `stat` needs no `_stat` |
-| `unicodedata` | Loup, with tables generated from the Unicode database |
-| `math`, `_math_integer`, `cmath`, `time`, `_random` | Loup: extend the existing modules |
+| `_struct`, `binascii`, `_string`, `_stat`, `errno`, `atexit` | Loup (small); `errno`, `atexit`, `_struct` and `_string` done in Python (`_string` on 2026-12-03, under CPython's own `string`), and CPython's `stat` needs no `_stat`; `binascii` done 2026-12-03 as a Loup extension, src/ext/binascii.loup, because base64 and crc32 in Python ran 20 times slower than CPython |
+| `unicodedata` | Loup, with tables generated from the Unicode database (done 2026-12-03: `src/ext/unicodedata.loup` over `src/unicodedb.loup`, with tables `tools/gen_unicodedata.py` generates from CPython 3.15's own module; the lexer, `re` and `str` use them too) |
+| `math`, `_math_integer`, `cmath`, `time`, `_random` | Loup: extend the existing modules (done 2026-12-03 but for `time`: `_math_integer` shares `math`'s functions, `cmath` and `_random` are Loup extensions, and CPython's `random.py` runs unmodified, with `_sha2` in Loup for its str and bytes seeds) |
 | `_contextvars` | Loup (done 2026-11-29 in Python, lib/_contextvars.py, under CPython's own `contextvars.py`) |
-| `_thread`, `_signal` | Loup, single-threaded first (locks, `get_ident`, `signal` constants) |
+| `_thread`, `_signal` | Loup, single-threaded first (locks, `get_ident`, `signal` constants); `_thread` with OS threads and a GIL done 2026-12-03 (milestone 3) |
 | `posix` | Loup, the core first: `stat`, `open`, `read`, `write`, `close`, `scandir`, `environ`, `getcwd`, `urandom` (done 2026-11-29 without the descriptor calls: `lib/posix.py` over `_os`, which calls the C library through `src/posixnative.loup`; usersguide/loup-notes.md #25 and #26 say why) |
-| `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig` | Loup: shims and data tables |
+| `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig` | Loup: shims and data tables (`_imp` done 2026-12-03 in Python, lib/_imp.py, under importlib's machinery; `marshal` done 2026-12-03 in Python, lib/marshal.py, without code objects) |
 | `_ast`, `_tokenize` | Loup: CPython's node classes and token stream, on loup-python's own parser and lexer |
 
 Exit:
@@ -267,7 +326,12 @@ Exit:
   `typing`, `dataclasses`, `enum`, `datetime`, `decimal`, `fractions`,
   `statistics`, `string`, `textwrap`, `struct`, `base64`, `argparse` and
   `copy`;
-- the corresponding `lib/` copies are deleted.
+- the corresponding `lib/` copies are deleted (done 2026-12-03 for
+  `functools`, `enum`, `types`, `operator`, `heapq`, `bisect`, `string`,
+  `textwrap`, `warnings`, `weakref`, `struct`, `io` and `contextvars`;
+  `typing`, `dataclasses`, `collections`, `re`, `json`, `abc` and
+  `itertools` keep loup-python's copies, because CPython's import 5 to 15 ms
+  slower or need what loup-python lacks).
 
 ### Milestone 3: operating-system services
 
@@ -279,15 +343,20 @@ Unlocks 29 modules (141 cumulative): `subprocess`, `socket`, `selectors`,
 - **Loup:**
   - `posix` complete, including `fork` and `exec`, pipes, `waitpid` and
     `kill`;
-  - `fcntl`, `pwd`, `grp`, `termios`, `resource`, `syslog`, `mmap`;
+  - `fcntl`, `pwd`, `grp`, `termios`, `resource`, `syslog`, `mmap` (done
+    2026-12-03);
   - `select` (with `poll`, `kqueue` and `epoll`), `_socket`,
     `_posixsubprocess`, `_posixshmem`, `_multiprocessing`;
-  - `_signal` complete.
+  - `_signal` complete (done 2026-12-03 on Darwin).
 - **Fallbacks:** `_queue`, `_uuid`, `_asyncio`.
-- **Bound to the C library:** `readline`.
+- **Bound to the C library:** `readline` (for now a Python stand-in
+  without line editing, python-subset.md deviation 39).
 - **Threads.** `_thread` with OS threads and a GIL, as in CPython's default
   build. loup-extensions.md section 7 covers what this means for
-  extensions.
+  extensions. (Done 2026-12-03: `src/gil.loup`, `src/threads.loup` and
+  `lib/_thread.py`; CPython's `threading`, `queue`, `concurrent.futures`
+  and `asyncio.to_thread` run unmodified, natively; python-subset.md
+  deviation 19.)
 
 Exit: the modules marked 3 import; CPython's tests pass for `subprocess`,
 `socket`, `selectors`, `threading`, `pathlib`, `shutil`, `logging`,
@@ -320,13 +389,19 @@ Unlocks 11 modules (184 cumulative): `pdb`, `bdb`, `trace`, `profile`,
 `cProfile`, `dis`, `opcode`, `symtable`, `tracemalloc` and `faulthandler`.
 
 - **Tracing:** `sys.settrace`, `sys.setprofile` and `sys.monitoring` events
-  from both the VM and the tree walker.
-- **`_lsprof`, `_symtable`, `_tracemalloc`, `faulthandler`.**
+  from both the VM and the tree walker. (Done 2026-12-03: the trace and
+  profile functions run over `sys.monitoring`, and CPython's `bdb`, `pdb`,
+  `trace` and `profile` run unmodified; python-subset.md deviations 31 and
+  66 to 73.)
+- **`_lsprof`, `_symtable`, `_tracemalloc`, `faulthandler`.** (`_symtable` done 2026-12-03 in Python,
+  lib/_symtable.py, a port of Python/symtable.c under CPython's own `symtable`.)
 - **`dis`, `opcode` and `_opcode`** describe loup-python's own bytecode.
   CPython's opcode numbering is not a goal; this is documented as a
   deviation.
 - **`ast.parse`, `compile(..., PyCF_ONLY_AST)` and `tokenize`** give results
-  identical to CPython's for the whole library.
+  identical to CPython's for the whole library (`ast.parse`: done but for
+  the files that need NFKC identifiers, `\N{...}` escapes or lone
+  surrogates; see `tools/ast_diff.py`).
 
 Exit: the modules marked 5 import; CPython's tests pass for `pdb`, `bdb`,
 `trace`, `profile`, `ast` and `tokenize`.
@@ -339,7 +414,7 @@ Each C module is a Loup extension module unless it says otherwise. The
 | Milestone | Write in Loup | Bind a C library | Use CPython's fallback |
 |---|---|---|---|
 | 1 | `builtins`, `_weakref`, `_types`, `_typing` | | `_abc` |
-| 2 | `_sre`, `_collections`, `_functools`, `itertools`, `_codecs`, `_struct`, `binascii`, `unicodedata`, `_string`, `_stat`, `errno`, `atexit`, `math`, `_math_integer`, `cmath`, `time`, `_random`, `_contextvars`, `_thread` (single), `_signal` (basic), `posix` (core), `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig`, `_ast`, `_tokenize` | | `_io` (`_pyio`), `_operator`, `_warnings`, `_json`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` |
+| 2 | `_sre`, `_collections`, `_functools`, `itertools`, `_codecs`, `_struct`, `binascii`, `unicodedata`, `_string`, `_stat`, `errno`, `atexit`, `math`, `_math_integer`, `cmath`, `time`, `_random`, `_contextvars`, `_thread` (single), `_signal` (basic), `posix` (core), `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig`, `_ast`, `_tokenize`, `_json` (done) | | `_io` (`_pyio`), `_operator`, `_warnings`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` |
 | 3 | `posix` (full), `fcntl`, `pwd`, `grp`, `termios`, `resource`, `syslog`, `mmap`, `select`, `_socket`, `_posixsubprocess`, `_posixshmem`, `_multiprocessing`, `_thread` (threads), `_signal` (full), `_interpreters` | `readline` | `_queue`, `_uuid`, `_asyncio` |
 | 4 | `array`, `_csv`, `_multibytecodec`, the `_codecs_*` CJK modules | `zlib`, `_bz2`, `_lzma`, `_zstd`, `_ssl`, `_hashlib`, `_hmac`, `_sqlite3`, `pyexpat`, `_ctypes`, `_curses`, `_dbm` | `_zoneinfo`, `_elementtree` |
 | 5 | `_lsprof`, `_symtable`, `_tracemalloc`, `faulthandler`, `_suggestions` | | |
@@ -404,7 +479,7 @@ These are Loup toolchain issues the plan depends on (usersguide/loup-notes.md):
 | Cheaper allocation and counting | One `calloc` per enum value, atomic counts, an address registry (#19) | Speed (any time) |
 | Weak references in `host.native` | Specified (`weak`); to be verified | Milestone 1 (`_weakref`) |
 | `extern native` C bindings on the self-hosted toolchain | Specified; `libm` is linked this way | Milestones 3 and 4 |
-| OS threads, mutexes and thread-locals in `host.native` | Specified; to be verified | Milestone 3 |
+| OS threads, mutexes and thread-locals in `host.native` | Used through the C library (`pthread_create`, libdispatch semaphores); the GIL keeps Loup's plain reference counts consistent, since a reachable `Thread.spawn` would make every count atomic, and its 512 KiB stack is too small (loup-notes #32) | Milestone 3 (threads done 2026-12-03) |
 | `runtime.compile` | Specified, not implemented | Loading Loup extensions at run time (loup-extensions.md section 8) |
 | Hosted shared libraries (`loup build --lib shared`) | Refused on the self-hosted toolchain | Loading compiled Loup extensions at run time |
 | `loup-doc --format json` with parameter defaults and constructors | Missing both | The extension binding generator |

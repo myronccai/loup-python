@@ -7,7 +7,14 @@
 __all__ = ["ChainMap", "Counter", "OrderedDict", "UserDict", "UserList",
            "UserString", "defaultdict", "deque", "namedtuple"]
 
+import sys as _sys
+import _collections_abc
 from _collections import deque, defaultdict, _dict_body_repr
+
+# collections.abc is CPython's _collections_abc itself, as in CPython.
+_sys.modules["collections.abc"] = _collections_abc
+abc = _collections_abc
+_collections_abc.MutableSequence.register(deque)
 
 _KEYWORDS = frozenset([
     "False", "None", "True", "and", "as", "assert", "async", "await", "break",
@@ -112,6 +119,15 @@ class Counter(dict):
             :returns: The new counter.
         """
         result = type(self)(self)
+        return result
+
+    def __reduce__(self) -> tuple:
+        """
+            For pickle and copy: (cls, (dict(self),)), as CPython's.
+
+            :returns: The reduce tuple.
+        """
+        result = (type(self), (dict(self),))
         return result
 
     def __delitem__(self, elem: object) -> None:
@@ -246,6 +262,18 @@ class OrderedDict(dict):
         result = type(self)(self)
         return result
 
+    def __reduce__(self) -> tuple:
+        """
+            CPython's odict_reduce: (cls, (), state or None, None, iterator
+            over the items).
+
+            :returns: The reduce tuple.
+        """
+        import _reduce
+        state = _reduce.object_state(obj=self, hidden=())
+        result = (type(self), (), state, None, iter(self.items()))
+        return result
+
     def __reversed__(self):
         for key in list(reversed(list(self.keys()))):
             yield key
@@ -265,7 +293,7 @@ class OrderedDict(dict):
         return text
 
 
-class ChainMap:
+class ChainMap(_collections_abc.MutableMapping):
     """
         Groups several mappings into a single view; lookups search them in order
         and writes go to the first one.
@@ -396,8 +424,7 @@ _LAZY_NAMES = ("UserDict", "UserList", "UserString")
 def __getattr__(name: str) -> object:
     """
         Loads UserDict, UserList and UserString on first use, so that
-        importing collections does not load collections.abc (the classes
-        derive from its ABCs).
+        importing collections does not run collections._userclasses.
 
         :param name: The missing attribute.
 
@@ -490,11 +517,11 @@ def namedtuple(typename: str, field_names: object, *, rename: bool = False,
         result = tuple.__new__(cls, values)
         return result
 
-    def _replace(self: object, **kwds: object) -> object:
+    def _replace(self: object, /, **kwds: object) -> object:
         values = [kwds.pop(name, self[index]) for index, name in enumerate(field_tuple)]
         if len(kwds) > 0:
             err_msg = f"Got unexpected field names: {list(kwds)!r}"
-            raise ValueError(err_msg)
+            raise TypeError(err_msg)
         result = tuple.__new__(type(self), tuple(values))
         return result
 
@@ -519,6 +546,7 @@ def namedtuple(typename: str, field_names: object, *, rename: bool = False,
         "__new__": new_fn,
         "_make": classmethod(_make),
         "_replace": _replace,
+        "__replace__": _replace,
         "__repr__": __repr__,
         "_asdict": _asdict,
         "__getnewargs__": __getnewargs__,

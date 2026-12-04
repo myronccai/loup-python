@@ -1,25 +1,23 @@
-"""
-    loup-python's version of CPython's importlib.util: find_spec,
-    module_from_spec, spec_from_file_location, spec_from_loader,
-    resolve_name, decode_source, cache_from_source and source_from_cache,
-    over importlib.machinery (loup-python's own). Modules loup-python
-    imports have no __spec__, so find_spec makes one for a module already in
-    sys.modules from its __file__ and __path__.
-"""
+"""Utility code for constructing importers, etc."""
+from ._abc import Loader
+from ._bootstrap import module_from_spec
+from ._bootstrap import _resolve_name
+from ._bootstrap import spec_from_loader
+from ._bootstrap import _find_spec
+from ._bootstrap_external import MAGIC_NUMBER
+from ._bootstrap_external import cache_from_source
+from ._bootstrap_external import decode_source
+from ._bootstrap_external import source_from_cache
+from ._bootstrap_external import spec_from_file_location
 
+import _imp
 import sys
+import types
 
-from importlib.machinery import (ModuleSpec, SourceFileLoader, PathFinder, BuiltinImporter,
-                                 EmbeddedLoader, NamespaceLoader)
 
-__all__ = ["MAGIC_NUMBER", "cache_from_source", "decode_source", "find_spec", "module_from_spec",
-           "resolve_name", "source_from_cache", "spec_from_file_location", "spec_from_loader"]
-
-# CPython 3.15's: the cache files of loup-python are not .pyc files, but
-# tools that compare magic numbers see CPython's.
-MAGIC_NUMBER = b'R\x0e\r\n'
-
-_POPULATE = object()
+def source_hash(source_bytes):
+    "Return the hash of *source_bytes* as used in hash-based pyc files."
+    return _imp.source_hash(_imp.pyc_magic_number_token, source_bytes)
 
 
 def resolve_name(name, package):
@@ -34,44 +32,38 @@ def resolve_name(name, package):
         if character != '.':
             break
         level += 1
-    bits = package.rsplit('.', level - 1)
-    if len(bits) < level:
-        raise ImportError('attempted relative import beyond top-level package')
-    base = bits[0]
-    return f'{base}.{name[level:]}' if name[level:] else base
+    return _resolve_name(name[level:], package, level)
 
 
-def _spec_of_loaded(name, module):
+def _find_spec_from_path(name, path=None):
+    """Return the spec for the specified module.
+
+    First, sys.modules is checked to see if the module was already imported. If
+    so, then sys.modules[name].__spec__ is returned. If that happens to be
+    set to None, then ValueError is raised. If the module is not in
+    sys.modules, then sys.meta_path is searched for a suitable spec with the
+    value of 'path' given to the finders. None is returned if no spec could
+    be found.
+
+    Dotted names do not have their parent packages implicitly imported. You will
+    most likely need to explicitly import all parent packages in the proper
+    order for a submodule to get the correct spec.
+
     """
-        The spec of a module already imported: its __spec__, or one made from
-        its __file__ and __path__ (loup-python's modules have no __spec__).
-
-        :param name: The module name.
-        :param module: The module.
-
-        :returns: The spec.
-        :raises: ValueError
-    """
-    if "__spec__" in getattr(module, "__dict__", {}):
-        spec = module.__spec__
-        if spec is None:
-            raise ValueError(f'{name}.__spec__ is None')
-        return spec
-    filename = getattr(module, "__file__", None)
-    path = getattr(module, "__path__", None)
-    if name in sys.builtin_module_names and filename is None:
-        spec = ModuleSpec(name, BuiltinImporter, origin="built-in")
-        return spec
-    if isinstance(filename, str):
-        loader_class = EmbeddedLoader if filename.startswith("<lib>/") else SourceFileLoader
-        spec = ModuleSpec(name, loader_class(name, filename), origin=filename,
-                          is_package=path is not None)
-        spec.has_location = True
+    if name not in sys.modules:
+        return _find_spec(name, path)
     else:
-        spec = ModuleSpec(name, NamespaceLoader(name, path), is_package=path is not None)
-    if path is not None:
-        spec.submodule_search_locations = list(path)
-    return spec
+        module = sys.modules[name]
+        if module is None:
+            return None
+        try:
+            spec = module.__spec__
+        except AttributeError:
+            raise ValueError(f'{name}.__spec__ is not set') from None
+        else:
+            if spec is None:
+                raise ValueError(f'{name}.__spec__ is None')
+            return spec
 
 
 def find_spec(name, package=None):
@@ -92,213 +84,196 @@ def find_spec(name, package=None):
 
     """
     fullname = resolve_name(name, package) if name.startswith('.') else name
-    if fullname in sys.modules:
-        spec = _spec_of_loaded(fullname, sys.modules[fullname])
-        return spec
-    parent_path = None
-    if '.' in fullname:
+    if fullname not in sys.modules:
         parent_name = fullname.rpartition('.')[0]
-        parent = __import__(parent_name, fromlist=['__path__'])
-        try:
-            parent_path = parent.__path__
-        except AttributeError as e:
-            raise ModuleNotFoundError(
-                f"__path__ attribute not found on {parent_name!r} "
-                f"while trying to find {fullname!r}", name=fullname) from e
-    spec = PathFinder.find_spec(fullname, parent_path)
-    return spec
-
-
-def spec_from_loader(name, loader, *, origin=None, is_package=None):
-    """Return a module spec based on various loader methods."""
-    if origin is None:
-        origin = getattr(loader, '_ORIGIN', None)
-    if not origin and hasattr(loader, 'get_filename'):
-        if is_package is None:
-            return spec_from_file_location(name, loader=loader)
-        search = [] if is_package else None
-        return spec_from_file_location(name, loader=loader,
-                                       submodule_search_locations=search)
-    if is_package is None:
-        if hasattr(loader, 'is_package'):
+        if parent_name:
+            parent = __import__(parent_name, fromlist=['__path__'])
             try:
-                is_package = loader.is_package(name)
-            except ImportError:
-                is_package = None
+                parent_path = parent.__path__
+            except AttributeError as e:
+                raise ModuleNotFoundError(
+                    f"__path__ attribute not found on {parent_name!r} "
+                    f"while trying to find {fullname!r}", name=fullname) from e
         else:
-            is_package = False
-    return ModuleSpec(name, loader, origin=origin, is_package=is_package)
-
-
-def spec_from_file_location(name, location=None, *, loader=None,
-                            submodule_search_locations=_POPULATE):
-    """Return a module spec based on a file location.
-
-    To indicate that the module is a package, set
-    submodule_search_locations to a list of directory paths.  An
-    empty list is sufficient, though its not otherwise useful to the
-    import system.
-
-    The loader must take a spec as its only __init__() arg.
-
-    """
-    if location is None:
-        location = '<unknown>'
-        if hasattr(loader, 'get_filename'):
-            try:
-                location = loader.get_filename(name)
-            except ImportError:
-                pass
+            parent_path = None
+        return _find_spec(fullname, parent_path)
     else:
-        import os
-        location = os.fspath(location)
-    spec = ModuleSpec(name, loader, origin=location)
-    spec._set_fileattr = True
-    if loader is None:
-        if not str(location).endswith(".py"):
+        module = sys.modules[fullname]
+        if module is None:
             return None
-        loader = SourceFileLoader(name, location)
-        spec.loader = loader
-    if submodule_search_locations is _POPULATE:
-        if hasattr(loader, 'is_package'):
-            try:
-                is_package = loader.is_package(name)
-            except ImportError:
-                pass
-            else:
-                if is_package:
-                    spec.submodule_search_locations = []
-    else:
-        spec.submodule_search_locations = submodule_search_locations
-    if spec.submodule_search_locations == []:
-        if location:
-            dirname = location.rpartition("/")[0]
-            spec.submodule_search_locations.append(dirname)
-    return spec
+        try:
+            spec = module.__spec__
+        except AttributeError:
+            raise ValueError(f'{name}.__spec__ is not set') from None
+        else:
+            if spec is None:
+                raise ValueError(f'{name}.__spec__ is None')
+            return spec
 
 
-def module_from_spec(spec):
-    """Create a module based on the provided spec."""
-    module = None
-    if hasattr(spec.loader, 'create_module'):
-        module = spec.loader.create_module(spec)
-    elif hasattr(spec.loader, 'exec_module'):
-        raise ImportError('loaders that define exec_module() '
-                          'must also define create_module()')
-    if module is None:
-        module = type(sys)(spec.name)
-    try:
-        module.__name__ = spec.name
-        module.__loader__ = spec.loader
-        module.__package__ = spec.parent
-        module.__spec__ = spec
-        if spec.submodule_search_locations is not None:
-            module.__path__ = spec.submodule_search_locations
-        if spec.has_location:
-            module.__file__ = spec.origin
-    except AttributeError:
-        pass
-    return module
+# Normally we would use contextlib.contextmanager.  However, this module
+# is imported by runpy, which means we want to avoid any unnecessary
+# dependencies.  Thus we use a class.
 
+class _incompatible_extension_module_restrictions:
+    """A context manager that can temporarily skip the compatibility check.
 
-def decode_source(source_bytes):
-    """Decode bytes representing source code and return the string.
+    NOTE: This function is meant to accommodate an unusual case; one
+    which is likely to eventually go away.  There's is a pretty good
+    chance this is not what you were looking for.
 
-    Universal newline support is used in the decoding.
+    WARNING: Using this function to disable the check can lead to
+    unexpected behavior and even crashes.  It should only be used during
+    extension module development.
+
+    If "disable_check" is True then the compatibility check will not
+    happen while the context manager is active.  Otherwise the check
+    *will* happen.
+
+    Normally, extensions that do not support multiple interpreters
+    may not be imported in a subinterpreter.  That implies modules
+    that do not implement multi-phase init or that explicitly of out.
+
+    Likewise for modules import in a subinterpreter with its own GIL
+    when the extension does not support a per-interpreter GIL.  This
+    implies the module does not have a Py_mod_multiple_interpreters slot
+    set to Py_MOD_PER_INTERPRETER_GIL_SUPPORTED.
+
+    In both cases, this context manager may be used to temporarily
+    disable the check for compatible extension modules.
+
+    You can get the same effect as this function by implementing the
+    basic interface of multi-phase init (PEP 489) and lying about
+    support for multiple interpreters (or per-interpreter GIL).
     """
-    import io
-    encoding = _source_encoding(source_bytes)
-    if encoding == "utf-8-sig":
-        source_bytes = source_bytes[3:]
-        encoding = "utf-8"
-    newline_decoder = io.IncrementalNewlineDecoder(None, True)
-    return newline_decoder.decode(source_bytes.decode(encoding))
+
+    def __init__(self, *, disable_check):
+        self.disable_check = bool(disable_check)
+
+    def __enter__(self):
+        self.old = _imp._override_multi_interp_extensions_check(self.override)
+        return self
+
+    def __exit__(self, *args):
+        old = self.old
+        del self.old
+        _imp._override_multi_interp_extensions_check(old)
+
+    @property
+    def override(self):
+        return -1 if self.disable_check else 1
 
 
-def _source_encoding(source_bytes):
-    """
-        The encoding of Python source as tokenize.detect_encoding finds it
-        (PEP 263): a UTF-8 byte order mark, else a coding comment on the
-        first line, or on the second when the first is blank or a comment,
-        else UTF-8. (Not through tokenize, which the library on disk has.)
+class _LazyModule(types.ModuleType):
 
-        :param source_bytes: The source.
+    """A subclass of the module type which triggers loading upon attribute access."""
 
-        :returns: The encoding name ("utf-8-sig" for a byte order mark).
-    """
-    import re
-    if source_bytes.startswith(b"\xef\xbb\xbf"):
-        return "utf-8-sig"
-    cookie = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
-    lines = source_bytes.split(b"\n", 2)[:2]
-    for index, line in enumerate(lines):
-        match = cookie.match(line)
-        if match is not None:
-            return match.group(1).decode("ascii")
-        stripped = line.strip()
-        if index == 0 and stripped != b"" and not stripped.startswith(b"#"):
-            break
-    return "utf-8"
+    def __getattribute__(self, attr):
+        """Trigger the load of the module and return the attribute."""
+        __spec__ = object.__getattribute__(self, '__spec__')
+        loader_state = __spec__.loader_state
+        with loader_state['lock']:
+            # Only the first thread to get the lock should trigger the load
+            # and reset the module's class. The rest can now getattr().
+            if object.__getattribute__(self, '__class__') is _LazyModule:
+                __class__ = loader_state['__class__']
 
+                # Reentrant calls from the same thread must be allowed to proceed without
+                # triggering the load again.
+                # exec_module() and self-referential imports are the primary ways this can
+                # happen, but in any case we must return something to avoid deadlock.
+                if loader_state['is_loading']:
+                    return __class__.__getattribute__(self, attr)
+                loader_state['is_loading'] = True
 
-def cache_from_source(path, debug_override=None, *, optimization=None):
-    """Given the path to a .py file, return the path to its .pyc file.
+                __dict__ = __class__.__getattribute__(self, '__dict__')
 
-    The .py file does not need to exist; this simply returns the path to the
-    .pyc file calculated as if the .py file were imported.
+                # All module metadata must be gathered from __spec__ in order to avoid
+                # using mutated values.
+                # Get the original name to make sure no object substitution occurred
+                # in sys.modules.
+                original_name = __spec__.name
+                # Figure out exactly what attributes were mutated between the creation
+                # of the module and now.
+                attrs_then = loader_state['__dict__']
+                attrs_now = __dict__
+                attrs_updated = {}
+                for key, value in attrs_now.items():
+                    # Code that set an attribute may have kept a reference to the
+                    # assigned object, making identity more important than equality.
+                    if key not in attrs_then:
+                        attrs_updated[key] = value
+                    elif id(attrs_now[key]) != id(attrs_then[key]):
+                        attrs_updated[key] = value
+                __spec__.loader.exec_module(self)
+                # If exec_module() was used directly there is no guarantee the module
+                # object was put into sys.modules.
+                if original_name in sys.modules:
+                    if id(self) != id(sys.modules[original_name]):
+                        raise ValueError(f"module object for {original_name!r} "
+                                          "substituted in sys.modules during a lazy "
+                                          "load")
+                # Update after loading since that's what would happen in an eager
+                # loading situation.
+                __dict__.update(attrs_updated)
+                # Finally, stop triggering this method, if the module did not
+                # already update its own __class__.
+                if isinstance(self, _LazyModule):
+                    object.__setattr__(self, '__class__', __class__)
 
-    loup-python writes no .pyc files; this gives the path CPython would use,
-    with loup-python's cache tag.
-    """
-    import os
-    path = os.fspath(path)
-    head, _, tail = path.rpartition('/')
-    base, sep, rest = tail.rpartition('.')
-    tag = sys.implementation.cache_tag
-    if tag is None:
-        raise NotImplementedError('sys.implementation.cache_tag is None')
-    almost_filename = ''.join([(base if base else rest), sep, tag])
-    if optimization is None:
-        optimization = '' if sys.flags.optimize == 0 else sys.flags.optimize
-    optimization = str(optimization)
-    if optimization != '':
-        if not optimization.isalnum():
-            raise ValueError(f'{optimization!r} is not alphanumeric')
-        almost_filename = f'{almost_filename}.opt-{optimization}'
-    filename = almost_filename + BYTECODE_SUFFIX
-    if sys.pycache_prefix is not None:
-        return os.path.join(sys.pycache_prefix, head.lstrip('/'), filename)
-    return (head + '/' if head else '') + '__pycache__/' + filename
+        return getattr(self, attr)
 
-
-def source_from_cache(path):
-    """Given the path to a .pyc. file, return the path to its .py file.
-
-    The .pyc file does not need to exist; this simply returns the path to
-    the .py file calculated to correspond to the .pyc file.  If path does
-    not conform to PEP 3147/488 format, ValueError will be raised. If
-    sys.implementation.cache_tag is None then NotImplementedError is raised.
-    """
-    import os
-    path = os.fspath(path)
-    head, pycache_filename = os.path.split(path)
-    head, pycache = os.path.split(head)
-    if pycache != '__pycache__':
-        raise ValueError(f'__pycache__ not bottom-level directory in {path!r}')
-    dot_count = pycache_filename.count('.')
-    if dot_count not in {2, 3}:
-        raise ValueError(f'expected only 2 or 3 dots in {pycache_filename!r}')
-    elif dot_count == 3:
-        optimization = pycache_filename.rsplit('.', 2)[-2]
-        if not optimization.startswith('opt-'):
-            raise ValueError("optimization portion of filename does not start "
-                             f"with 'opt-'")
-        opt_level = optimization[len('opt-'):]
-        if not opt_level.isalnum():
-            raise ValueError(f"optimization level {optimization!r} is not an "
-                             "alphanumeric value")
-    base_filename = pycache_filename.partition('.')[0]
-    return os.path.join(head, base_filename + '.py')
+    def __delattr__(self, attr):
+        """Trigger the load and then perform the deletion."""
+        # To trigger the load and raise an exception if the attribute
+        # doesn't exist.
+        self.__getattribute__(attr)
+        delattr(self, attr)
 
 
-BYTECODE_SUFFIX = '.pyc'
+class LazyLoader(Loader):
+
+    """A loader that creates a module which defers loading until attribute access."""
+
+    @staticmethod
+    def __check_eager_loader(loader):
+        if not hasattr(loader, 'exec_module'):
+            raise TypeError('loader must define exec_module()')
+
+    @classmethod
+    def factory(cls, loader):
+        """Construct a callable which returns the eager loader made lazy."""
+        cls.__check_eager_loader(loader)
+        return lambda *args, **kwargs: cls(loader(*args, **kwargs))
+
+    def __init__(self, loader):
+        self.__check_eager_loader(loader)
+        self.loader = loader
+
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module):
+        """Make the module load lazily."""
+        # Threading is only needed for lazy loading, and importlib.util can
+        # be pulled in at interpreter startup, so defer until needed.
+        import threading
+        module.__spec__.loader = self.loader
+        module.__loader__ = self.loader
+        # Don't need to worry about deep-copying as trying to set an attribute
+        # on an object would have triggered the load,
+        # e.g. ``module.__spec__.loader = None`` would trigger a load from
+        # trying to access module.__spec__.
+        loader_state = {}
+        loader_state['__dict__'] = module.__dict__.copy()
+        loader_state['__class__'] = module.__class__
+        loader_state['lock'] = threading.RLock()
+        loader_state['is_loading'] = False
+        module.__spec__.loader_state = loader_state
+        module.__class__ = _LazyModule
+
+
+__all__ = ['LazyLoader', 'Loader', 'MAGIC_NUMBER',
+           'cache_from_source', 'decode_source', 'find_spec',
+           'module_from_spec', 'resolve_name', 'source_from_cache',
+           'source_hash', 'spec_from_file_location', 'spec_from_loader']

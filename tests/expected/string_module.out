@@ -1,0 +1,55 @@
+'' -> []
+'plain' -> [('plain', None, None, None)]
+'a{0}b' -> [('a', '0', '', None), ('b', None, None, None)]
+'{}{}' -> [('', '', '', None), ('', '', '', None)]
+'{x!r:>10}' -> [('', 'x', '>10', 'r')]
+'{{literal}}' -> [('{', None, None, None), ('literal}', None, None, None)]
+'x{0.attr[key]:{w}.{p}f}y' -> [('x', '0.attr[key]', '{w}.{p}f', None), ('y', None, None, None)]
+'{!s}' -> [('', '', '', 's')]
+'{:}' -> [('', '', '', None)]
+'a}}b{{c' -> [('a}', None, None, None), ('b{', None, None, None), ('c', None, None, None)]
+'{0!r}' -> [('', '0', '', 'r')]
+'end{' !! ValueError Single '{' encountered in format string
+'}' !! ValueError Single '}' encountered in format string
+'{0!}' !! ValueError unmatched '{' in format spec
+'{0!rr}' !! ValueError expected ':' after conversion specifier
+'{0!r' !! ValueError unmatched '{' in format spec
+'{0:{1}' !! ValueError unmatched '{' in format spec
+'{a{b}' !! ValueError unexpected '{' in field name
+'{0[}' !! ValueError expected '}' before end of string
+'a{ }b' -> [('a', ' ', '', None), ('b', None, None, None)]
+'é{è}' -> [('é', 'è', '', None)]
+split '' -> ('', [])
+split '0' -> (0, [])
+split 'abc' -> ('abc', [])
+split '0.real' -> (0, [(True, 'real')])
+split 'a[0].b[key]' -> ('a', [(False, 0), (True, 'b'), (False, 'key')])
+split '12[3][x y]' -> (12, [(False, 3), (False, 'x y')])
+split 'a.b.c' -> ('a', [(True, 'b'), (True, 'c')])
+split 'a[' !! ValueError Missing ']' in format string
+split 'a]b' -> ('a]b', [])
+split 'a.' !! ValueError Empty attribute in format string
+split 'a[0]x' !! ValueError Only '.' or '[' may follow ']' in format field specifier
+split '007' -> (7, [])
+split '1111111111111111111111111' !! ValueError Too many decimal digits in format string
+parser(5) !! TypeError expected str, got int
+split(5) !! TypeError expected str, got int
+formatteriterator True ('a', '0', '', None) ('b', None, None, None)
+a-b-k
+  bar  |X   bar  |X
+     5      5
+     'x'      3.142
+12
+'{0}{}' ValueError cannot switch from manual field specification to automatic field numbering
+'{}{1}' ValueError cannot switch from automatic field numbering to manual field specification
+'{0!x}' ValueError Unknown conversion specifier x
+'{' ValueError Single '{' encountered in format string
+ABC <MISSING>    YZ
+tim likes pie; $5 ann likes ${what}; $5
+['who', 'what'] True
+KeyError 'what'
+ValueError Invalid placeholder in string: line 1, col 1
+Hello World A-B-C
+abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 0123456789abcdefABCDEF 01234567
+' \t\n\r\x0b\x0c' 100 !"#$%&'()*+,-./:;<=>?@[\]^_`{|}~
+--- exit 0

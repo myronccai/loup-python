@@ -69,6 +69,10 @@ def _run_exitfuncs() -> None:
         except SystemExit:
             pass
         except BaseException as exc:
-            print(f"Exception ignored in atexit callback {func!r}:", file=sys.stderr)
-            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            import _loup
+            # CPython calls the callbacks from C: no entry for this frame.
+            tb = exc.__traceback__
+            if tb is not None:
+                exc.__traceback__ = tb.tb_next
+            _loup.unraisable(exc, f"Exception ignored in atexit callback {func!r}")
     return

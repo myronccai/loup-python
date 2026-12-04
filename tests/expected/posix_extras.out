@@ -1,0 +1,138 @@
+['posix_spawn', 'posix_spawnp', 'wait3', 'wait4', 'waitid', 'nice', 'sendfile', 'chflags', 'lchflags', 'chown', 'lchown', 'fchown', 'statvfs', 'fstatvfs', 'forkpty', 'openpty', 'login_tty', 'lchmod', 'fchdir', 'getloadavg', 'mkfifo', 'mknod', 'major', 'minor', 'makedev', 'pathconf', 'fpathconf', 'ttyname', 'posix_openpt', 'grantpt', 'unlockpt', 'ptsname', 'getpriority', 'setpriority', 'statvfs_result', 'waitid_result', 'POSIX_SPAWN_OPEN', 'WEXITED', 'P_PID', 'P_ALL', 'PRIO_PROCESS', 'ST_RDONLY', 'CLD_EXITED']
+['sigwaitinfo', 'sigtimedwait', 'pipe2', 'posix_fallocate', 'fdatasync', 'getresuid', 'copy_file_range', 'memfd_create', 'eventfd', 'sched_param', 'POSIX_SPAWN_CLOSEFROM', 'statx', 'fchmodat']
+['access', 'chmod', 'chown', 'link', 'lstat', 'mkdir', 'mkfifo', 'mknod', 'open', 'readlink', 'rename', 'rmdir', 'stat', 'symlink', 'unlink', 'utime']
+['chdir', 'chmod', 'chown', 'listdir', 'pathconf', 'scandir', 'stat', 'statvfs', 'truncate', 'utime']
+['access', 'chflags', 'chmod', 'chown', 'link', 'stat', 'utime']
+['access']
+11 True
+a.txt b'a.txt'
+True True
+['b.txt', 'c.txt', 'link', 'sub']
+[('b.txt', 'b.txt', False, False), ('c.txt', 'c.txt', False, False), ('link', 'link', False, True), ('sub', 'sub', True, False)]
+True False True True
+0o600
+0o700
+2.0
+6500000000
+20.0 10.0
+chown other -> PermissionError [Errno 1] Operation not permitted: '<dir>/c.txt'
+chown missing -> FileNotFoundError [Errno 2] No such file or directory: '<dir>/zz'
+chown type -> TypeError uid should be integer, not str
+chown big -> OverflowError uid is less than minimum
+chown huge -> OverflowError uid is greater than maximum
+1
+chflags missing -> FileNotFoundError [Errno 2] No such file or directory: '<dir>/zz'
+True
+True
+mknod exists -> FileExistsError [Errno 17] File exists
+3 7
+['b.txt', 'c.txt', 'link', 'node']
+stat both -> ValueError stat: can't specify dir_fd without matching path
+stat fd nofollow -> ValueError stat: cannot use fd and follow_symlinks together
+dir_fd type -> TypeError argument should be integer or None, not str
+dir_fd float -> TypeError argument should be integer or None, not float
+missing at -> FileNotFoundError [Errno 2] No such file or directory: 'zz'
+rename missing -> FileNotFoundError [Errno 2] No such file or directory: 'zz' -> 'yy'
+lstat fd -> TypeError lstat: path should be string, bytes or os.PathLike, not int
+True
+True
+statvfs_result 10 True 255 11 True
+255 255 os.statvfs_result(f_bsize=0, f_frsize=1, f_blocks=2, f_bfree=3, f_bavail=4, f_files=5, f_ffree=6, f_favail=7, f_flag=8, f_namemax=9)
+statvfs missing -> FileNotFoundError [Errno 2] No such file or directory: '/nonexistent/x'
+255 255 255
+pathconf bad -> ValueError unrecognized configuration name
+['PC_ALLOC_SIZE_MIN', 'PC_ASYNC_IO', 'PC_CHOWN_RESTRICTED', 'PC_FILESIZEBITS']
+3 True
+True
+setpriority -> None
+True 3 struct_rusage True
+waitid_result True 4 True 20 5
+(0, 0) None
+True 5
+wait4 none -> ChildProcessError [Errno 10] No child processes
+waitid none -> ChildProcessError [Errno 10] No child processes
+5 b'hello'
+4 b'H::T'
+sendfile negative -> ValueError count cannot be negative
+True True False False
+b'hi\n'
+b'child True\n' False
+True False
+b'spawned bar\n'
+7
+0
+b'hello world' 0
+spawn missing -> FileNotFoundError [Errno 2] No such file or directory: '/nonexistent'
+spawn argv -> TypeError posix_spawn: argv must be a tuple or list
+spawn empty -> ValueError posix_spawn: argv must not be empty
+spawn env -> TypeError posix_spawn: environment must be a mapping object or None
+spawn actions -> TypeError Unknown file_actions identifier
+spawn actions2 -> TypeError A close file_action tuple must have 2 elements
+spawn actions3 -> TypeError file_actions must be a sequence or None
+spawn sched -> NotImplementedError The scheduler option is not supported in this system.
+spawn sigmask -> ValueError signal number 0 out of range [1; 31]
+True [0, 1, 2]
+16 1 2 0 3 /dev/tty
+/usr/bin:/bin:/usr/sbin:/sbin 16384 True
+sysconf name -> ValueError unrecognized configuration name
+sysconf type -> TypeError configuration names must be strings or integers
+confstr 9999 -> OSError [Errno 22] Invalid argument
+getgrouplist bytes -> TypeError getgrouplist() argument 1 must be str, not bytes
+setreuid -> None
+seteuid -> None
+readv read-only -> BufferError Object is not writable.
+True
+6
+6 bytearray(b'abc') bytearray(b'de') bytearray(b'f\x00\x00\x00')
+11
+13 bytearray(b'\x00\x00he') bytearray(b'llo world\x00')
+True True True
+listdir locked -> PermissionError [Errno 13] Permission denied: '<dir>/locked'
+scandir locked -> PermissionError [Errno 13] Permission denied: '<dir>/locked'
+[] ['PermissionError']
+True True
+True
+realpath loop -> OSError [Errno 62] Too many levels of symbolic links: '<dir>/loop1'
+realpath missing -> FileNotFoundError [Errno 2] No such file or directory: '<dir>/missing'
+True
+realpath all but last -> FileNotFoundError [Errno 2] No such file or directory: '<dir>/missing'
+b'/private/tmp' /private/tmp os.path.ALLOW_MISSING os.path.ALL_BUT_LAST
+True False False
+False True
+True False False True
+major(-2,) -> OverflowError can't convert negative int to unsigned
+major(-1,) -> (255, 16777215)
+major(4294967296,) -> OverflowError Python int too large to convert to C dev_t
+major(305419896,) -> (18, 3430008)
+makedev(256, 0) -> 0
+makedev(-1, -1) -> -1
+makedev(255, 16777215) -> -1
+makedev(1, 2) -> 16777218
+makedev(-2, 0) -> OverflowError can't convert negative int to unsigned
+makedev(0, 4294967296) -> OverflowError Python int too large to convert to C dev_t
+-1
+putenv('F\x00V', 'c') -> ValueError embedded null byte
+putenv('F', 'o\x00V') -> ValueError embedded null byte
+putenv('F=O', 'l') -> ValueError illegal environment variable name
+putenv(b'F\x00V', b'c') -> ValueError embedded null byte
+putenv('', 'x') -> OSError [Errno 22] Invalid argument
+putenv(1, 'x') -> TypeError expected str, bytes or os.PathLike object, not int
+unsetenv('F\x00V') -> ValueError embedded null byte
+unsetenv('F=O') -> OSError [Errno 22] Invalid argument
+unsetenv('') -> OSError [Errno 22] Invalid argument
+False
+register_at_fork() -> TypeError At least one argument is required.
+register_at_fork(None) -> TypeError 'before' must be callable, not NoneType
+stat(1.5) -> TypeError stat: path should be string, bytes, os.PathLike or integer, not float
+chmod(1.5) -> TypeError chmod: path should be string, bytes, os.PathLike or integer, not float
+listdir(1.5) -> TypeError listdir: path should be string, bytes, os.PathLike, integer or None, not float
+stat NUL -> ValueError stat: embedded null character in path
+mkdir NUL -> ValueError mkdir: embedded null character in path
+rmdir NUL -> ValueError rmdir: embedded null character in path
+unlink bytes -> FileNotFoundError [Errno 2] No such file or directory: b'<dir>/missing'
+0o700
+stat dir_fd=False -> NotADirectoryError [Errno 20] Not a directory: 'nonexisting'
+[('RuntimeWarning', 'bool is used as a file descriptor')]
+<built-in function posix_spawn> True
+False
+--- exit 0

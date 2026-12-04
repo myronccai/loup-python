@@ -1,0 +1,51 @@
+6.85 5.5 1 4.389618434442793 19.26875 3.926194085880116
+6.85 5.679044733907183 4.701431982390907 3 5
+[2.75, 5.5, 8.25] ['b', 'd', 'f']
+1/2 0.625 3.7
+0.691462461274013 0.19947114020071635 7.563103131089202 11.180464612335626 -6.9956140300153695 5.0 2.0 NormalDist(mu=8.0, sigma=2.0) NormalDist(mu=10.0, sigma=4.0)
+NormalDist(mu=2.5, sigma=1.2909944487358056) 0.6099343398789443 [3.651020499607837, 5.0, 6.348979500392163]
+0.9647638212377322 0.5 LinearRegression(slope=2.2, intercept=-0.5)
+0.23063073143247495 [0.35692707086842007, -1.9597799949641361, -0.5976722624865992]
+StatisticsError mean requires at least one data point
+StatisticsError p must be in the range 0.0 < p < 1.0
+-0.048801025416081556
+ValueError inv_cdf undefined for these parameters
+ValueError inv_cdf undefined for these parameters
+TypeError _normal_dist_inv_cdf expected 3 arguments, got 4
+TypeError must be real number, not str
+True
+True hello
+True b'abc'
+True
+b'xyz'
+False
+True
+8 Random
+False
+True False
+['.']
+False
+True True
+-- base64 and quopri
+b'aGVsbG8=' b'hello' b'-_8='
+b'NBSWY3DP' b'hello' b'D1KG===='
+b'6869' b'hi' b'Xk~0{Zv' b'BOu!rDZ'
+b'xK#0@zV' b'hello'
+b'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4\nOTo7\n' b'abc'
+b'caf=C3=A9 =3D ok\n' b'caf\xc3\xa9 = ok\n'
+Error Incorrect padding
+-- functools.singledispatchmethod (statistics uses it), listdir errors
+int str obj int ('clsint', 'A') ('cls', 'A') ('clsint', 'A')
+<single dispatch method descriptor A.f> f <bound single dispatch method A.f of <__
+PermissionError 13
+PermissionError 13
+-- what statistics' tests and doctests rely on
+1/3|Decimal('2.50')|5 x=Fraction(-1, 2)
+False True True
+10 10 10
+5e-324 5e-324 48.0
+-- doctest: 'single' mode and sys.displayhook
+None True
+9
+4
+--- exit 0

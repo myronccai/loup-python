@@ -1,0 +1,10 @@
+C (1+2j) (3+4j) (5+0j)
+F [1, 2] F()
+(1+2j) [1, 2] F
+[3] 9
+True True Proxy
+255 7 I
+ab 3
+tuple expected at most 1 argument, got 2
+(1+2j)
+--- exit 0

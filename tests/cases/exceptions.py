@@ -182,3 +182,42 @@ for args, kwargs in [((1,), {}), ((1, 2, 3), {}), ((1, 2), {"c": 3, "d": 4}), ((
         print(kw(*args, **kwargs))
     except TypeError as e:
         print("TypeError:", e)
+
+
+# Exception fields are members: deleting one leaves None (a numeric one
+# cannot be deleted), and args takes any iterable.
+member_cases = [(SyntaxError, ('m',), n) for n in ['msg', 'filename', 'lineno', 'offset', 'end_lineno', 'end_offset', 'text', 'print_file_and_line', '_metadata']]
+member_cases += [(ImportError, ('m',), n) for n in ['msg', 'name', 'path', 'name_from']]
+member_cases += [(SystemExit, (1,), 'code'), (StopIteration, (), 'value'), (NameError, ('m',), 'name'),
+          (AttributeError, ('m',), 'name'), (AttributeError, ('m',), 'obj'),
+          (UnicodeDecodeError, ('utf-8', b'\xff', 0, 1, 'r'), 'reason'),
+          (UnicodeDecodeError, ('utf-8', b'\xff', 0, 1, 'r'), 'start'),
+          (StopAsyncIteration, (), 'value'), (KeyError, (), 'args')]
+member_cases += [(OSError, (2, 'm'), n) for n in ['errno', 'strerror', 'filename', 'filename2', 'characters_written']]
+for cls, cargs, name in member_cases:
+    e = cls(*cargs)
+    before = getattr(e, name, "MISSING")
+    try:
+        setattr(e, name, 42)
+        mid = getattr(e, name)
+        delattr(e, name)
+        after = getattr(e, name, "MISSING")
+    except Exception as ex:
+        after = f"{type(ex).__name__}: {ex}"
+        mid = None
+    try:
+        delattr(e, name)
+        again = getattr(e, name, "MISSING")
+    except Exception as ex:
+        again = f"{type(ex).__name__}: {ex}"
+    print(cls.__name__, name, repr(before), mid, repr(after), repr(again))
+
+
+class SubSyntaxError(SyntaxError):
+    pass
+
+
+se = SubSyntaxError("x")
+se.msg = 3
+del se.msg
+print("sub", se.msg)

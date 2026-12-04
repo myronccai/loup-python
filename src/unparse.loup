@@ -1,0 +1,540 @@
+@mode(host.native)
+
+## The text of an expression as CPython writes it for a postponed
+## annotation (PEP 563, `from __future__ import annotations`): a port of
+## the expression part of CPython's Python/ast_unparse.c (see NOTICE), over
+## loup-python's own syntax tree. The text is not the source text: spacing
+## and parentheses are normalized the way CPython does it.
+
+from ast import (Expr, Arg, DictItem, CompFor, Param, Stmt, FuncDef,
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW, OP_LSHIFT,
+    OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
+    UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT,
+    CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
+    COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN,
+    PARAM_NORMAL, PARAM_STAR, PARAM_KWONLY, PARAM_DSTAR);
+from strutil import (floatRepr, strRepr);
+from bytesutil import (bytesRepr);
+from bigint import (bigFromDigits, bigToString);
+
+# The precedence levels of ast_unparse.c.
+const PR_TUPLE: int = 0;
+const PR_TEST: int = 1;
+const PR_OR: int = 2;
+const PR_AND: int = 3;
+const PR_NOT: int = 4;
+const PR_CMP: int = 5;
+const PR_EXPR: int = 6;
+const PR_BOR: int = 6;
+const PR_BXOR: int = 7;
+const PR_BAND: int = 8;
+const PR_SHIFT: int = 9;
+const PR_ARITH: int = 10;
+const PR_TERM: int = 11;
+const PR_FACTOR: int = 12;
+const PR_POWER: int = 13;
+const PR_AWAIT: int = 14;
+const PR_ATOM: int = 15;
+
+## The text of an annotation (CPython's _PyAST_ExprAsUnicode).
+pub func unparseAnnotation(e: Expr): string {
+    return unparseAt(e, PR_TEST);
+}
+
+func paren(s: string, wrap: bool): string {
+    return if (wrap) { i"({$ s $})" } else { s };
+}
+
+## repr() of a float, with an infinity written as an overflowing literal.
+func floatText(f: float): string {
+    let r = floatRepr(f);
+    return r.replace("inf", "1e309");
+}
+
+## repr() of complex(0, f).
+func imagText(f: float): string {
+    var r = floatRepr(f);
+    if (r.endsWith(".0")) {
+        r = r.slice(0, r.len() - 2);
+    }
+    return r.replace("inf", "1e309") + "j";
+}
+
+func bigText(text: string): string {
+    if (text.startsWith("0x") or text.startsWith("0X")) {
+        return bigToString(bigFromDigits(text.slice(2), 16));
+    }
+    if (text.startsWith("0o") or text.startsWith("0O")) {
+        return bigToString(bigFromDigits(text.slice(2), 8));
+    }
+    if (text.startsWith("0b") or text.startsWith("0B")) {
+        return bigToString(bigFromDigits(text.slice(2), 2));
+    }
+    return text.replace("_", "");
+}
+
+func binOpText(op: int): (string, int) {
+    if (op == OP_ADD) { return (" + ", PR_ARITH); }
+    if (op == OP_SUB) { return (" - ", PR_ARITH); }
+    if (op == OP_MUL) { return (" * ", PR_TERM); }
+    if (op == OP_MATMUL) { return (" @ ", PR_TERM); }
+    if (op == OP_DIV) { return (" / ", PR_TERM); }
+    if (op == OP_MOD) { return (" % ", PR_TERM); }
+    if (op == OP_FLOORDIV) { return (" // ", PR_TERM); }
+    if (op == OP_LSHIFT) { return (" << ", PR_SHIFT); }
+    if (op == OP_RSHIFT) { return (" >> ", PR_SHIFT); }
+    if (op == OP_BITOR) { return (" | ", PR_BOR); }
+    if (op == OP_BITXOR) { return (" ^ ", PR_BXOR); }
+    if (op == OP_BITAND) { return (" & ", PR_BAND); }
+    return (" ** ", PR_POWER);
+}
+
+func cmpText(op: int): string {
+    if (op == CMP_EQ) { return " == "; }
+    if (op == CMP_NE) { return " != "; }
+    if (op == CMP_LT) { return " < "; }
+    if (op == CMP_LE) { return " <= "; }
+    if (op == CMP_GT) { return " > "; }
+    if (op == CMP_GE) { return " >= "; }
+    if (op == CMP_IN) { return " in "; }
+    if (op == CMP_NOTIN) { return " not in "; }
+    if (op == CMP_IS) { return " is "; }
+    return " is not ";
+}
+
+func joinAt(xs: list[Expr], level: int): string {
+    var out: list[string] = [];
+    for (x in xs) {
+        out.push(unparseAt(x, level));
+    }
+    return out.join(", ");
+}
+
+func unaryText(op: int, operand: string, level: int): string {
+    if (op == UOP_NOT) {
+        return paren("not " + operand, level > PR_NOT);
+    }
+    let sym = if (op == UOP_INVERT) { "~" } else if (op == UOP_POS) { "+" } else { "-" };
+    return paren(sym + operand, level > PR_FACTOR);
+}
+
+func compsText(gens: list[CompFor]): string {
+    var out: list[string] = [];
+    for (g in gens) {
+        match g {
+            CompFor.For(t, it, ifs) => {
+                out.push(" for " + unparseAt(t, PR_TUPLE) + " in " + unparseAt(it, PR_TEST + 1));
+                for (c in ifs) {
+                    out.push(" if " + unparseAt(c, PR_TEST + 1));
+                }
+            },
+            CompFor.AsyncFor(t, it, ifs) => {
+                out.push(" async for " + unparseAt(t, PR_TUPLE) + " in " + unparseAt(it, PR_TEST + 1));
+                for (c in ifs) {
+                    out.push(" if " + unparseAt(c, PR_TEST + 1));
+                }
+            },
+        }
+    }
+    return out.join("");
+}
+
+func compText(kind: int, elt: Expr, value: Option[Expr], gens: list[CompFor]): string {
+    let tail = compsText(gens);
+    if (kind == COMP_DICT) {
+        match value {
+            Some(v) => { return "{" + unparseAt(elt, PR_TEST) + ": " + unparseAt(v, PR_TEST) + tail + "}"; },
+            None => { return "{**" + unparseAt(elt, PR_EXPR) + tail + "}"; },
+        }
+    }
+    let body = unparseAt(elt, PR_TEST) + tail;
+    if (kind == COMP_LIST) {
+        return "[" + body + "]";
+    }
+    if (kind == COMP_SET) {
+        return "{" + body + "}";
+    }
+    return "(" + body + ")";
+}
+
+func isGenExp(e: Expr): bool {
+    match e {
+        Expr.Comp(kind, _, _, _, _) => { return kind == COMP_GEN; },
+        _ => { return false; },
+    }
+}
+
+func callText(callee: Expr, args: list[Arg]): string {
+    let head = unparseAt(callee, PR_ATOM);
+    # CPython keeps positional arguments and keywords apart.
+    var pos: list[string] = [];
+    var kws: list[string] = [];
+    var lone: list[Expr] = [];
+    for (a in args) {
+        match a {
+            Arg.Pos(x) => {
+                pos.push(unparseAt(x, PR_TEST));
+                lone.push(x);
+            },
+            Arg.Star(x) => { pos.push("*" + unparseAt(x, PR_EXPR)); },
+            Arg.Kw(name, x) => { kws.push(name + "=" + unparseAt(x, PR_TEST)); },
+            Arg.DStar(x) => { kws.push("**" + unparseAt(x, PR_TEST)); },
+        }
+    }
+    if (args.len() == 1 and lone.len() == 1 and isGenExp(lone[0])) {
+        return head + unparseAt(lone[0], PR_TEST);
+    }
+    var all: list[string] = pos;
+    for (k in kws) {
+        all.push(k);
+    }
+    return head + "(" + all.join(", ") + ")";
+}
+
+func lambdaText(fd: FuncDef, level: int): string {
+    var nPos = 0;
+    for (p in fd.params) {
+        match p {
+            Param.P(_, _, kind) => {
+                if (kind == PARAM_NORMAL) {
+                    nPos += 1;
+                }
+            },
+        }
+    }
+    var out: list[string] = [if (nPos > 0) { "lambda " } else { "lambda" }];
+    var first = true;
+    var i = 0;
+    var star = "";
+    var hasStar = false;
+    var kwonly: list[string] = [];
+    var dstar = "";
+    for (p in fd.params) {
+        match p {
+            Param.P(name, dflt, kind) => {
+                var text = name;
+                match dflt {
+                    Some(d) => { text = text + "=" + unparseAt(d, PR_TEST); },
+                    None => {},
+                }
+                if (kind == PARAM_NORMAL) {
+                    if (!first) {
+                        out.push(", ");
+                    }
+                    first = false;
+                    out.push(text);
+                    i += 1;
+                    if (fd.posOnly > 0 and i == fd.posOnly) {
+                        out.push(", /");
+                    }
+                } else if (kind == PARAM_STAR) {
+                    star = name;
+                    hasStar = true;
+                } else if (kind == PARAM_KWONLY) {
+                    kwonly.push(text);
+                } else {
+                    dstar = name;
+                }
+            },
+        }
+    }
+    if (hasStar or kwonly.len() > 0) {
+        if (!first) {
+            out.push(", ");
+        }
+        first = false;
+        out.push("*" + star);
+    }
+    for (k in kwonly) {
+        out.push(", " + k);
+    }
+    if (dstar != "") {
+        if (!first) {
+            out.push(", ");
+        }
+        out.push("**" + dstar);
+    }
+    out.push(": ");
+    var body = "";
+    if (fd.body.len() > 0) {
+        match fd.body[0] {
+            Stmt.Return(v, _) => {
+                match v {
+                    Some(x) => { body = unparseAt(x, PR_TEST); },
+                    None => { body = "None"; },
+                }
+            },
+            Stmt.ExprS(x, _) => { body = unparseAt(x, PR_TEST); },
+            _ => {},
+        }
+    }
+    out.push(body);
+    return paren(out.join(""), level > PR_TEST);
+}
+
+func escapeBraces(s: string): string {
+    return s.replace("{", "{{").replace("}", "}}");
+}
+
+## A replacement field of an f-string: {value!conv:spec}.
+func fieldText(value: string, conv: string, spec: Option[Expr]): string {
+    var out: list[string] = [if (value.startsWith("{")) { "{ " } else { "{" }, value];
+    if (conv != "") {
+        out.push("!" + conv);
+    }
+    match spec {
+        Some(sp) => { out.push(":" + specText(sp)); },
+        None => {},
+    }
+    out.push("}");
+    return out.join("");
+}
+
+func specText(sp: Expr): string {
+    match sp {
+        Expr.StrLit(s) => { return escapeBraces(s); },
+        Expr.FString(parts) => { return fstringBody(parts); },
+        Expr.Formatted(v, conv, spec) => { return fieldText(unparseAt(v, PR_TEST + 1), conv, spec); },
+        _ => { return fieldText(unparseAt(sp, PR_TEST + 1), "", None); },
+    }
+}
+
+func fstringBody(parts: list[Expr]): string {
+    var out: list[string] = [];
+    for (p in parts) {
+        match p {
+            Expr.StrLit(s) => { out.push(escapeBraces(s)); },
+            Expr.Formatted(v, conv, spec) => { out.push(fieldText(unparseAt(v, PR_TEST + 1), conv, spec)); },
+            Expr.FString(inner) => { out.push(fstringBody(inner)); },
+            _ => { out.push(fieldText(unparseAt(p, PR_TEST + 1), "", None)); },
+        }
+    }
+    return out.join("");
+}
+
+func tupleItems(e: Expr): list[Expr] {
+    match e {
+        Expr.TupleLit(xs) => { return xs; },
+        _ => { return []; },
+    }
+}
+
+func strOfLit(e: Expr): string {
+    match e {
+        Expr.StrLit(s) => { return s; },
+        _ => { return ""; },
+    }
+}
+
+## A t-string: the parser makes `.templatelib._make(strings, values,
+## expressions, conversions, specs)` of it; the expressions are the source
+## text of each interpolation, which CPython writes as it is.
+func templateText(args: list[Arg]): string {
+    var groups: list[list[Expr]] = [];
+    for (a in args) {
+        match a {
+            Arg.Pos(x) => { groups.push(tupleItems(x)); },
+            _ => {},
+        }
+    }
+    if (groups.len() != 5) {
+        return "t''";
+    }
+    let strings = groups[0];
+    let exprs = groups[2];
+    let convs = groups[3];
+    let specs = groups[4];
+    var out: list[string] = [];
+    var k = 0;
+    while (k < strings.len()) {
+        out.push(escapeBraces(strOfLit(strings[k])));
+        if (k < exprs.len()) {
+            let conv = strOfLit(convs[k]);
+            var spec: Option[Expr] = None;
+            match specs[k] {
+                Expr.StrLit(s) => {
+                    if (s != "") {
+                        spec = Some(specs[k]);
+                    }
+                },
+                _ => { spec = Some(specs[k]); },
+            }
+            out.push(fieldText(strOfLit(exprs[k]), conv, spec));
+        }
+        k += 1;
+    }
+    return "t" + strRepr(out.join(""));
+}
+
+## The hooks the parser calls through a name no program can write
+## (`.typing._unpack(x)` for `*x`, `.templatelib._make(...)` for a
+## t-string), or "" for any other call.
+func hookName(callee: Expr): string {
+    match callee {
+        Expr.Attribute(obj, name, _) => {
+            match obj {
+                Expr.Name(id, _) => {
+                    if (id == ".typing" or id == ".templatelib") {
+                        return id + "." + name;
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return "";
+}
+
+func unparseAt(e: Expr, level: int): string {
+    match e {
+        Expr.Name(id, _) => { return id; },
+        Expr.IntLit(v) => {
+            if (v < 0) {
+                return unaryText(UOP_NEG, str(0 - v), level);
+            }
+            return str(v);
+        },
+        Expr.BigLit(digits) => { return bigText(digits); },
+        Expr.FloatLit(f) => {
+            let r = floatText(f);
+            if (r.startsWith("-")) {
+                return unaryText(UOP_NEG, r.slice(1), level);
+            }
+            return r;
+        },
+        Expr.ImagLit(f) => { return imagText(f); },
+        Expr.StrLit(s) => { return strRepr(s); },
+        Expr.BytesLit(s) => { return bytesRepr(s); },
+        Expr.NoneLit => { return "None"; },
+        Expr.TrueLit => { return "True"; },
+        Expr.FalseLit => { return "False"; },
+        Expr.EllipsisLit => { return "..."; },
+        Expr.BinOp(op, l, r, _) => {
+            let (sym, pr) = binOpText(op);
+            let rassoc = if (op == OP_POW) { 1 } else { 0 };
+            let text = unparseAt(l, pr + rassoc) + sym + unparseAt(r, pr + 1 - rassoc);
+            return paren(text, level > pr);
+        },
+        Expr.UnaryOp(op, x, _) => {
+            let pr = if (op == UOP_NOT) { PR_NOT } else { PR_FACTOR };
+            return unaryText(op, unparseAt(x, pr), level);
+        },
+        Expr.BoolOp(isAnd, xs) => {
+            let pr = if (isAnd) { PR_AND } else { PR_OR };
+            var out: list[string] = [];
+            for (x in xs) {
+                out.push(unparseAt(x, pr + 1));
+            }
+            return paren(out.join(if (isAnd) { " and " } else { " or " }), level > pr);
+        },
+        Expr.Compare(l, ops, rs, _) => {
+            var out: list[string] = [unparseAt(l, PR_CMP + 1)];
+            var k = 0;
+            while (k < ops.len() and k < rs.len()) {
+                out.push(cmpText(ops[k]));
+                out.push(unparseAt(rs[k], PR_CMP + 1));
+                k += 1;
+            }
+            return paren(out.join(""), level > PR_CMP);
+        },
+        Expr.Call(callee, args, _) => {
+            let hook = hookName(callee);
+            if (hook == ".typing._unpack" and args.len() == 1) {
+                match args[0] {
+                    Arg.Pos(x) => { return "*" + unparseAt(x, PR_EXPR); },
+                    _ => {},
+                }
+            }
+            if (hook == ".templatelib._make") {
+                return templateText(args);
+            }
+            return callText(callee, args);
+        },
+        Expr.Attribute(obj, name, _) => {
+            var period = ".";
+            match obj {
+                Expr.IntLit(v) => {
+                    if (v >= 0) {
+                        period = " .";
+                    }
+                },
+                Expr.BigLit(_) => { period = " ."; },
+                _ => {},
+            }
+            return unparseAt(obj, PR_ATOM) + period + name;
+        },
+        Expr.Subscript(obj, idx, _) => {
+            match idx {
+                Expr.Starred(_) => {
+                    # x[*a] is x[(*a,)] in CPython's tree.
+                    return unparseAt(obj, PR_ATOM) + "[" + unparseAt(idx, PR_TEST) + ",]";
+                },
+                _ => {},
+            }
+            return unparseAt(obj, PR_ATOM) + "[" + unparseAt(idx, PR_TUPLE) + "]";
+        },
+        Expr.Slice(lo, hi, st) => {
+            var out: list[string] = [];
+            match lo {
+                Some(x) => { out.push(unparseAt(x, PR_TEST)); },
+                None => {},
+            }
+            out.push(":");
+            match hi {
+                Some(x) => { out.push(unparseAt(x, PR_TEST)); },
+                None => {},
+            }
+            match st {
+                Some(x) => {
+                    out.push(":");
+                    out.push(unparseAt(x, PR_TEST));
+                },
+                None => {},
+            }
+            return out.join("");
+        },
+        Expr.ListLit(xs) => { return "[" + joinAt(xs, PR_TEST) + "]"; },
+        Expr.TupleLit(xs) => {
+            if (xs.len() == 0) {
+                return "()";
+            }
+            var text = joinAt(xs, PR_TEST);
+            if (xs.len() == 1) {
+                text = text + ",";
+            }
+            return paren(text, level > PR_TUPLE);
+        },
+        Expr.SetLit(xs) => { return "{" + joinAt(xs, PR_TEST) + "}"; },
+        Expr.DictLit(items) => {
+            var out: list[string] = [];
+            for (it in items) {
+                match it {
+                    DictItem.Pair(k, v) => { out.push(unparseAt(k, PR_TEST) + ": " + unparseAt(v, PR_TEST)); },
+                    DictItem.Splat(x) => { out.push("**" + unparseAt(x, PR_EXPR)); },
+                }
+            }
+            return "{" + out.join(", ") + "}";
+        },
+        Expr.Starred(x) => { return "*" + unparseAt(x, PR_EXPR); },
+        Expr.IfExp(t, b, o) => {
+            let text = unparseAt(b, PR_TEST + 1) + " if " + unparseAt(t, PR_TEST + 1) + " else " + unparseAt(o, PR_TEST);
+            return paren(text, level > PR_TEST);
+        },
+        Expr.Lambda(fd) => { return lambdaText(fd, level); },
+        Expr.Comp(kind, elt, value, gens, _) => { return compText(kind, elt, value, gens); },
+        Expr.FString(parts) => { return "f" + strRepr(fstringBody(parts)); },
+        Expr.Formatted(v, conv, spec) => {
+            return "f" + strRepr(fieldText(unparseAt(v, PR_TEST + 1), conv, spec));
+        },
+        Expr.NamedExpr(name, v, _) => { return paren(name + " := " + unparseAt(v, PR_ATOM), level > PR_TUPLE); },
+        Expr.Yield(v, _) => {
+            match v {
+                Some(x) => { return "(yield " + unparseAt(x, PR_TEST) + ")"; },
+                None => { return "(yield)"; },
+            }
+        },
+        Expr.YieldFrom(v, _) => { return "(yield from " + unparseAt(v, PR_TEST) + ")"; },
+        Expr.Await(v, _) => { return paren("await " + unparseAt(v, PR_ATOM), level > PR_AWAIT); },
+    }
+}

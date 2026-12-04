@@ -1,0 +1,13 @@
+mm doc prop mm ga:zz <module 'mm' from 'g
+['__doc__', '__loader__', '__name__', '__package__', '__spec__']
+M prop ga:missing
+module
+TE __class__ assignment only supported for mutable types or ModuleType subclasses
+[]
+ImportError() got an unexpected keyword argument 'foo'
+n p x
+<module 'pp'>
+<module 'pp' from '/x/pp.py'>
+<module 'qq' ('LDR')>
+<module 'zz' (here)>
+--- exit 0

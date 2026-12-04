@@ -26,6 +26,7 @@
 
 from io.fs import (readBytes, writeBytes);
 from system.text import (toBytes);
+from gil import (gilActive, gilRelease, gilReacquire);
 
 @symbol("malloc") extern native "c" func cMalloc(n: int): int;
 @symbol("creat") extern native "c" func cCreat(path: string, mode: int32): int32;
@@ -36,6 +37,8 @@ from system.text import (toBytes);
 @symbol("strlen") extern native "c" func cStrlen(p: int): int;
 @symbol("__error") extern native "c" func cError(): int;
 @symbol("_NSGetEnviron") extern native "c" func cNSGetEnviron(): int;
+@symbol("_NSGetArgv") extern native "c" func cNSGetArgv(): int;
+@symbol("realpath") extern native "c" func cRealpath(path: string, buf: int): int;
 @symbol("getpid") extern native "c" func cGetpid(): int32;
 @symbol("getppid") extern native "c" func cGetppid(): int32;
 @symbol("getuid") extern native "c" func cGetuid(): int32;
@@ -153,7 +156,13 @@ from system.text import (toBytes);
 @symbol("if_indextoname") extern native "c" func cIfIndextoname(index: int32, buf: int): int;
 @symbol("if_nameindex") extern native "c" func cIfNameindex(): int;
 @symbol("if_freenameindex") extern native "c" func cIfFreenameindex(p: int): void;
+@symbol("sigaction") extern native "c" func cSigaction(sig: int32, act: int, old: int): int32;
+@symbol("pthread_sigmask") extern native "c" func cPthreadSigmask(how: int32, set: int, old: int): int32;
+@symbol("sigpending") extern native "c" func cSigpending(set: int): int32;
 
+## Backward jumps, calls or blocks the interpreter runs between two polls
+## for signals (Builtins.signalCheckpoint).
+pub const SIG_BUDGET: int = 4096;
 ## The size of the scratch buffer C calls write into.
 const SCRATCH: int = 4096;
 ## Darwin's sysconf name for the number of online CPUs.
@@ -196,6 +205,24 @@ const SIG_DFL: int = 0;
 const SIG_IGN: int = 1;
 const SIGPIPE: int = 13;
 const SIGXFSZ: int = 25;
+## The other signals this module names, and pthread_sigmask()'s hows.
+const SIGINT: int = 2;
+const SIG_BLOCK: int = 1;
+const SIG_UNBLOCK: int = 2;
+const SIG_SETMASK: int = 3;
+## kevent() flags.
+const EV_ADD: int = 1;
+const EV_DELETE: int = 2;
+## The signal machinery's C memory (PosixNative.sigMem): the struct
+## sigaction at 0, a zero timespec, a timespec for waits, a kevent change,
+## three signal masks, then room for SIG_MAX_EVENTS kevents.
+const SIG_ZERO_TS: int = 16;
+const SIG_WAIT_TS: int = 32;
+const SIG_CHANGE: int = 48;
+const SIG_MASKS: int = 80;
+const SIG_EVENTS: int = 96;
+const SIG_MAX_EVENTS: int = 32;
+const SIG_MEM: int = 1120;
 ## The largest socket address (struct sockaddr_storage).
 const SOCKADDR_MAX: int = 128;
 ## Darwin's RTLD_DEFAULT handle for dlsym().
@@ -207,24 +234,24 @@ const EAI_SYSTEM: int = 11;
 const RUSAGE_SIZE: int = 144;
 
 ## A little-endian unsigned 16-bit value.
-func le16(b: bytes, at: int): int {
+pub func le16(b: bytes, at: int): int {
     return b[at] + 256 * b[at + 1];
 }
 
 ## A little-endian unsigned 32-bit value.
-func le32(b: bytes, at: int): int {
+pub func le32(b: bytes, at: int): int {
     return le16(b, at) + 65536 * le16(b, at + 2);
 }
 
 ## A little-endian signed 32-bit value.
-func les32(b: bytes, at: int): int {
+pub func les32(b: bytes, at: int): int {
     let v = le32(b, at);
     return if (v >= 2147483648) { v - 4294967296 } else { v };
 }
 
 ## A little-endian 64-bit value, as a (signed) Loup int.
 @overflowWrapping
-func le64(b: bytes, at: int): int {
+pub func le64(b: bytes, at: int): int {
     var v = 0;
     var i = 7;
     while (i >= 0) {
@@ -235,7 +262,7 @@ func le64(b: bytes, at: int): int {
 }
 
 ## The 8 little-endian bytes of a 64-bit value (two's complement).
-func le64Bytes(v: int): list[int] {
+pub func le64Bytes(v: int): list[int] {
     var out: list[int] = [];
     var x = v;
     var i = 0;
@@ -258,7 +285,7 @@ func hasInt(xs: list[int], x: int): bool {
 }
 
 ## Appends v as 4 little-endian bytes.
-func pushU32(edits out: list[int], v: int): void {
+pub func pushU32(edits out: list[int], v: int): void {
     out.push(v & 255);
     out.push((v >> 8) & 255);
     out.push((v >> 16) & 255);
@@ -267,7 +294,7 @@ func pushU32(edits out: list[int], v: int): void {
 
 ## Appends a length (4 bytes) and the bytes of b, the framing the socket
 ## natives pack C structures in for lib/_socket.py.
-func pushField(edits out: list[int], b: bytes): void {
+pub func pushField(edits out: list[int], b: bytes): void {
     pushU32(edits: out, b.length());
     var i = 0;
     let n = b.length();
@@ -281,14 +308,14 @@ func pushField(edits out: list[int], b: bytes): void {
 ## st_dev 0, st_mode 4, st_nlink 6, st_ino 8, st_uid 16, st_gid 20, st_rdev
 ## 24, the access, modification, change and birth timespecs 32, 48, 64 and
 ## 80, st_size 96, st_blocks 104, st_blksize 112, st_flags 116, st_gen 120.
-func statFields(b: bytes): list[int] {
+pub func statFields(b: bytes): list[int] {
     return [0, le16(b, 4), le64(b, 8), les32(b, 0), le16(b, 6), le32(b, 16), le32(b, 20), le64(b, 96),
         le64(b, 32), le64(b, 40), le64(b, 48), le64(b, 56), le64(b, 64), le64(b, 72),
         les32(b, 112), le64(b, 104), les32(b, 24), le32(b, 116), le32(b, 120), le64(b, 80), le64(b, 88)];
 }
 
 ## The text of a NUL-terminated field of n bytes at `at`.
-func fieldText(b: bytes, at: int, n: int): string {
+pub func fieldText(b: bytes, at: int, n: int): string {
     var end = at;
     while (end < at + n and b[end] != 0) {
         end += 1;
@@ -309,6 +336,13 @@ pub class PosixNative {
     var bigSize: int = 0;
     ## The scratch file's length.
     var dumpSize: int = 0;
+    ## The kqueue that watches signals (-1 when there is none), the C memory
+    ## the signal calls use (SIG_MEM bytes), and the signals watched and
+    ## blocked (bit sig - 1 for each).
+    var sigKq: int = -1;
+    var sigMem: int = 0;
+    var sigWatched: int = 0;
+    var sigBlocked: int = 0;
 
     new() {}
 
@@ -359,6 +393,7 @@ pub class PosixNative {
         let c = cClose(this.fd as int32);
         this.fd = -1;
         this.setUp();
+        this.rewatchSignals();
     }
 
     ## The scratch file's descriptor (-1 when there is none).
@@ -367,7 +402,7 @@ pub class PosixNative {
     }
 
     ## A buffer of at least n bytes from malloc, or 0 if there is no memory.
-    modifier func bufFor(n: int): int {
+    pub modifier func bufFor(n: int): int {
         if (n <= SCRATCH) {
             return this.buf;
         }
@@ -390,6 +425,26 @@ pub class PosixNative {
         }
         if (n > this.dumpSize) {
             this.dumpSize = n;
+        }
+    }
+
+    ## A buffer of n bytes for a call that runs without the GIL (it may
+    ## block): bufFor(n) while threads have not started, else a buffer of
+    ## its own (another thread may use the shared ones meanwhile), which
+    ## callDone frees. Only the C call runs without the GIL: the poke()
+    ## before it and the read() after it use the scratch file, which every
+    ## thread shares.
+    pub modifier func callBuf(n: int): int {
+        if (gilActive()) {
+            return cMalloc(if (n < 16) { 16 } else { n });
+        }
+        return this.bufFor(n);
+    }
+
+    ## Frees a buffer callBuf gave (not the shared ones).
+    pub modifier func callDone(p: int): void {
+        if (p != 0 and p != this.buf and p != this.big) {
+            cFree(p);
         }
     }
 
@@ -521,30 +576,41 @@ pub class PosixNative {
     ## read(): up to n bytes (at most MAX_READ) and 0, or None and errno.
     pub modifier func readFd(fd: int, n: int, at: int): (Option[bytes], int) {
         let want = if (n > MAX_READ) { MAX_READ } else { n };
-        let p = this.bufFor(want);
+        let p = this.callBuf(want);
         if (p == 0) {
             return (None, ENOMEM);
         }
+        let held = gilRelease();
         let got = if (at < 0) { cRead(fd as int32, p, want) } else { cPread(fd as int32, p, want, at) };
+        gilReacquire(held);
         if (got < 0) {
-            return (None, this.errno());
+            let e = this.errno();
+            this.callDone(p);
+            return (None, e);
         }
-        return (Some(this.read(p, got)), 0);
+        let data = this.read(p, got);
+        this.callDone(p);
+        return (Some(data), 0);
     }
 
     ## write() (pwrite() at `at` when it is not negative): the number of
     ## bytes written, or -errno.
     pub modifier func writeFd(fd: int, data: bytes, at: int): int {
         let n = data.length();
-        let p = this.bufFor(n);
+        let p = this.callBuf(n);
         if (p == 0) {
             return -ENOMEM;
         }
         if (!this.poke(p, data)) {
+            this.callDone(p);
             return -EIO;
         }
+        let held = gilRelease();
         let w = if (at < 0) { cWrite(fd as int32, p, n) } else { cPwrite(fd as int32, p, n, at) };
-        return this.orErr(w);
+        gilReacquire(held);
+        let r = this.orErr(w);
+        this.callDone(p);
+        return r;
     }
 
     ## lseek(): the new offset and 0, or -1 and errno.
@@ -859,6 +925,31 @@ pub class PosixNative {
         return this.read(this.buf, n).decode();
     }
 
+    ## argv[0] as the program was started (_NSGetArgv), or "" if it is not
+    ## known: CPython's program name, which its usage messages print.
+    pub modifier func programName(): string {
+        # _NSGetArgv() is a char ***: the address of argv.
+        let argv = le64(this.read(cNSGetArgv(), 8), 0);
+        if (argv == 0) {
+            return "";
+        }
+        let arg0 = le64(this.read(argv, 8), 0);
+        if (arg0 == 0) {
+            return "";
+        }
+        return this.readString(arg0);
+    }
+
+    ## realpath(3): the canonical absolute path, symbolic links resolved,
+    ## or None when it fails (a missing file).
+    pub modifier func realPath(path: string): Option[string] {
+        let p = cRealpath(path, this.buf);
+        if (p == 0) {
+            return None;
+        }
+        return Some(this.readString(this.buf));
+    }
+
     ## The number of online CPUs, or 0 if it is not known.
     pub modifier func cpuCount(): int {
         let n = cSysconf(SC_NPROCESSORS_ONLN as int32);
@@ -945,7 +1036,10 @@ pub class PosixNative {
 
     ## flock(): 0, or errno.
     pub modifier func lockFile(fd: int, op: int): int {
-        return this.status(cFlock(fd as int32, op as int32) as int);
+        let held = gilRelease();
+        let r = cFlock(fd as int32, op as int32) as int;
+        gilReacquire(held);
+        return this.status(r);
     }
 
     ## Sets or clears O_NONBLOCK: 0, or errno.
@@ -982,22 +1076,29 @@ pub class PosixNative {
             data.push(0);
             i += 1;
         }
-        let p = this.bufFor(if (n == 0) { 8 } else { 8 * n });
+        let p = this.callBuf(if (n == 0) { 8 } else { 8 * n });
         if (p == 0) {
             return ([], -ENOMEM);
         }
         if (n > 0 and !this.poke(p, bytesFromInts(data))) {
+            this.callDone(p);
             return ([], -EIO);
         }
+        let held = gilRelease();
         let r = cPoll(p, n as int32, timeout as int32) as int;
+        gilReacquire(held);
         if (r < 0) {
-            return ([], -this.errno());
+            let e = this.errno();
+            this.callDone(p);
+            return ([], -e);
         }
         var out: list[int] = [];
         if (n == 0) {
+            this.callDone(p);
             return (out, r);
         }
         let back = this.read(p, 8 * n);
+        this.callDone(p);
         i = 0;
         while (i < n) {
             out.push(le16(back, 8 * i + 6));
@@ -1038,19 +1139,25 @@ pub class PosixNative {
         for (x in le64Bytes(usecs)) {
             data.push(x);
         }
-        let p = this.bufFor(400);
+        let p = this.callBuf(400);
         if (p == 0) {
             return ([], -ENOMEM);
         }
         if (!this.poke(p, bytesFromInts(data))) {
+            this.callDone(p);
             return ([], -EIO);
         }
         let tv = if (timeoutUs < 0) { 0 } else { p + 384 };
+        let held = gilRelease();
         let r = cSelect(top as int32, p, p + 128, p + 256, tv) as int;
+        gilReacquire(held);
         if (r < 0) {
-            return ([], -this.errno());
+            let e = this.errno();
+            this.callDone(p);
+            return ([], -e);
         }
         let back = this.read(p, 384);
+        this.callDone(p);
         var out: list[list[int]] = [];
         var k = 0;
         for (fds in lists) {
@@ -1083,7 +1190,7 @@ pub class PosixNative {
     ## nanoseconds, negative for none.
     pub modifier func keventCall(kq: int, changes: bytes, nchanges: int, maxEvents: int, timeoutNs: int): (Option[bytes], int) {
         let size = 16 + 32 * nchanges + 32 * maxEvents;
-        let p = this.bufFor(size);
+        let p = this.callBuf(size);
         if (p == 0) {
             return (None, ENOMEM);
         }
@@ -1098,14 +1205,21 @@ pub class PosixNative {
             i += 1;
         }
         if (!this.poke(p, bytesFromInts(head))) {
+            this.callDone(p);
             return (None, EIO);
         }
         let ts = if (timeoutNs < 0) { 0 } else { p };
+        let held = gilRelease();
         let r = cKevent(kq as int32, p + 16, nchanges as int32, p + 16 + 32 * nchanges, maxEvents as int32, ts) as int;
+        gilReacquire(held);
         if (r < 0) {
-            return (None, this.errno());
+            let e = this.errno();
+            this.callDone(p);
+            return (None, e);
         }
-        return (Some(this.read(p + 16 + 32 * nchanges, 32 * r)), 0);
+        let evs = this.read(p + 16 + 32 * nchanges, 32 * r);
+        this.callDone(p);
+        return (Some(evs), 0);
     }
 
     # ------------------------------------------------------------ sockets
@@ -1135,15 +1249,25 @@ pub class PosixNative {
 
     ## bind() (op 0) or connect() (op 1) to a socket address: 0, or errno.
     pub modifier func sockAddrOp(op: int, fd: int, addr: bytes): int {
-        if (!this.poke(this.buf, addr)) {
+        let p = this.callBuf(addr.length());
+        if (p == 0) {
+            return ENOMEM;
+        }
+        if (!this.poke(p, addr)) {
+            this.callDone(p);
             return EIO;
         }
+        let alen = addr.length() as int32;
+        let held = gilRelease();
         let r = if (op == 0) {
-            cBind(fd as int32, this.buf, addr.length() as int32) as int
+            cBind(fd as int32, p, alen) as int
         } else {
-            cConnect(fd as int32, this.buf, addr.length() as int32) as int
+            cConnect(fd as int32, p, alen) as int
         };
-        return this.status(r);
+        gilReacquire(held);
+        let st = this.status(r);
+        this.callDone(p);
+        return st;
     }
 
     ## listen(): 0, or errno.
@@ -1168,21 +1292,32 @@ pub class PosixNative {
     ## accept(): the new (close-on-exec) descriptor and the peer's address,
     ## or -errno.
     pub modifier func sockAccept(fd: int): (int, bytes) {
-        if (!this.addrRoom(this.buf)) {
+        let p = this.callBuf(SOCKADDR_MAX + 8);
+        if (p == 0) {
+            return (-ENOMEM, bytesFromInts([]));
+        }
+        if (!this.addrRoom(p)) {
+            this.callDone(p);
             return (-EIO, bytesFromInts([]));
         }
-        let r = cAccept(fd as int32, this.buf, this.buf + SOCKADDR_MAX) as int;
+        let held = gilRelease();
+        let r = cAccept(fd as int32, p, p + SOCKADDR_MAX) as int;
+        gilReacquire(held);
         if (r < 0) {
-            return (-this.errno(), bytesFromInts([]));
+            let e = this.errno();
+            this.callDone(p);
+            return (-e, bytesFromInts([]));
         }
         let c = this.setInheritable(r, false);
-        return (r, this.addrAt(this.buf));
+        let addr = this.addrAt(p);
+        this.callDone(p);
+        return (r, addr);
     }
 
     ## send() (sendto() when addr is not empty): the bytes sent, or -errno.
     pub modifier func sockSend(fd: int, data: bytes, flags: int, addr: bytes): int {
         let n = data.length();
-        let p = this.bufFor(n + SOCKADDR_MAX + 8);
+        let p = this.callBuf(n + SOCKADDR_MAX + 8);
         if (p == 0) {
             return -ENOMEM;
         }
@@ -1203,38 +1338,50 @@ pub class PosixNative {
             i += 1;
         }
         if (!this.poke(p, bytesFromInts(all))) {
+            this.callDone(p);
             return -EIO;
         }
+        let held = gilRelease();
         let r = if (m == 0) {
             cSend(fd as int32, p + SOCKADDR_MAX, n, flags as int32)
         } else {
             cSendto(fd as int32, p + SOCKADDR_MAX, n, flags as int32, p, m as int32)
         };
-        return this.orErr(r);
+        gilReacquire(held);
+        let out = this.orErr(r);
+        this.callDone(p);
+        return out;
     }
 
     ## recv() (recvfrom() when from is true): the bytes and 0, and the
     ## sender's address, or None and errno.
     pub modifier func sockRecv(fd: int, n: int, flags: int, withAddr: bool): (Option[bytes], int, bytes) {
         let want = if (n > MAX_READ) { MAX_READ } else { n };
-        let p = this.bufFor(want + SOCKADDR_MAX + 8);
+        let p = this.callBuf(want + SOCKADDR_MAX + 8);
         if (p == 0) {
             return (None, ENOMEM, bytesFromInts([]));
         }
         let at = p + SOCKADDR_MAX + 8;
         if (withAddr and !this.addrRoom(p)) {
+            this.callDone(p);
             return (None, EIO, bytesFromInts([]));
         }
+        let held = gilRelease();
         let got = if (withAddr) {
             cRecvfrom(fd as int32, at, want, flags as int32, p, p + SOCKADDR_MAX)
         } else {
             cRecv(fd as int32, at, want, flags as int32)
         };
+        gilReacquire(held);
         if (got < 0) {
-            return (None, this.errno(), bytesFromInts([]));
+            let e = this.errno();
+            this.callDone(p);
+            return (None, e, bytesFromInts([]));
         }
         let addr = if (withAddr) { this.addrAt(p) } else { bytesFromInts([]) };
-        return (Some(this.read(at, got)), 0, addr);
+        let data = this.read(at, got);
+        this.callDone(p);
+        return (Some(data), 0, addr);
     }
 
     ## shutdown(): 0, or errno.
@@ -1334,20 +1481,25 @@ pub class PosixNative {
             hints.push(0);
             i += 1;
         }
-        let p = this.bufFor(64);
+        let p = this.callBuf(64);
         if (!this.poke(p, bytesFromInts(hints))) {
             this.release(hostBlock);
             this.release(servBlock);
+            this.callDone(p);
             return (None, -EIO);
         }
+        let held = gilRelease();
         let code = cGetaddrinfo(hostPtr, servPtr, p, p + 48) as int;
+        gilReacquire(held);
         let e = if (code == EAI_SYSTEM) { this.errno() } else { 0 };
         this.release(hostBlock);
         this.release(servBlock);
         if (code != 0) {
+            this.callDone(p);
             return (None, if (code == EAI_SYSTEM) { -e } else { code });
         }
         let first = le64(this.read(p + 48, 8), 0);
+        this.callDone(p);
         var out: list[int] = [];
         var ai = first;
         while (ai != 0) {
@@ -1614,6 +1766,270 @@ pub class PosixNative {
         let b = cSignal(SIGXFSZ as int32, SIG_IGN);
     }
 
+    # Signals from outside the process. Loup code cannot be a C signal
+    # handler, so a signal that has a Python handler is caught by a C
+    # function that does nothing with it (the C library's abs(), found with
+    # dlsym()), and watched by a kqueue EVFILT_SIGNAL filter, which records
+    # each delivery. The interpreter polls that kqueue (takeSignals) at its
+    # check points and runs the Python handlers. Catching the signal (rather
+    # than ignoring it) keeps CPython's behavior: a blocking system call is
+    # interrupted (EINTR), and a program this one runs gets the default
+    # action back at exec.
+
+    ## Allocates the signal machinery's C memory and its kqueue: false if
+    ## it cannot.
+    modifier func sigSetUp(): bool {
+        if (this.sigKq >= 0) {
+            return true;
+        }
+        if (this.sigMem == 0) {
+            let mem = cMalloc(SIG_MEM);
+            if (mem == 0) {
+                return false;
+            }
+            # A struct sigaction catching with abs(): sa_handler 0, sa_mask
+            # 8, sa_flags 12; then a zero timespec at 16.
+            var data = le64Bytes(cDlsym(RTLD_DEFAULT, "abs"));
+            var i = 0;
+            while (i < 24) {
+                data.push(0);
+                i += 1;
+            }
+            if (!this.poke(mem, bytesFromInts(data))) {
+                cFree(mem);
+                return false;
+            }
+            this.sigMem = mem;
+        }
+        let kq = cKqueue() as int;
+        if (kq < 0) {
+            return false;
+        }
+        let c = this.setInheritable(kq, false);
+        this.sigKq = kq;
+        return true;
+    }
+
+    ## Adds (EV_ADD) or removes (EV_DELETE) the kqueue's filter for a
+    ## signal: 0, or errno.
+    modifier func sigFilter(sig: int, flags: int): int {
+        var change = le64Bytes(sig);
+        change.push(250);
+        change.push(255);
+        change.push(flags & 255);
+        change.push((flags >> 8) & 255);
+        var i = 0;
+        while (i < 20) {
+            change.push(0);
+            i += 1;
+        }
+        let at = this.sigMem + SIG_CHANGE;
+        if (!this.poke(at, bytesFromInts(change))) {
+            return EIO;
+        }
+        return this.status(cKevent(this.sigKq as int32, at, 1 as int32, 0, 0 as int32, 0) as int);
+    }
+
+    ## Catches a signal for a Python handler: 0, or errno. restart sets
+    ## SA_RESTART (siginterrupt(sig, False)).
+    pub modifier func watchSignal(sig: int): int {
+        if (!this.sigSetUp()) {
+            return ENOMEM;
+        }
+        let e = this.sigFilter(sig, EV_ADD);
+        if (e != 0) {
+            return e;
+        }
+        if ((cSigaction(sig as int32, this.sigMem, 0) as int) < 0) {
+            let e2 = this.errno();
+            let d = this.sigFilter(sig, EV_DELETE);
+            return e2;
+        }
+        this.sigWatched = this.sigWatched | (1 << (sig - 1));
+        return 0;
+    }
+
+    ## Gives a signal the default action (SIG_DFL) or ignores it (SIG_IGN),
+    ## and stops watching it: 0, or errno.
+    pub modifier func unwatchSignal(sig: int, ignore: bool): int {
+        let code = this.setDisposition(sig, ignore);
+        if (code != 0) {
+            return code;
+        }
+        let bit = 1 << (sig - 1);
+        if ((this.sigWatched & bit) != 0) {
+            this.sigWatched = this.sigWatched & bnot(bit);
+            let d = this.sigFilter(sig, EV_DELETE);
+        }
+        return 0;
+    }
+
+    ## Whether any signal is watched.
+    pub func watching(): bool {
+        return this.sigWatched != 0;
+    }
+
+    ## The watched signals delivered since the last call, each once, in
+    ## number order, without those the thread blocks (CPython runs their
+    ## handlers when they are unblocked). waitNs: 0 to look without
+    ## waiting, else how long to wait for one (negative: until one comes).
+    pub modifier func takeSignals(waitNs: int): list[int] {
+        var out: list[int] = [];
+        if (this.sigWatched == 0 or this.sigKq < 0) {
+            return out;
+        }
+        var ts = this.sigMem + SIG_ZERO_TS;
+        if (waitNs > 0) {
+            var t = le64Bytes(waitNs / 1000000000);
+            for (x in le64Bytes(waitNs % 1000000000)) {
+                t.push(x);
+            }
+            ts = this.sigMem + SIG_WAIT_TS;
+            if (!this.poke(ts, bytesFromInts(t))) {
+                return out;
+            }
+        } else if (waitNs < 0) {
+            ts = 0;
+        }
+        let evs = this.sigMem + SIG_EVENTS;
+        let held = if (waitNs != 0) { gilRelease() } else { 0 };
+        var r = cKevent(this.sigKq as int32, 0, 0 as int32, evs, SIG_MAX_EVENTS as int32, ts) as int;
+        gilReacquire(held);
+        if (r < 0 and waitNs != 0) {
+            # Interrupted by the delivery it waited for: collect it.
+            r = cKevent(this.sigKq as int32, 0, 0 as int32, evs, SIG_MAX_EVENTS as int32, this.sigMem + SIG_ZERO_TS) as int;
+        }
+        if (r <= 0) {
+            return out;
+        }
+        let b = this.read(evs, 32 * r);
+        var bits = 0;
+        var i = 0;
+        while (i < r) {
+            let sig = le64(b, 32 * i);
+            if (sig >= 1 and sig < 32 and le64(b, 32 * i + 16) > 0) {
+                bits = bits | (1 << (sig - 1));
+            }
+            i += 1;
+        }
+        bits = bits & bnot(this.sigBlocked) & this.sigWatched;
+        var sig = 1;
+        while (sig < 32) {
+            if ((bits & (1 << (sig - 1))) != 0) {
+                out.push(sig);
+            }
+            sig += 1;
+        }
+        return out;
+    }
+
+    ## Each signal's C disposition, for _signal's table of handlers: 0
+    ## SIG_DFL, 1 SIG_IGN, 2 a handler (index sig - 1), or [] if it cannot
+    ## tell.
+    pub modifier func dispositions(): list[int] {
+        var out: list[int] = [];
+        let p = this.bufFor(32 * 16);
+        if (p == 0) {
+            return out;
+        }
+        var sig = 1;
+        while (sig < 32) {
+            if ((cSigaction(sig as int32, 0, p + 16 * (sig - 1)) as int) < 0) {
+                let z = this.poke(p + 16 * (sig - 1), bytesFromInts([0, 0, 0, 0, 0, 0, 0, 0]));
+            }
+            sig += 1;
+        }
+        let b = this.read(p, 31 * 16);
+        sig = 1;
+        while (sig < 32) {
+            let h = le64(b, 16 * (sig - 1));
+            out.push(if (h == SIG_DFL) { 0 } else if (h == SIG_IGN) { 1 } else { 2 });
+            sig += 1;
+        }
+        return out;
+    }
+
+    ## Catches SIGINT for the default Python handler (KeyboardInterrupt),
+    ## as CPython does at startup, unless the process started with SIGINT
+    ## ignored.
+    pub modifier func watchSigint(): void {
+        # One sigaction() query (startup time), not dispositions()' 31.
+        let p = this.buf;
+        if ((cSigaction(SIGINT as int32, 0, p) as int) < 0) {
+            return;
+        }
+        if (le64(this.read(p, 8), 0) == SIG_DFL) {
+            let e = this.watchSignal(SIGINT);
+        }
+    }
+
+    ## pthread_sigmask(how, set): the previous mask (bit sig - 1 for each
+    ## signal) and 0, or errno. pending is filled with the watched signals
+    ## that were pending and blocked before the call and are not blocked
+    ## after it: the C handler ran for them, and the caller runs their
+    ## Python handlers, as CPython does after unblocking.
+    pub modifier func sigMask(how: int, set: int, edits pending: list[int]): (int, int) {
+        let p = this.sigMem + SIG_MASKS;
+        if (this.sigMem == 0 and !this.sigSetUp()) {
+            return (0, ENOMEM);
+        }
+        var data: list[int] = [];
+        pushU32(edits: data, set);
+        pushU32(edits: data, 0);
+        pushU32(edits: data, 0);
+        if (!this.poke(p, bytesFromInts(data))) {
+            return (0, EIO);
+        }
+        let x = cSigpending(p + 8);
+        let r = cPthreadSigmask(how as int32, p, p + 4) as int;
+        if (r != 0) {
+            return (0, r);
+        }
+        let b = this.read(p, 12);
+        let old = le32(b, 4);
+        let before = le32(b, 8);
+        let now = if (how == SIG_BLOCK) { old | set } else if (how == SIG_UNBLOCK) { old & bnot(set) } else if (how == SIG_SETMASK) { set } else { old };
+        this.sigBlocked = now;
+        let released = before & old & bnot(now) & this.sigWatched;
+        var sig = 1;
+        while (sig < 32) {
+            if ((released & (1 << (sig - 1))) != 0) {
+                pending.push(sig);
+            }
+            sig += 1;
+        }
+        return (old, 0);
+    }
+
+    ## Ends the process with SIGINT's default action, as CPython does after
+    ## an uncaught KeyboardInterrupt (the exit status then says the program
+    ## was interrupted).
+    pub modifier func exitBySigint(): void {
+        let a = cSignal(SIGINT as int32, SIG_DFL);
+        let b = cKill(cGetpid(), SIGINT as int32);
+    }
+
+    ## Watches the signals watched before a fork() again: a kqueue is not
+    ## inherited by the child.
+    modifier func rewatchSignals(): void {
+        if (this.sigKq < 0) {
+            return;
+        }
+        this.sigKq = -1;
+        let watched = this.sigWatched;
+        this.sigWatched = 0;
+        if (!this.sigSetUp()) {
+            return;
+        }
+        var sig = 1;
+        while (sig < 32) {
+            if ((watched & (1 << (sig - 1))) != 0 and this.sigFilter(sig, EV_ADD) == 0) {
+                this.sigWatched = this.sigWatched | (1 << (sig - 1));
+            }
+            sig += 1;
+        }
+    }
+
     # ------------------------------------------------------------ processes
 
     ## fork(): the child's pid in the parent, 0 in the child, or -errno. A
@@ -1642,25 +2058,26 @@ pub class PosixNative {
         cExitNow(code as int32);
     }
 
-    ## waitpid(), retried after EINTR: [pid, status] ([0, 0] when WNOHANG
-    ## finds no child that changed state), or [-errno].
+    ## waitpid(): [pid, status] ([0, 0] when WNOHANG finds no child that
+    ## changed state), or [-errno] (-EINTR when a signal interrupted it: the
+    ## caller runs the handlers and retries, PEP 475).
     pub modifier func waitPid(pid: int, options: int): list[int] {
-        while (true) {
-            let r = cWaitpid(pid as int32, this.buf, options as int32) as int;
-            if (r < 0) {
-                let e = this.errno();
-                if (e == EINTR) {
-                    continue;
-                }
-                return [-e];
-            }
-            if (r == 0) {
-                return [0, 0];
-            }
-            let b = this.read(this.buf, 4);
-            return [r, les32(b, 0)];
+        let p = this.callBuf(8);
+        let held = gilRelease();
+        let r = cWaitpid(pid as int32, p, options as int32) as int;
+        gilReacquire(held);
+        if (r < 0) {
+            let e = this.errno();
+            this.callDone(p);
+            return [-e];
         }
-        return [-EINTR];
+        if (r == 0) {
+            this.callDone(p);
+            return [0, 0];
+        }
+        let b = this.read(p, 4);
+        this.callDone(p);
+        return [r, les32(b, 0)];
     }
 
     ## kill() (killpg() when group is true): 0, or errno.

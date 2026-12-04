@@ -1,0 +1,812 @@
+@mode(host.native)
+
+## The command line and the environment variables that configure a run,
+## after CPython 3.15's Python/getopt.c, Python/preconfig.c and
+## Python/initconfig.c: the options, their error messages and exit
+## statuses, the help texts, sys.argv, sys.flags, sys.warnoptions and
+## sys._xoptions.
+
+## CPython's short options: a letter followed by ':' takes an argument.
+const SHORT_OPTS: string = "bBc:dEhiIm:OPqRsStuvVW:xX:?";
+
+## What the command line and the environment ask for.
+pub class StartConfig {
+    ## sys.flags, as CPython's PyConfig holds them.
+    pub var debug: int = 0;
+    pub var inspect: int = 0;
+    pub var interactive: int = 0;
+    pub var optimize: int = 0;
+    pub var dontWriteBytecode: int = 0;
+    pub var noUserSite: int = 0;
+    pub var noSite: int = 0;
+    pub var ignoreEnvironment: int = 0;
+    pub var verbose: int = 0;
+    pub var bytesWarning: int = 0;
+    pub var quiet: int = 0;
+    pub var isolated: int = 0;
+    pub var devMode: bool = false;
+    ## -X no_debug_ranges / PYTHONNODEBUGRANGES: code objects keep lines
+    ## only, so tracebacks show no carets (PEP 657).
+    pub var noDebugRanges: bool = false;
+    ## -X faulthandler / $PYTHONFAULTHANDLER, and -X tracemalloc[=N] /
+    ## $PYTHONTRACEMALLOC's number of frames (0: off): faulthandler.enable()
+    ## and _tracemalloc.start(N) at startup.
+    pub var faultHandler: bool = false;
+    pub var traceMalloc: int = 0;
+    pub var utf8Mode: int = 1;
+    pub var warnDefaultEncoding: int = 0;
+    pub var safePath: bool = false;
+    pub var intMaxStrDigits: int = -1;
+    pub var lazyImports: int = -1;
+    pub var contextAwareWarnings: int = 0;
+    pub var threadInheritContext: int = 0;
+    ## -u / PYTHONUNBUFFERED, -x.
+    pub var unbuffered: bool = false;
+    pub var skipFirstLine: bool = false;
+    ## argv[0] as typed, for the usage messages.
+    pub var programName: string = "python";
+    ## The arguments after the program name.
+    pub var args: list[string] = [];
+    ## What to run: -c's command, -m's module, a file, or stdin ("-" or
+    ## nothing).
+    pub var command: Option[string] = None;
+    pub var module: Option[string] = None;
+    pub var filename: Option[string] = None;
+    ## sys.argv, sys.warnoptions and the -X options in order.
+    pub var argv: list[string] = [];
+    pub var warnOptions: list[string] = [];
+    pub var xOptions: list[string] = [];
+    pub var checkHashPycs: string = "default";
+    ## sys.pycache_prefix (-X pycache_prefix, $PYTHONPYCACHEPREFIX).
+    pub var pycachePrefix: Option[string] = None;
+    ## $PYTHONSTARTUP and $PYTHONIOENCODING, "" when unset or ignored.
+    pub var startupFile: string = "";
+    pub var ioEncoding: string = "";
+    ## The version -V asks for (2 for -VV).
+    pub var printVersion: int = 0;
+    ## The paths Builtins.computePaths works out: sys.executable, the real
+    ## executable (links resolved), sys._base_executable, sys.prefix,
+    ## sys.base_prefix, and a virtual environment's pyvenv.cfg ("" without
+    ## one).
+    pub var pathsKnown: bool = false;
+    pub var executable: string = "";
+    pub var realExecutable: string = "";
+    pub var baseExecutable: string = "";
+    pub var prefix: string = "";
+    pub var basePrefix: string = "";
+    pub var venvConfig: string = "";
+    ## sys.path[0]: the script's directory, "" for -c, stdin and the
+    ## prompt, the current directory for -m; None with -P or -I.
+    pub var path0: Option[string] = None;
+    ## The site-packages directories site added (Builtins.siteFast).
+    pub var sitePaths: list[string] = [];
+
+    # getopt's state: the next argument, and the rest of the current
+    # cluster of short options ("-Bc...").
+    var optind: int = 0;
+    var cluster: string = "";
+    var optarg: string = "";
+
+    ## The value of a PYTHON* environment variable, "" when it is unset
+    ## or empty, or when -E or -I says to ignore the environment.
+    pub func pyEnv(name: string): string {
+        if (this.ignoreEnvironment != 0) {
+            return "";
+        }
+        return env(name) ?? "";
+    }
+
+    ## Python/getopt.c's _PyOS_GetOpt: the next option ("" at the end of
+    ## the options, "_" for an error, already reported unless quiet), with
+    ## its argument in optarg. The long options are "0" for
+    ## --check-hash-based-pycs, "1" for --help-all, "2" for
+    ## --help-xoptions, "3" for --help-env, "h" and "V".
+    modifier func getopt(quiet: bool): string {
+        if (this.cluster == "") {
+            if (this.optind >= this.args.len()) {
+                return "";
+            }
+            let a = this.args[this.optind];
+            if (!a.startsWith("-") or a == "-") {
+                return "";
+            }
+            if (a == "--") {
+                this.optind += 1;
+                return "";
+            }
+            if (a.startsWith("--")) {
+                let name = a.slice(2, a.len());
+                this.optind += 1;
+                if (name == "check-hash-based-pycs") {
+                    if (this.optind >= this.args.len()) {
+                        if (!quiet) {
+                            printErr(i"Argument expected for the {$ a $} options");
+                        }
+                        return "_";
+                    }
+                    this.optarg = this.args[this.optind];
+                    this.optind += 1;
+                    return "0";
+                }
+                if (name == "help-all") {
+                    return "1";
+                }
+                if (name == "help-xoptions") {
+                    return "2";
+                }
+                if (name == "help-env") {
+                    return "3";
+                }
+                if (name == "help") {
+                    return "h";
+                }
+                if (name == "version") {
+                    return "V";
+                }
+                if (!quiet) {
+                    printErr(i"Unknown option: {$ a $}");
+                }
+                return "_";
+            }
+            this.cluster = a.slice(1, a.len());
+            this.optind += 1;
+        }
+        let option = this.cluster.slice(0, 1);
+        this.cluster = this.cluster.slice(1, this.cluster.len());
+        let at = SHORT_OPTS.indexOf(option);
+        if (at < 0 or option == ":") {
+            if (!quiet) {
+                printErr(i"Unknown option: -{$ option $}");
+            }
+            return "_";
+        }
+        if (at + 1 < SHORT_OPTS.len() and SHORT_OPTS.slice(at + 1, at + 2) == ":") {
+            if (this.cluster != "") {
+                this.optarg = this.cluster;
+                this.cluster = "";
+            } else {
+                if (this.optind >= this.args.len()) {
+                    if (!quiet) {
+                        printErr(i"Argument expected for the -{$ option $} option");
+                    }
+                    return "_";
+                }
+                this.optarg = this.args[this.optind];
+                this.optind += 1;
+            }
+        }
+        return option;
+    }
+
+    ## Python/preconfig.c's first pass: -E, -I and the -X options, read
+    ## before the environment is.
+    modifier func preParse(): void {
+        this.optind = 0;
+        this.cluster = "";
+        while (true) {
+            let c = this.getopt(true);
+            if (c == "" or c == "c" or c == "m") {
+                break;
+            }
+            if (c == "E") {
+                this.ignoreEnvironment = 1;
+            } else if (c == "I") {
+                this.isolated = 1;
+                this.ignoreEnvironment = 1;
+            } else if (c == "X") {
+                this.xOptions.push(this.optarg);
+            }
+        }
+        this.optind = 0;
+        this.cluster = "";
+    }
+
+    ## Parses the command line and reads the environment. Returns -1 to go
+    ## on, else the status to exit with (after -h, -V or an error, which it
+    ## has printed).
+    pub modifier func parse(): int {
+        this.preParse();
+        while (true) {
+            let c = this.getopt(false);
+            if (c == "") {
+                break;
+            }
+            if (c == "c") {
+                # -c and -m end the options: what follows is the program's.
+                this.command = Some(this.optarg + "\n");
+                break;
+            }
+            if (c == "m") {
+                this.module = Some(this.optarg);
+                break;
+            }
+            let status = this.applyOption(c);
+            if (status >= 0) {
+                return status;
+            }
+        }
+        if (this.printVersion > 0) {
+            if (this.printVersion >= 2) {
+                print("Python 3.15.2 (loup-python)\n");
+            } else {
+                print("Python 3.15.2\n");
+            }
+            return 0;
+        }
+        if (this.command == None and this.module == None and this.optind < this.args.len()
+            and this.args[this.optind] != "-") {
+            this.filename = Some(this.args[this.optind]);
+        }
+        var first = this.optind;
+        if (this.command != None or this.module != None) {
+            first -= 1;
+        }
+        this.argv = [];
+        var k = first;
+        while (k < this.args.len()) {
+            this.argv.push(this.args[k]);
+            k += 1;
+        }
+        if (this.argv.len() == 0) {
+            this.argv.push("");
+        }
+        if (this.command != None) {
+            this.argv[0] = "-c";
+        } else if (this.module != None) {
+            this.argv[0] = "-m";
+        }
+        return this.readEnvironment();
+    }
+
+    ## One option of the main pass (config_parse_cmdline's switch): -1 to
+    ## go on, else the exit status.
+    modifier func applyOption(c: string): int {
+        if (c == "b") {
+            this.bytesWarning += 1;
+        } else if (c == "B") {
+            this.dontWriteBytecode = 1;
+        } else if (c == "d") {
+            this.debug += 1;
+        } else if (c == "i") {
+            this.inspect += 1;
+            this.interactive += 1;
+        } else if (c == "I") {
+            this.isolated = 1;
+        } else if (c == "O") {
+            this.optimize += 1;
+        } else if (c == "P") {
+            this.safePath = true;
+        } else if (c == "s") {
+            this.noUserSite = 1;
+        } else if (c == "S") {
+            this.noSite = 1;
+        } else if (c == "u") {
+            this.unbuffered = true;
+        } else if (c == "v") {
+            this.verbose += 1;
+        } else if (c == "x") {
+            this.skipFirstLine = true;
+        } else if (c == "q") {
+            this.quiet += 1;
+        } else if (c == "V") {
+            this.printVersion += 1;
+        } else if (c == "W") {
+            this.warnOptions.push(this.optarg);
+        } else if (c == "E" or c == "t" or c == "X" or c == "R") {
+            # -E and -X were read by preParse; -t and -R are ignored.
+        } else if (c == "h" or c == "?") {
+            print(usageLine(this.programName) + usageHelp());
+            return 0;
+        } else if (c == "0") {
+            if (this.optarg == "always" or this.optarg == "never" or this.optarg == "default") {
+                this.checkHashPycs = this.optarg;
+            } else {
+                printErr("--check-hash-based-pycs must be one of 'default', 'always', or 'never'");
+                return this.usageError();
+            }
+        } else if (c == "1") {
+            print(usageLine(this.programName) + usageHelp() + "\n" + usageEnv() + "\n" + usageXoptions());
+            return 0;
+        } else if (c == "2") {
+            print(usageXoptions());
+            return 0;
+        } else if (c == "3") {
+            print(usageEnv());
+            return 0;
+        } else {
+            return this.usageError();
+        }
+        return -1;
+    }
+
+    ## config_usage(1, program): the usage line and a hint, status 2.
+    pub func usageError(): int {
+        printErr(usageLine(this.programName).slice(0, usageLine(this.programName).len() - 1));
+        printErr("Try `python -h' for more information.");
+        return 2;
+    }
+
+    ## A flag set from the environment as _Py_get_env_flag does: an integer
+    ## value raises the flag to it, any other text to 1.
+    func envFlag(current: int, name: string): int {
+        let text = this.pyEnv(name);
+        if (text == "") {
+            return current;
+        }
+        var value = 1;
+        match parseDecimal(text) {
+            Some(n) => {
+                if (n >= 0) {
+                    value = n;
+                }
+            },
+            None => {},
+        }
+        return if (value > current) { value } else { current };
+    }
+
+    ## The environment variables (unless -E or -I), the -X options, and the
+    ## options -I implies; then sys.warnoptions. -1 to go on, else the
+    ## exit status after a fatal error.
+    modifier func readEnvironment(): int {
+        if (this.isolated != 0) {
+            this.ignoreEnvironment = 1;
+            this.safePath = true;
+            this.noUserSite = 1;
+        }
+        this.debug = this.envFlag(this.debug, "PYTHONDEBUG");
+        this.verbose = this.envFlag(this.verbose, "PYTHONVERBOSE");
+        this.optimize = this.envFlag(this.optimize, "PYTHONOPTIMIZE");
+        if (this.inspect == 0) {
+            this.inspect = this.envFlag(0, "PYTHONINSPECT");
+        }
+        if (this.envFlag(0, "PYTHONDONTWRITEBYTECODE") > 0) {
+            this.dontWriteBytecode = 1;
+        }
+        if (this.envFlag(0, "PYTHONNOUSERSITE") > 0) {
+            this.noUserSite = 1;
+        }
+        if (this.envFlag(0, "PYTHONUNBUFFERED") > 0) {
+            this.unbuffered = true;
+        }
+        if (this.pyEnv("PYTHONSAFEPATH") != "") {
+            this.safePath = true;
+        }
+        if (this.pyEnv("PYTHONDEVMODE") != "") {
+            this.devMode = true;
+        }
+        if (this.pyEnv("PYTHONNODEBUGRANGES") != "") {
+            this.noDebugRanges = true;
+        }
+        if (this.pyEnv("PYTHONFAULTHANDLER") != "") {
+            this.faultHandler = true;
+        }
+        let frames = this.pyEnv("PYTHONTRACEMALLOC");
+        if (frames != "") {
+            match parseDecimal(frames) {
+                Some(n) => {
+                    if (n > 65535) {
+                        return fatalError("config_init_tracemalloc", "PYTHONTRACEMALLOC: invalid number of frames");
+                    }
+                    this.traceMalloc = n;
+                },
+                None => {
+                    return fatalError("config_init_tracemalloc", "PYTHONTRACEMALLOC: invalid number of frames");
+                },
+            }
+        }
+        if (this.pyEnv("PYTHONWARNDEFAULTENCODING") != "") {
+            this.warnDefaultEncoding = 1;
+        }
+        let utf8 = this.pyEnv("PYTHONUTF8");
+        if (utf8 == "1") {
+            this.utf8Mode = 1;
+        } else if (utf8 == "0") {
+            this.utf8Mode = 0;
+        } else if (utf8 != "") {
+            return fatalError("config_init_utf8_mode", "invalid PYTHONUTF8 environment variable value");
+        }
+        let cachePrefix = this.pyEnv("PYTHONPYCACHEPREFIX");
+        if (cachePrefix != "") {
+            this.pycachePrefix = Some(cachePrefix);
+        }
+        let digits = this.pyEnv("PYTHONINTMAXSTRDIGITS");
+        if (digits != "") {
+            match parseDecimal(digits) {
+                Some(n) => {
+                    if (n != 0 and n < 640) {
+                        return fatalError("config_init_int_max_str_digits", "PYTHONINTMAXSTRDIGITS: invalid limit; must be >= 640 or 0 for unlimited.");
+                    }
+                    this.intMaxStrDigits = n;
+                },
+                None => {
+                    return fatalError("config_init_int_max_str_digits", "PYTHONINTMAXSTRDIGITS: invalid limit; must be >= 640 or 0 for unlimited.");
+                },
+            }
+        }
+        let lazy = this.pyEnv("PYTHON_LAZY_IMPORTS");
+        if (lazy != "") {
+            let status = this.setLazyImports(lazy, "PYTHON_LAZY_IMPORTS");
+            if (status >= 0) {
+                return status;
+            }
+        }
+        this.startupFile = this.pyEnv("PYTHONSTARTUP");
+        this.ioEncoding = this.pyEnv("PYTHONIOENCODING");
+        let status = this.applyXOptions();
+        if (status >= 0) {
+            return status;
+        }
+        if (this.intMaxStrDigits < 0) {
+            this.intMaxStrDigits = 4300;
+        }
+        this.buildWarnOptions();
+        return -1;
+    }
+
+    ## -X lazy_imports / $PYTHON_LAZY_IMPORTS.
+    modifier func setLazyImports(value: string, source: string): int {
+        if (value == "all") {
+            this.lazyImports = 1;
+        } else if (value == "none") {
+            this.lazyImports = 0;
+        } else if (value == "normal") {
+            this.lazyImports = -1;
+        } else {
+            return fatalError("config_init_lazy_imports", i"{$ source $}: invalid value; expected 'all' or 'normal'");
+        }
+        return -1;
+    }
+
+    ## The -X options loup-python acts on (all are kept in sys._xoptions).
+    modifier func applyXOptions(): int {
+        for (opt in this.xOptions) {
+            let eq = opt.indexOf("=");
+            let key = if (eq >= 0) { opt.slice(0, eq) } else { opt };
+            let value = if (eq >= 0) { opt.slice(eq + 1, opt.len()) } else { "" };
+            if (key == "dev") {
+                this.devMode = true;
+            } else if (key == "no_debug_ranges") {
+                this.noDebugRanges = true;
+            } else if (key == "utf8") {
+                if (eq < 0 or value == "1") {
+                    this.utf8Mode = 1;
+                } else if (value == "0") {
+                    this.utf8Mode = 0;
+                } else {
+                    return fatalError("preconfig_init_utf8_mode", "invalid -X utf8 option value");
+                }
+            } else if (key == "warn_default_encoding") {
+                this.warnDefaultEncoding = 1;
+            } else if (key == "pycache_prefix") {
+                this.pycachePrefix = if (value == "") { None } else { Some(value) };
+            } else if (key == "lazy_imports") {
+                let status = this.setLazyImports(value, "-X lazy_imports");
+                if (status >= 0) {
+                    return status;
+                }
+            } else if (key == "int_max_str_digits") {
+                match parseDecimal(value) {
+                    Some(n) => {
+                        if (n != 0 and n < 640) {
+                            return fatalError("config_init_int_max_str_digits", "-X int_max_str_digits: invalid limit; must be >= 640 or 0 for unlimited.");
+                        }
+                        this.intMaxStrDigits = n;
+                    },
+                    None => {
+                        return fatalError("config_init_int_max_str_digits", "-X int_max_str_digits: invalid limit; must be >= 640 or 0 for unlimited.");
+                    },
+                }
+            } else if (key == "faulthandler") {
+                this.faultHandler = true;
+            } else if (key == "tracemalloc") {
+                if (eq < 0) {
+                    this.traceMalloc = 1;
+                } else {
+                    match parseDecimal(value) {
+                        Some(n) => {
+                            if (n > 65535) {
+                                return fatalError("config_init_tracemalloc", "-X tracemalloc=NFRAME: invalid number of frames");
+                            }
+                            this.traceMalloc = n;
+                        },
+                        None => {
+                            return fatalError("config_init_tracemalloc", "-X tracemalloc=NFRAME: invalid number of frames");
+                        },
+                    }
+                }
+            } else if (key == "context_aware_warnings") {
+                this.contextAwareWarnings = if (value == "0") { 0 } else { 1 };
+            } else if (key == "thread_inherit_context") {
+                this.threadInheritContext = if (value == "0") { 0 } else { 1 };
+            }
+        }
+        return -1;
+    }
+
+    ## sys.warnoptions as config_init_warnoptions builds it: "default" for
+    ## -X dev, then $PYTHONWARNINGS's comma-separated items, the -W options,
+    ## and the -b filter, each kept once.
+    modifier func buildWarnOptions(): void {
+        let cmdline = this.warnOptions;
+        var out: list[string] = [];
+        if (this.devMode) {
+            out.push("default");
+        }
+        let fromEnv = this.pyEnv("PYTHONWARNINGS");
+        if (fromEnv != "") {
+            for (item in fromEnv.split(",")) {
+                if (item != "" and !out.contains(item)) {
+                    out.push(item);
+                }
+            }
+        }
+        for (item in cmdline) {
+            if (!out.contains(item)) {
+                out.push(item);
+            }
+        }
+        if (this.bytesWarning > 0) {
+            let filter = if (this.bytesWarning > 1) { "error::BytesWarning" } else { "default::BytesWarning" };
+            if (!out.contains(filter)) {
+                out.push(filter);
+            }
+        }
+        this.warnOptions = out;
+    }
+
+    ## Whether running asks for the interactive prompt afterwards (or
+    ## instead): -i, $PYTHONINSPECT, or no program with a terminal.
+    pub func runsCode(): bool {
+        return this.command != None or this.module != None or this.filename != None;
+    }
+}
+
+## dir joined with the relative path rel, with "." and ".." parts
+## resolved as os.path.normpath does (dir is absolute).
+pub func normJoin(dir: string, rel: string): string {
+    var parts: list[string] = [];
+    for (p in (dir + "/" + rel).split("/")) {
+        if (p == "" or p == ".") {
+            continue;
+        }
+        if (p == "..") {
+            if (parts.len() > 0) {
+                parts.pop();
+            }
+            continue;
+        }
+        parts.push(p);
+    }
+    return "/" + parts.join("/");
+}
+
+## A non-negative decimal integer, or None.
+pub func parseDecimal(text: string): Option[int] {
+    if (text == "" or text.len() > 18) {
+        return None;
+    }
+    var n = 0;
+    for (ch in text.chars()) {
+        let d = "0123456789".indexOf(ch);
+        if (d < 0) {
+            return None;
+        }
+        n = n * 10 + d;
+    }
+    return Some(n);
+}
+
+## The encoding a PEP 263 comment line declares, "" for none: the name
+## after "coding:" or "coding=" (Python source read from bytes).
+pub func codingOf(line: string): string {
+    let nameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.";
+    var at = line.indexOf("coding");
+    while (at >= 0) {
+        let sep = at + 6;
+        if (sep < line.len() and (line.slice(sep, sep + 1) == ":" or line.slice(sep, sep + 1) == "=")) {
+            var k = sep + 1;
+            while (k < line.len() and (line.slice(k, k + 1) == " " or line.slice(k, k + 1) == "\t")) {
+                k += 1;
+            }
+            let start = k;
+            while (k < line.len() and nameChars.contains(line.slice(k, k + 1))) {
+                k += 1;
+            }
+            if (k > start) {
+                return line.slice(start, k);
+            }
+        }
+        let next = line.slice(sep, line.len()).indexOf("coding");
+        at = if (next >= 0) { sep + next } else { -1 };
+    }
+    return "";
+}
+
+## CPython's report of a fatal error at startup, status 1.
+pub func fatalError(origin: string, message: string): int {
+    printErr(i"Fatal Python error: {$ origin $}: {$ message $}");
+    printErr("Python runtime state: preinitialized");
+    printErr("");
+    return 1;
+}
+
+## CPython's usage line.
+pub func usageLine(program: string): string {
+    return i"usage: {$ program $} [option] ... [-c cmd | -m mod | file | -] [arg] ...\n";
+}
+
+## CPython's usage_help: the text of -h after the usage line.
+pub func usageHelp(): string {
+    let lines: list[string] = [
+        "Options (and corresponding environment variables):",
+        "-b     : issue warnings about converting bytes/bytearray to str and comparing",
+        "         bytes/bytearray with str or bytes with int. (-bb: issue errors)",
+        "         deprecated since 3.15 and will become no-op in 3.17.",
+        "-B     : don't write .pyc files on import; also PYTHONDONTWRITEBYTECODE=x",
+        "-c cmd : program passed in as string (terminates option list)",
+        "-d     : turn on parser debugging output (for experts only, only works on",
+        "         debug builds); also PYTHONDEBUG=x",
+        "-E     : ignore PYTHON* environment variables (such as PYTHONPATH)",
+        "-h     : print this help message and exit (also -? or --help)",
+        "-i     : inspect interactively after running script; forces a prompt even",
+        "         if stdin does not appear to be a terminal; also PYTHONINSPECT=x",
+        "-I     : isolate Python from the user's environment (implies -E, -P and -s)",
+        "-m mod : run library module as a script (terminates option list)",
+        "-O     : remove assert and __debug__-dependent statements; add .opt-1 before",
+        "         .pyc extension; also PYTHONOPTIMIZE=x",
+        "-OO    : do -O changes and also discard docstrings; add .opt-2 before",
+        "         .pyc extension",
+        "-P     : don't prepend a potentially unsafe path to sys.path; also",
+        "         PYTHONSAFEPATH",
+        "-q     : don't print version and copyright messages on interactive startup",
+        "-s     : don't add user site directory to sys.path; also PYTHONNOUSERSITE=x",
+        "-S     : don't imply 'import site' on initialization",
+        "-u     : force the stdout and stderr streams to be unbuffered;",
+        "         this option has no effect on stdin; also PYTHONUNBUFFERED=x",
+        "-v     : verbose (trace import statements); also PYTHONVERBOSE=x",
+        "         can be supplied multiple times to increase verbosity",
+        "-V     : print the Python version number and exit (also --version)",
+        "         when given twice, print more information about the build",
+        "-W arg : warning control; arg is action:message:category:module:lineno",
+        "         also PYTHONWARNINGS=arg",
+        "-x     : skip first line of source, allowing use of non-Unix forms of #!cmd",
+        "-X opt : set implementation-specific option",
+        "--check-hash-based-pycs always|default|never:",
+        "         control how Python invalidates hash-based .pyc files",
+        "--help-env: print help about Python environment variables and exit",
+        "--help-xoptions: print help about implementation-specific -X options and exit",
+        "--help-all: print complete help information and exit",
+        "",
+        "Arguments:",
+        "file   : program read from script file",
+        "-      : program read from stdin (default; interactive mode if a tty)",
+        "arg ...: arguments passed to program in sys.argv[1:]",
+    ];
+    return lines.join("\n") + "\n";
+}
+
+## CPython's usage_envvars (--help-env).
+pub func usageEnv(): string {
+    let lines: list[string] = [
+        "Environment variables that change behavior:",
+        "PYTHONASYNCIODEBUG: enable asyncio debug mode",
+        "PYTHON_BASIC_REPL: use the traditional parser-based REPL",
+        "PYTHONBREAKPOINT: if this variable is set to 0, it disables the default",
+        "                  debugger.  It can be set to the callable of your debugger of",
+        "                  choice.",
+        "PYTHONCASEOK    : ignore case in 'import' statements (Windows)",
+        "PYTHONCOERCECLOCALE: if this variable is set to 0, it disables the locale",
+        "                  coercion behavior.  Use PYTHONCOERCECLOCALE=warn to request",
+        "                  display of locale coercion and locale compatibility warnings",
+        "                  on stderr.",
+        "PYTHON_COLORS   : if this variable is set to 1, the interpreter will colorize",
+        "                  various kinds of output.  Setting it to 0 deactivates",
+        "                  this behavior.",
+        "PYTHONEXECUTABLE: set sys.argv[0] to this value (macOS only)",
+        "PYTHONHASHSEED  : if this variable is set to 'random', a random value is used",
+        "                  to seed the hashes of str and bytes objects.  It can also be",
+        "                  set to an integer in the range [0,4294967295] to get hash",
+        "                  values with a predictable seed.",
+        "PYTHON_HISTORY  : the location of a .python_history file.",
+        "PYTHONHOME      : alternate <prefix> directory (or <prefix>:<exec_prefix>).",
+        "                  The default module search path uses <prefix>/lib/pythonX.X.",
+        "PYTHONIOENCODING: encoding[:errors] used for stdin/stdout/stderr",
+        "PYTHONMALLOC    : set the Python memory allocators and/or install debug hooks",
+        "                  on Python memory allocators.  Use PYTHONMALLOC=debug to",
+        "                  install debug hooks.",
+        "PYTHONMALLOCSTATS: print memory allocator statistics",
+        "PYTHONPATH      : ':'-separated list of directories prefixed to the",
+        "                  default module search path.  The result is sys.path.",
+        "PYTHONPLATLIBDIR: override sys.platlibdir",
+        "PYTHONSTARTUP   : file executed on interactive startup (no default)",
+        "PYTHONUSERBASE  : defines the user base directory (site.USER_BASE)",
+        "",
+        "These variables have equivalent command-line options (see --help for details):",
+        "PYTHON_CONTEXT_AWARE_WARNINGS: if true (1), enable thread-safe warnings",
+        "                  module behaviour (-X context_aware_warnings)",
+        "PYTHON_CPU_COUNT: override the return value of os.cpu_count() (-X cpu_count)",
+        "PYTHONDEBUG     : enable parser debug mode (-d)",
+        "PYTHONDEVMODE   : enable Python Development Mode (-X dev)",
+        "PYTHONDONTWRITEBYTECODE: don't write .pyc files (-B)",
+        "PYTHONFAULTHANDLER: dump the Python traceback on fatal errors (-X faulthandler)",
+        "PYTHON_FROZEN_MODULES: whether to use frozen modules; the default is \"on\"",
+        "                  for installed Python and \"off\" for a local build",
+        "                  (-X frozen_modules)",
+        "PYTHONINSPECT   : inspect interactively after running script (-i)",
+        "PYTHONINTMAXSTRDIGITS: limit the size of int<->str conversions;",
+        "                  0 disables the limit (-X int_max_str_digits=N)",
+        "PYTHON_LAZY_IMPORTS: control global lazy imports (-X lazy_imports)",
+        "PYTHONNODEBUGRANGES: don't include extra location information in code objects",
+        "                  (-X no_debug_ranges)",
+        "PYTHONNOUSERSITE: disable user site directory (-s)",
+        "PYTHONOPTIMIZE  : enable level 1 optimizations (-O)",
+        "PYTHON_PERF_JIT_SUPPORT: enable Linux \"perf\" profiler support with JIT",
+        "                  (-X perf_jit)",
+        "PYTHONPERFSUPPORT: support the Linux \"perf\" profiler (-X perf)",
+        "PYTHONPROFILEIMPORTTIME: show how long each import takes (-X importtime)",
+        "PYTHONPYCACHEPREFIX: root directory for bytecode cache (pyc) files",
+        "                  (-X pycache_prefix)",
+        "PYTHONSAFEPATH  : don't prepend a potentially unsafe path to sys.path.",
+        "PYTHON_THREAD_INHERIT_CONTEXT: if true (1), threads inherit context vars",
+        "                  (-X thread_inherit_context)",
+        "PYTHONTRACEMALLOC: trace Python memory allocations (-X tracemalloc)",
+        "PYTHONUNBUFFERED: disable stdout/stderr buffering (-u)",
+        "PYTHONUTF8      : control the UTF-8 mode (-X utf8)",
+        "PYTHONVERBOSE   : trace import statements (-v)",
+        "PYTHONWARNDEFAULTENCODING: enable opt-in EncodingWarning for 'encoding=None'",
+        "                  (-X warn_default_encoding)",
+        "PYTHONWARNINGS  : warning control (-W)",
+    ];
+    return lines.join("\n") + "\n";
+}
+
+## CPython's usage_xoptions (--help-xoptions).
+pub func usageXoptions(): string {
+    let lines: list[string] = [
+        "The following implementation-specific options are available:",
+        "-X context_aware_warnings=[0|1]: if true (1) then the warnings module will",
+        "         use a context variables; if false (0) then the warnings module will",
+        "         use module globals, which is not concurrent-safe; set to true for",
+        "         free-threaded builds and false otherwise; also",
+        "         PYTHON_CONTEXT_AWARE_WARNINGS",
+        "-X cpu_count=N: override the return value of os.cpu_count();",
+        "         -X cpu_count=default cancels overriding; also PYTHON_CPU_COUNT",
+        "-X dev : enable Python Development Mode; also PYTHONDEVMODE",
+        "-X disable-remote-debug: disable remote debugging; also PYTHON_DISABLE_REMOTE_DEBUG",
+        "-X faulthandler: dump the Python traceback on fatal errors;",
+        "         also PYTHONFAULTHANDLER",
+        "-X frozen_modules=[on|off]: whether to use frozen modules; the default is \"on\"",
+        "         for installed Python and \"off\" for a local build;",
+        "         also PYTHON_FROZEN_MODULES",
+        "-X importtime[=2]: show how long each import takes; use -X importtime=2 to",
+        "         log imports of already-loaded modules; also PYTHONPROFILEIMPORTTIME",
+        "-X int_max_str_digits=N: limit the size of int<->str conversions;",
+        "         0 disables the limit; also PYTHONINTMAXSTRDIGITS",
+        "-X lazy_imports=[all|normal]: control global lazy imports;",
+        "         default is normal; also PYTHON_LAZY_IMPORTS",
+        "-X no_debug_ranges: don't include extra location information in code objects;",
+        "         also PYTHONNODEBUGRANGES",
+        "-X pathconfig_warnings=[0|1]: if true (1) then path configuration is allowed",
+        "         to log warnings into stderr; if false (0) suppress these warnings;",
+        "         set to true by default; also PYTHON_PATHCONFIG_WARNINGS",
+        "-X perf: support the Linux \"perf\" profiler; also PYTHONPERFSUPPORT=1",
+        "-X perf_jit: support the Linux \"perf\" profiler with DWARF support;",
+        "         also PYTHON_PERF_JIT_SUPPORT=1",
+        "-X pycache_prefix=PATH: write .pyc files to a parallel tree instead of to the",
+        "         code tree; also PYTHONPYCACHEPREFIX",
+        "-X showrefcount: output the total reference count and number of used",
+        "         memory blocks when the program finishes or after each statement in",
+        "         the interactive interpreter; only works on debug builds",
+        "-X thread_inherit_context=[0|1]: enable (1) or disable (0) threads inheriting",
+        "         context vars by default; enabled by default in the free-threaded",
+        "         build and disabled otherwise; also PYTHON_THREAD_INHERIT_CONTEXT",
+        "-X tracemalloc[=N]: trace Python memory allocations; N sets a traceback limit",
+        "         of N frames (default: 1); also PYTHONTRACEMALLOC=N",
+        "-X utf8[=0|1]: enable (1) or disable (0) UTF-8 mode; also PYTHONUTF8",
+        "-X warn_default_encoding: enable opt-in EncodingWarning for 'encoding=None';",
+        "         also PYTHONWARNDEFAULTENCODING",
+    ];
+    return lines.join("\n") + "\n";
+}
+

@@ -1,0 +1,305 @@
+===== chain_cause rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/chain_cause.py", line 2, in <module>
+  err:     1/0
+  err:     ~^~
+  err: ZeroDivisionError: division by zero
+  err: 
+  err: The above exception was the direct cause of the following exception:
+  err: 
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/chain_cause.py", line 4, in <module>
+  err:     raise ValueError('v') from e
+  err: ValueError: v
+===== chain_context rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/chain_context.py", line 3, in f
+  err:     {}['k']
+  err:     ~~^^^^^
+  err: KeyError: 'k'
+  err: 
+  err: During handling of the above exception, another exception occurred:
+  err: 
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/chain_context.py", line 6, in <module>
+  err:     f()
+  err:     ~^^
+  err:   File "<tmp>/chain_context.py", line 5, in f
+  err:     raise ValueError('v')
+  err: ValueError: v
+===== chain_suppressed rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/chain_suppressed.py", line 4, in <module>
+  err:     raise ValueError('quiet') from None
+  err: ValueError: quiet
+===== group rc 1
+  err:   + Exception Group Traceback (most recent call last):
+  err:   |   File "<tmp>/group.py", line 1, in <module>
+  err:   |     raise ExceptionGroup('eg', [ValueError(1), TypeError(2)])
+  err:   | ExceptionGroup: eg (2 sub-exceptions)
+  err:   +-+---------------- 1 ----------------
+  err:     | ValueError: 1
+  err:     +---------------- 2 ----------------
+  err:     | TypeError: 2
+  err:     +------------------------------------
+===== nested_group rc 1
+  err:   + Exception Group Traceback (most recent call last):
+  err:   |   File "<tmp>/nested_group.py", line 1, in <module>
+  err:   |     raise ExceptionGroup('outer', [ExceptionGroup('inner', [KeyError('k')]), OSError('o')])
+  err:   | ExceptionGroup: outer (2 sub-exceptions)
+  err:   +-+---------------- 1 ----------------
+  err:     | ExceptionGroup: inner (1 sub-exception)
+  err:     +-+---------------- 1 ----------------
+  err:       | KeyError: 'k'
+  err:       +------------------------------------
+  err:     +---------------- 2 ----------------
+  err:     | OSError: o
+  err:     +------------------------------------
+===== wide_group rc 1
+  err:   + Exception Group Traceback (most recent call last):
+  err:   |   File "<tmp>/wide_group.py", line 1, in <module>
+  err:   |     raise ExceptionGroup('many', [ValueError(i) for i in range(20)])
+  err:   | ExceptionGroup: many (20 sub-exceptions)
+  err:   +-+---------------- 1 ----------------
+  err:     | ValueError: 0
+  err:     +---------------- 2 ----------------
+  err:     | ValueError: 1
+  err:     +---------------- 3 ----------------
+  err:     | ValueError: 2
+  err:     +---------------- 4 ----------------
+  err:     | ValueError: 3
+  err:     +---------------- 5 ----------------
+  err:     | ValueError: 4
+  err:     +---------------- 6 ----------------
+  err:     | ValueError: 5
+  err:     +---------------- 7 ----------------
+  err:     | ValueError: 6
+  err:     +---------------- 8 ----------------
+  err:     | ValueError: 7
+  err:     +---------------- 9 ----------------
+  err:     | ValueError: 8
+  err:     +---------------- 10 ----------------
+  err:     | ValueError: 9
+  err:     +---------------- 11 ----------------
+  err:     | ValueError: 10
+  err:     +---------------- 12 ----------------
+  err:     | ValueError: 11
+  err:     +---------------- 13 ----------------
+  err:     | ValueError: 12
+  err:     +---------------- 14 ----------------
+  err:     | ValueError: 13
+  err:     +---------------- 15 ----------------
+  err:     | ValueError: 14
+  err:     +---------------- ... ----------------
+  err:     | and 5 more exceptions
+  err:     +------------------------------------
+===== notes rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/notes.py", line 4, in <module>
+  err:     raise e
+  err: ValueError: v
+  err: note one
+  err: note two
+===== repeat rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/repeat.py", line 5, in <module>
+  err:     g(30)
+  err:     ~^^^^
+  err:   File "<tmp>/repeat.py", line 4, in g
+  err:     g(n - 1)
+  err:     ~^^^^^^^
+  err:   File "<tmp>/repeat.py", line 4, in g
+  err:     g(n - 1)
+  err:     ~^^^^^^^
+  err:   File "<tmp>/repeat.py", line 4, in g
+  err:     g(n - 1)
+  err:     ~^^^^^^^
+  err:   [Previous line repeated 27 more times]
+  err:   File "<tmp>/repeat.py", line 3, in g
+  err:     raise ValueError('bottom')
+  err: ValueError: bottom
+===== str_failed rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/str_failed.py", line 4, in <module>
+  err:     raise E()
+  err: E: <exception str() failed>
+===== name_suggestion rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/name_suggestion.py", line 3, in <module>
+  err:     f()
+  err:     ~^^
+  err:   File "<tmp>/name_suggestion.py", line 2, in f
+  err:     prnt('x')
+  err:     ^^^^
+  err: NameError: name 'prnt' is not defined. Did you mean: 'print'?
+===== attr_suggestion rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/attr_suggestion.py", line 2, in <module>
+  err:     sys.exc_infox
+  err: AttributeError: module 'sys' has no attribute 'exc_infox'. Did you mean '.exc_info' instead of '.exc_infox'?
+===== import_suggestion rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/import_suggestion.py", line 3, in <module>
+  err:     from helpermod import pathx
+  err: ImportError: cannot import name 'pathx' from 'helpermod' (<tmp>/helpermod.py). Did you mean: 'path'?
+===== forgot_import rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/forgot_import.py", line 3, in <module>
+  err:     f()
+  err:     ~^^
+  err:   File "<tmp>/forgot_import.py", line 2, in f
+  err:     return sys.argv
+  err:            ^^^
+  err: NameError: name 'sys' is not defined. Did you forget to import 'sys'?
+===== local_suggestion rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/local_suggestion.py", line 4, in <module>
+  err:     f()
+  err:     ~^^
+  err:   File "<tmp>/local_suggestion.py", line 3, in f
+  err:     return countr
+  err:            ^^^^^^
+  err: NameError: name 'countr' is not defined. Did you mean: 'counter'?
+===== keyboard rc -2
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/keyboard.py", line 1, in <module>
+  err:     raise KeyboardInterrupt
+  err: KeyboardInterrupt
+===== systemexit_str rc 1
+  err: bye
+===== systemexit_int rc 3
+===== syntax_main rc 1
+  err:   File "<tmp>/syntax_main.py", line 1
+  err:     x = (1,
+  err:         ^
+  err: SyntaxError: '(' was never closed
+===== syntax_def rc 1
+  err:   File "<tmp>/syntax_def.py", line 1
+  err:     def f(:
+  err:           ^
+  err: SyntaxError: invalid syntax
+===== syntax_indent rc 1
+  err:   File "<tmp>/syntax_indent.py", line 2
+  err:     print(1)
+  err:     ^^^^^
+  err: IndentationError: expected an indented block after 'if' statement on line 1
+===== excepthook rc 1
+  out: hook ValueError x 5
+===== excepthook_raises rc 1
+  err: Error in sys.excepthook:
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/excepthook_raises.py", line 3, in h
+  err:     raise TypeError('in hook')
+  err: TypeError: in hook
+  err: 
+  err: Original exception was:
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/excepthook_raises.py", line 5, in <module>
+  err:     raise ValueError('v')
+  err: ValueError: v
+===== excepthook_missing rc 1
+  err: sys.excepthook is missing
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/excepthook_missing.py", line 3, in <module>
+  err:     raise ValueError('v')
+  err: ValueError: v
+===== atexit_error rc 0
+  out: end
+  err: Exception ignored in atexit callback <function bye at 0x...>:
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/atexit_error.py", line 3, in bye
+  err:     raise ValueError('at exit')
+  err: ValueError: at exit
+===== thread rc 0
+  err: Exception in thread worker:
+  err: Traceback (most recent call last):
+  err:   File "<stdlib>/threading.py", line 1219, in _bootstrap_inner
+  err:     self._context.run(self.run)
+  err:     ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  err:   File "<stdlib>/threading.py", line 1161, in run
+  err:     self._target(*self._args, **self._kwargs)
+  err:     ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  err:   File "<tmp>/thread.py", line 3, in work
+  err:     return {}['missing']
+  err:            ~~^^^^^^^^^^^
+  err: KeyError: 'missing'
+===== thread_unraisable rc 0
+  err: Exception ignored in thread started by <function work at 0x...>:
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/thread_unraisable.py", line 5, in work
+  err:     raise ValueError('in thread')
+  err: ValueError: in thread
+===== carets rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/carets.py", line 3, in <module>
+  err:     f({'x': 1}, {})
+  err:     ~^^^^^^^^^^^^^^
+  err:   File "<tmp>/carets.py", line 2, in f
+  err:     return a['x'] + b['y']
+  err:                     ~^^^^^
+  err: KeyError: 'y'
+===== long_line rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/long_line.py", line 2, in <module>
+  err:     result = x['a'] + x['b'] + x['a'] + x['a'] + x['a'] + x['a'] + x['a'] + x['a']
+  err:                       ~^^^^^
+  err: KeyError: 'b'
+===== syntax_import rc 1
+  err: Traceback (most recent call last):
+  err:   File "<tmp>/importer.py", line 1, in <module>
+  err:     import badmod
+  err:   File "<tmp>/badmod.py", line 1
+  err:     x = = 1
+  err:         ^
+  err: SyntaxError: invalid syntax
+===== force_color rc 1
+'Traceback (most recent call last):\n  File \x1b[35m"<tmp>/colors.py"\x1b[0m, line \x1b[35m3\x1b[0m, in \x1b[35m<module>\x1b[0m\n    \x1b[31mf\x1b[0m\x1b[1;31m({\'a\': 1})\x1b[0m\n    \x1b[31m~\x1b[0m\x1b[1;31m^^^^^^^^^^\x1b[0m\n  File \x1b[35m"<tmp>/colors.py"\x1b[0m, line \x1b[35m2\x1b[0m, in \x1b[35mf\x1b[0m\n    return d[\'a\'] + \x1b[31md\x1b[0m\x1b[1;31m[\'b\']\x1b[0m\n                    \x1b[31m~\x1b[0m\x1b[1;31m^^^^^\x1b[0m\n\x1b[1;35mKeyError\x1b[0m: \x1b[35m\'b\'\x1b[0m\n'
+===== python_colors rc 1
+'Traceback (most recent call last):\n  File \x1b[35m"<tmp>/colors.py"\x1b[0m, line \x1b[35m3\x1b[0m, in \x1b[35m<module>\x1b[0m\n    \x1b[31mf\x1b[0m\x1b[1;31m({\'a\': 1})\x1b[0m\n    \x1b[31m~\x1b[0m\x1b[1;31m^^^^^^^^^^\x1b[0m\n  File \x1b[35m"<tmp>/colors.py"\x1b[0m, line \x1b[35m2\x1b[0m, in \x1b[35mf\x1b[0m\n    return d[\'a\'] + \x1b[31md\x1b[0m\x1b[1;31m[\'b\']\x1b[0m\n                    \x1b[31m~\x1b[0m\x1b[1;31m^^^^^\x1b[0m\n\x1b[1;35mKeyError\x1b[0m: \x1b[35m\'b\'\x1b[0m\n'
+===== python_colors_off rc 1
+'Traceback (most recent call last):\n  File "<tmp>/colors.py", line 3, in <module>\n    f({\'a\': 1})\n    ~^^^^^^^^^^\n  File "<tmp>/colors.py", line 2, in f\n    return d[\'a\'] + d[\'b\']\n                    ~^^^^^\nKeyError: \'b\'\n'
+===== no_color rc 1
+'Traceback (most recent call last):\n  File "<tmp>/colors.py", line 3, in <module>\n    f({\'a\': 1})\n    ~^^^^^^^^^^\n  File "<tmp>/colors.py", line 2, in f\n    return d[\'a\'] + d[\'b\']\n                    ~^^^^^\nKeyError: \'b\'\n'
+===== term_dumb rc 1
+'Traceback (most recent call last):\n  File \x1b[35m"<tmp>/colors.py"\x1b[0m, line \x1b[35m3\x1b[0m, in \x1b[35m<module>\x1b[0m\n    \x1b[31mf\x1b[0m\x1b[1;31m({\'a\': 1})\x1b[0m\n    \x1b[31m~\x1b[0m\x1b[1;31m^^^^^^^^^^\x1b[0m\n  File \x1b[35m"<tmp>/colors.py"\x1b[0m, line \x1b[35m2\x1b[0m, in \x1b[35mf\x1b[0m\n    return d[\'a\'] + \x1b[31md\x1b[0m\x1b[1;31m[\'b\']\x1b[0m\n                    \x1b[31m~\x1b[0m\x1b[1;31m^^^^^\x1b[0m\n\x1b[1;35mKeyError\x1b[0m: \x1b[35m\'b\'\x1b[0m\n'
+===== no_debug_ranges rc 1
+'Traceback (most recent call last):\n  File "<tmp>/colors.py", line 3, in <module>\n    f({\'a\': 1})\n  File "<tmp>/colors.py", line 2, in f\n    return d[\'a\'] + d[\'b\']\nKeyError: \'b\'\n'
+===== env_no_debug_ranges rc 1
+'Traceback (most recent call last):\n  File "<tmp>/colors.py", line 3, in <module>\n    f({\'a\': 1})\n  File "<tmp>/colors.py", line 2, in f\n    return d[\'a\'] + d[\'b\']\nKeyError: \'b\'\n'
+===== dash_c rc 1
+  err: Traceback (most recent call last):
+  err:   File "<string>", line 2, in <module>
+  err:     y = x / 0
+  err:         ~~^~~
+  err: ZeroDivisionError: division by zero
+===== dash_c_function rc 1
+  err: Traceback (most recent call last):
+  err:   File "<string>", line 3, in <module>
+  err:     g()
+  err:     ~^^
+  err:   File "<string>", line 2, in g
+  err:     return undefined_q
+  err:            ^^^^^^^^^^^
+  err: NameError: name 'undefined_q' is not defined
+===== dash_c_syntax rc 1
+  err:   File "<string>", line 1
+  err:     x = (1,
+  err:         ^
+  err: SyntaxError: '(' was never closed
+===== module_not_found rc 1
+  err: Traceback (most recent call last):
+  err:   File "<string>", line 1, in <module>
+  err:     import nosuchmodule_xyz
+  err: ModuleNotFoundError: No module named 'nosuchmodule_xyz'
+===== print_last rc 0
+  out: Traceback (most recent call last):
+  out:   File "<string>", line 3, in <module>
+  out:     1/0
+  out:     ~^~
+  out: ZeroDivisionError: division by zero
+===== excepthook_restored rc 1
+  err: Traceback (most recent call last):
+  err:   File "<string>", line 3, in <module>
+  err:     raise ValueError('v')
+  err: ValueError: v
+--- exit 0

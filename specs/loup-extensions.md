@@ -46,7 +46,11 @@ One mechanism serves three users:
   arguments and raise CPython's errors for a bad call, worded as for a
   function defined in Python: a missing argument, too many arguments, an
   unexpected keyword, a positional-only argument passed by keyword, or the
-  wrong type.
+  wrong type. They have CPython's `__name__`, `__qualname__` (`name`, or
+  `Type.name` for a method), `__module__` (`None` for a method),
+  `__self__` (the module, for a module function), `__doc__` and
+  `__text_signature__`. A method called on its class with no instance
+  raises `unbound method Type.name() needs an argument`.
 - Its classes are Python classes:
   - calling one runs the Loup constructor;
   - writable attributes are properties with a setter, and read-only ones
@@ -172,12 +176,22 @@ pub safe func register(m: ExtModule): void {
 - `ExtModule`:
   - `setDoc(text)`;
   - `constant(name, value)`;
+  - `instance(name, typeName, obj)`, a module attribute holding an
+    instance of the module's type `typeName` around the Loup object `obj`
+    (as `unicodedata.ucd_3_2_0`);
   - `function(name, spec, impl)`, which returns the `ExtFunc` (for
-    `setDoc`);
-  - `newType(name, spec, ctor)`, which returns the `ExtType`.
+    `setDoc(text)` and `setTextSignature(sig)`);
+  - `newType(name, spec, ctor)`, which returns the `ExtType`;
+  - `exception(name, base, doc)`, a new exception class `module.name`
+    deriving from the builtin exception `base` (as `binascii.Error` from
+    `ValueError`), and `exc(name)`, which gives that class once the module
+    is built.
 - `ExtType`:
   - `setDoc(text)`;
-  - `method(name, spec, impl)`;
+  - `setHidden()`: the type is no module attribute, and Python code
+    reaches it only through its instances (as CPython's
+    `unicodedata.Segment`);
+  - `method(name, spec, impl)`, which returns the `ExtFunc`;
   - `attribute(name, get, set)` for a read-write attribute, where the
     setter receives the value as argument 0;
   - `readonly(name, get)`.
@@ -191,7 +205,11 @@ pub safe func register(m: ExtModule): void {
 - `"/"` ends the positional-only parameters;
 - `"*"` starts the keyword-only ones;
 - `"*args"` and `"**kwargs"` collect the rest, available as `c.extra`
-  (a list), `c.extraArgs()` (a tuple) and `c.extraKwargs()` (a dict).
+  (a list), `c.extraArgs()` (a tuple) and `c.extraKwargs()` (a dict);
+  `c.kwCount` is the number of keyword arguments passed. A function that
+  checks its arguments itself, with C-style messages ("takes no keyword
+  arguments", "expected at most 2 arguments, got 3"), takes
+  `["*args", "**kwargs"]`.
 
 **`ExtCall`:**
 - **Arguments:**
@@ -208,6 +226,8 @@ pub safe func register(m: ExtModule): void {
     extension-type argument;
   - `wrap("module.Type", o)` gives a new Python instance holding `o`.
 - **Results:** `intList`, `floatList`, `strList`, `boolList`.
+- **Errors:** `raiseExc(cls, msg)` raises an instance of a class from
+  `ExtModule.exc`.
 - **The interpreter:** `c.rt` gives `PyRuntime`: `callValue` (callbacks
   into Python), `raiseErr`, `typeError`, `mkList`, `mkTuple`, `toList`,
   `truthy` and the rest.
@@ -283,10 +303,13 @@ layer yet; the low-level layer handles them through `Value`.
 
 ## 7. Threads
 
-loup-python runs one thread today, so an extension may call into the
-interpreter at any time. When `threading` arrives (plan milestone 3),
-extensions follow the interpreter's thread model: a GIL first, as in
-CPython's default build.
+Python threads run under a global interpreter lock, as in CPython's
+default build (usersguide/architecture.md, Threads). An extension function
+is called with the GIL held, so it may call into the interpreter at any
+time, and no other thread runs Python code until it returns or calls back
+into Python code (which may let the GIL go at a check point). There is no
+API yet for an extension to release the GIL around a blocking call: one
+that blocks keeps every other thread waiting.
 
 ## 8. Building and loading
 
@@ -339,10 +362,18 @@ CPython's, error messages included.
 | `loup_extensions` | `_loupext_demo`, low-level (`src/ext/loupext_demo.loup`) | Binding rules, every conversion, `*args` and `**kwargs`, defaults versus passed values, callbacks, exceptions both ways, an extension type with attributes, a read-only attribute, methods, `__repr__`, `wrap` and `objArg` |
 | `loup_ext_bindings` | `_loupext_api`, generated (`src/ext/loupext_api.loup`) | Functions, defaults, `Option` and `list` parameters and results, a bound class with `var` and `let` fields, methods taking and returning the class, a `modifier` method |
 
+`unicodedata` (`src/ext/unicodedata.loup`, low-level) is an extension module
+too, checked against CPython itself by the `unicodedata_module` case, and so
+is `_json` (`src/ext/json.loup`, low-level, by the `json_module` and
+`json_deep` cases). An extension type whose module attribute differs from
+its `__name__` sets it with `ExtType.setAttrName` (`_json.make_scanner` is
+the type `_json.Scanner`).
+
 ## 10. Not done yet
 
-- **Moving the existing native modules** (`math`, `sys`, `time`,
-  `_random`, `_os`, `_io`, `_regex`) onto this interface.
+- **Moving the existing native modules** (`math`, `sys`, `time`, `_os`,
+  `_io`, `_regex`) onto this interface (`_random` has moved: it is
+  src/ext/randommod.loup).
 - **`__doc__` of extension functions.** It is recorded (`ExtFunc.doc`) but
   not exposed.
 - **More in the generated layer:** `dict`, tuple, callback and `bytes`

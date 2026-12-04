@@ -1,0 +1,1359 @@
+@mode(host.native)
+
+## `binascii`: conversions between binary data and ASCII, ported from
+## CPython 3.15's Modules/binascii.c with its errors and messages: base64
+## (strict mode, padding, alphabets, ignorechars, canonical), base32,
+## base85, Ascii85 and Z85 (through the alphabets), uuencode,
+## quoted-printable, hex, crc32 and crc_hqx. Bytes are Loup strings whose
+## characters are the bytes (values.loup), read as lists of ints and
+## written back through a table of one-character strings.
+
+from extapi import (ExtModule, ExtCall);
+from values import (Value, vget, BK_MEMVIEW);
+from strutil import (codeOf, charOf);
+from bytesutil import (bytesHex, intsFromLatin1);
+from ast import (OP_BITAND);
+
+const B64_ALPHABET: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B85_ALPHABET: string = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+const A85_ALPHABET: string = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstu";
+const B32_ALPHABET: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const MAXLINESIZE: int = 76;
+const UINT32_MAX: int = 4294967295;
+
+## The module's state: the byte strings, the CRC tables, the reverse
+## tables of the alphabets seen so far, and the module (for its
+## exception classes).
+pub class BaState {
+    pub let mod: ExtModule;
+    ## byteStr[n] is the one-byte string of byte n.
+    pub var byteStr: list[string] = [];
+    pub var crc32Tab: list[int] = [];
+    pub var crcHqxTab: list[int] = [];
+    ## hex2[n] is the two lowercase hex digits of byte n.
+    pub var hex2: list[string] = [];
+    ## The default encoding alphabets as byte values.
+    pub var b64Codes: list[int] = [];
+    pub var b32Codes: list[int] = [];
+    pub var b85Codes: list[int] = [];
+    pub var a85Codes: list[int] = [];
+    ## Reverse tables (256 entries, 255 for a byte not in the alphabet),
+    ## keyed by alphabet, padding character and size.
+    pub var reverse: dict[string, list[int]] = {};
+
+    new(mod: ExtModule) {
+        this.mod = mod;
+        var bs: list[string] = [];
+        var i = 0;
+        while (i < 256) {
+            bs.push(charOf(i));
+            i += 1;
+        }
+        this.byteStr = bs;
+        let digits = "0123456789abcdef";
+        var hx: list[string] = [];
+        var j = 0;
+        while (j < 256) {
+            hx.push(digits.slice(j / 16, j / 16 + 1) + digits.slice(j % 16, j % 16 + 1));
+            j += 1;
+        }
+        this.hex2 = hx;
+        this.b64Codes = intsFromLatin1(B64_ALPHABET);
+        this.b32Codes = intsFromLatin1(B32_ALPHABET);
+        this.b85Codes = intsFromLatin1(B85_ALPHABET);
+        this.a85Codes = intsFromLatin1(A85_ALPHABET);
+        this.crc32Tab = makeCrc32Table();
+        this.crcHqxTab = makeCrcHqxTable();
+    }
+
+    ## get_reverse_table: the decoding table of an alphabet of `size`
+    ## characters, with `pad` (or -1) mapping to size.
+    pub modifier func table(alphabet: string, size: int, pad: int): list[int] {
+        let key = alphabet + "|" + charOf(if (pad < 0) { 0 } else { pad });
+        if (this.reverse.contains_key(key)) {
+            return this.reverse[key];
+        }
+        var out: list[int] = [];
+        var i = 0;
+        while (i < 256) {
+            out.push(255);
+            i += 1;
+        }
+        var k = 0;
+        for (ch in alphabet.chars()) {
+            out[codeOf(ch)] = k;
+            k += 1;
+        }
+        if (pad >= 0) {
+            out[pad] = size;
+        }
+        this.reverse[key] = out;
+        return out;
+    }
+}
+
+## The CRC-32 table (polynomial 0xEDB88320), as binascii.c's crc_32_tab.
+safe func makeCrc32Table(): list[int] {
+    var tab: list[int] = [];
+    var n = 0;
+    while (n < 256) {
+        var c = n;
+        var k = 0;
+        while (k < 8) {
+            if ((c & 1) == 1) {
+                c = 0xedb88320 ^ (c >> 1);
+            } else {
+                c = c >> 1;
+            }
+            k += 1;
+        }
+        tab.push(c);
+        n += 1;
+    }
+    return tab;
+}
+
+## The CRC-CCITT table (polynomial 0x1021), as binascii.c's crctab_hqx.
+safe func makeCrcHqxTable(): list[int] {
+    var tab: list[int] = [];
+    var n = 0;
+    while (n < 256) {
+        var c = n << 8;
+        var k = 0;
+        while (k < 8) {
+            if ((c & 0x8000) != 0) {
+                c = ((c << 1) ^ 0x1021) & 0xffff;
+            } else {
+                c = (c << 1) & 0xffff;
+            }
+            k += 1;
+        }
+        tab.push(c);
+        n += 1;
+    }
+    return tab;
+}
+
+## The byte values of a bytes string.
+safe func codesOf(s: string): list[int] {
+    return intsFromLatin1(s);
+}
+
+## Raises binascii.Error(msg).
+safe func baError(c: ExtCall, st: BaState, msg: string): Value {
+    return c.raiseExc(st.mod.exc("Error"), msg);
+}
+
+## The bytes of a bytes-like object (PyObject_GetBuffer with
+## PyBUF_SIMPLE), or None. A memoryview with a step other than 1 is not
+## C-contiguous: BufferError.
+safe func bufferOf(c: ExtCall, v: Value): Option[string] {
+    let r = c.rt;
+    match v {
+        Value.VInst(o) => {
+            if (o.cls.kind == BK_MEMVIEW) {
+                match vget(o.attrs, "_mv_step") {
+                    Some(step) => {
+                        if (c.toInt(step) != 1) {
+                            r.raiseErr("BufferError", "memoryview: underlying buffer is not C-contiguous");
+                        }
+                    },
+                    None => {},
+                }
+            }
+        },
+        _ => {},
+    }
+    return r.bytesLike(v);
+}
+
+## A Py_buffer argument: the bytes of a bytes-like object.
+safe func bufArg(c: ExtCall, k: int): string {
+    let r = c.rt;
+    let v = c.arg(k);
+    match bufferOf(c, v) {
+        Some(s) => { return s; },
+        None => {},
+    }
+    r.typeError(i"a bytes-like object is required, not '{$ r.typeName(v) $}'");
+    return "";
+}
+
+## An optional Py_buffer argument: b"" when it was not passed.
+safe func optBuf(c: ExtCall, k: int): string {
+    if (!c.has(k)) {
+        return "";
+    }
+    return bufArg(c, k);
+}
+
+## An ascii_buffer argument: bytes-like, or a str of ASCII characters.
+safe func asciiArg(c: ExtCall, k: int): string {
+    let r = c.rt;
+    let v = c.arg(k);
+    var text = "";
+    var isStr = false;
+    match v {
+        Value.VStr(s) => {
+            text = s;
+            isStr = true;
+        },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VStr(s) => {
+                    text = s;
+                    isStr = true;
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    if (isStr) {
+        for (ch in text.chars()) {
+            if (ch > "\u{7f}") {
+                r.raiseErr("ValueError", "string argument should contain only ASCII characters");
+            }
+        }
+        return text;
+    }
+    match bufferOf(c, v) {
+        Some(s) => { return s; },
+        None => {},
+    }
+    r.typeError(i"argument should be bytes, buffer or ASCII string, not '{$ r.typeName(v) $}'");
+    return "";
+}
+
+## A bytes argument (clinic's PyBytesObject converter): an alphabet.
+safe func bytesObjArg(c: ExtCall, k: int, fname: string, pname: string): string {
+    let r = c.rt;
+    let v = c.arg(k);
+    match v {
+        Value.VBytes(s) => { return s; },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VBytes(s) => { return s; },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    r.typeError(i"{$ fname $}() argument '{$ pname $}' must be bytes, not {$ r.typeName(v) $}");
+    return "";
+}
+
+## A size_t argument (wrapcol).
+safe func sizeArg(c: ExtCall, k: int): int {
+    let r = c.rt;
+    let v = c.arg(k);
+    match v {
+        Value.VBig(b) => {
+            if (b.sign < 0) {
+                r.raiseErr("ValueError", "Cannot convert negative int");
+            }
+            r.raiseErr("OverflowError", "Python int too large for C size_t");
+        },
+        _ => {},
+    }
+    let n = c.toInt(v);
+    if (n < 0) {
+        r.raiseErr("ValueError", "Cannot convert negative int");
+    }
+    return n;
+}
+
+## An unsigned int argument taken bitwise (the crc of crc32 and
+## crc_hqx): its low 32 bits, with CPython's DeprecationWarning when it
+## does not fit in 32 bits.
+safe func crcArg(c: ExtCall, v: Value): int {
+    let r = c.rt;
+    var fits = true;
+    var n = 0;
+    match v {
+        Value.VBig(_) => {
+            fits = false;
+            n = c.toInt(r.binop(OP_BITAND, v, Value.VInt(i_ = 0xffffffff)));
+        },
+        _ => {
+            let whole = c.toInt(v);
+            fits = whole >= -2147483648 and whole <= 0xffffffff;
+            n = whole & 0xffffffff;
+        },
+    }
+    if (!fits) {
+        let w = r.importNamed("warnings");
+        match r.getAttrOpt(w, "warn") {
+            Some(warn) => {
+                r.callValue(warn, [Value.VStr(s_ = "integer value out of range"), r.builtinsDict["DeprecationWarning"],
+                    Value.VInt(i_ = 1)], {});
+            },
+            None => {},
+        }
+    }
+    return n;
+}
+
+## The data of a function with only positional parameters, checked as
+## CPython's _PyArg_CheckPositional does ("crc32 expected at least 1
+## argument, got 0").
+safe func checkPositional(c: ExtCall, name: string, lo: int, hi: int): void {
+    let r = c.rt;
+    let n = c.extra.len();
+    if (n < lo) {
+        if (lo == hi) {
+            r.typeError(i"{$ name $} expected {$ lo $} argument{$ if (lo == 1) { "" } else { "s" } $}, got {$ n $}");
+        }
+        r.typeError(i"{$ name $} expected at least {$ lo $} argument{$ if (lo == 1) { "" } else { "s" } $}, got {$ n $}");
+    }
+    if (n > hi) {
+        if (lo == hi) {
+            r.typeError(i"{$ name $} expected {$ hi $} argument{$ if (hi == 1) { "" } else { "s" } $}, got {$ n $}");
+        }
+        r.typeError(i"{$ name $} expected at most {$ hi $} argument{$ if (hi == 1) { "" } else { "s" } $}, got {$ n $}");
+    }
+}
+
+## The bytes of a list of byte values.
+safe func bytesOf(st: BaState, out: list[int]): Value {
+    var parts: list[string] = [];
+    for (b in out) {
+        parts.push(st.byteStr[b]);
+    }
+    let s: string = parts.join("");
+    return Value.VBytes(b_ = s);
+}
+
+## Inserts a newline every `width` characters (binascii.c's wraplines).
+safe func wrapLines(data: list[int], width: int): list[int] {
+    if (data.len() <= width) {
+        return data;
+    }
+    var out: list[int] = [];
+    var i = 0;
+    for (b in data) {
+        if (i > 0 and i % width == 0) {
+            out.push(10);
+        }
+        out.push(b);
+        i += 1;
+    }
+    return out;
+}
+
+## Whether byte `ch` is one of the ignored characters.
+safe func ignored(ch: int, ignore: list[bool]): bool {
+    return ignore.len() > 0 and ignore[ch];
+}
+
+## The set of ignored bytes of an ignorechars argument (empty when none
+## apply).
+safe func ignoreSet(chars: string): list[bool] {
+    var out: list[bool] = [];
+    if (chars == "") {
+        return out;
+    }
+    var i = 0;
+    while (i < 256) {
+        out.push(false);
+        i += 1;
+    }
+    for (ch in chars.chars()) {
+        out[codeOf(ch)] = true;
+    }
+    return out;
+}
+
+# ------------------------------------------------------------- uuencode
+
+safe func a2bUu(c: ExtCall, st: BaState): Value {
+    let data = codesOf(asciiArg(c, 0));
+    if (data.len() == 0) {
+        return baError(c, st, "Missing length byte");
+    }
+    var binLen = (data[0] - 32) & 63;
+    var pos = 1;
+    var left = data.len() - 1;
+    var out: list[int] = [];
+    var leftbits = 0;
+    var leftchar = 0;
+    while (binLen > 0) {
+        var ch = if (left > 0) { data[pos] } else { 0 };
+        if (ch == 10 or ch == 13 or left <= 0) {
+            ch = 0;
+        } else {
+            if (ch < 32 or ch > 96) {
+                return baError(c, st, "Illegal char");
+            }
+            ch = (ch - 32) & 63;
+        }
+        leftchar = (leftchar << 6) | ch;
+        leftbits += 6;
+        if (leftbits >= 8) {
+            leftbits -= 8;
+            out.push((leftchar >> leftbits) & 0xff);
+            leftchar = leftchar & ((1 << leftbits) - 1);
+            binLen -= 1;
+        }
+        left -= 1;
+        pos += 1;
+    }
+    while (left > 0) {
+        let ch = data[pos];
+        if (ch != 32 and ch != 96 and ch != 10 and ch != 13) {
+            return baError(c, st, "Trailing garbage");
+        }
+        pos += 1;
+        left -= 1;
+    }
+    return bytesOf(st, out);
+}
+
+safe func b2aUu(c: ExtCall, st: BaState): Value {
+    let data = codesOf(bufArg(c, 0));
+    let backtick = c.boolArg(1);
+    if (data.len() > 45) {
+        return baError(c, st, "At most 45 bytes at once");
+    }
+    var out: list[int] = [];
+    if (backtick and data.len() == 0) {
+        out.push(96);
+    } else {
+        out.push(32 + data.len());
+    }
+    var leftbits = 0;
+    var leftchar = 0;
+    var i = 0;
+    let n = data.len();
+    while (i < n or leftbits != 0) {
+        if (i < n) {
+            leftchar = (leftchar << 8) | data[i];
+        } else {
+            leftchar = leftchar << 8;
+        }
+        leftbits += 8;
+        while (leftbits >= 6) {
+            let ch = (leftchar >> (leftbits - 6)) & 0x3f;
+            leftbits -= 6;
+            if (backtick and ch == 0) {
+                out.push(96);
+            } else {
+                out.push(ch + 32);
+            }
+        }
+        leftchar = leftchar & ((1 << leftbits) - 1);
+        i += 1;
+    }
+    out.push(10);
+    return bytesOf(st, out);
+}
+
+# --------------------------------------------------------------- base64
+
+safe func a2bBase64(c: ExtCall, st: BaState): Value {
+    let data = codesOf(asciiArg(c, 0));
+    let padded = c.boolArg(2);
+    let canonical = c.boolArg(5);
+    var ignoreText = "";
+    let haveIgnore = c.has(4);
+    if (haveIgnore) {
+        ignoreText = bufArg(c, 4);
+    }
+    let strict = if (c.has(1)) { c.boolArg(1) } else { haveIgnore };
+    let ignore = if (strict) { ignoreSet(ignoreText) } else { ignoreSet("") };
+    let stm = st;
+    let table = if (c.has(3)) {
+        alphabetTable(c, stm, bytesObjArg(c, 3, "a2b_base64", "alphabet"), 64, 61)
+    } else {
+        stm.table(B64_ALPHABET, 64, 61)
+    };
+    var out: list[int] = [];
+    var quadPos = 0;
+    var leftchar = 0;
+    var pads = 0;
+    for (ch in data) {
+        if (padded and ch == 61) {
+            pads += 1;
+            if (quadPos >= 2 and quadPos + pads <= 4) {
+                continue;
+            }
+            if (!strict or ignored(61, ignore)) {
+                continue;
+            }
+            if (quadPos == 1) {
+                break;
+            }
+            if (quadPos == 0 and out.len() == 0) {
+                return baError(c, st, "Leading padding not allowed");
+            }
+            return baError(c, st, "Excess padding not allowed");
+        }
+        let v = table[ch];
+        if (v >= 64) {
+            if (strict and !ignored(ch, ignore)) {
+                if (ch == 61) {
+                    return baError(c, st, "Padding not allowed");
+                }
+                return baError(c, st, "Only base64 data is allowed");
+            }
+            continue;
+        }
+        if (pads > 0 and strict and !ignored(61, ignore)) {
+            if (quadPos + pads == 4) {
+                return baError(c, st, "Excess data after padding");
+            }
+            return baError(c, st, "Discontinuous padding not allowed");
+        }
+        pads = 0;
+        if (quadPos == 0) {
+            quadPos = 1;
+            leftchar = v;
+        } else if (quadPos == 1) {
+            quadPos = 2;
+            out.push(((leftchar << 2) | (v >> 4)) & 0xff);
+            leftchar = v & 0x0f;
+        } else if (quadPos == 2) {
+            quadPos = 3;
+            out.push(((leftchar << 4) | (v >> 2)) & 0xff);
+            leftchar = v & 0x03;
+        } else {
+            quadPos = 0;
+            out.push(((leftchar << 6) | v) & 0xff);
+            leftchar = 0;
+        }
+    }
+    if (quadPos == 1) {
+        let count = out.len() / 3 * 4 + 1;
+        return baError(c, st, i"Invalid base64-encoded string: number of data characters ({$ count $}) cannot be 1 more than a multiple of 4");
+    }
+    if (padded and quadPos != 0 and quadPos + pads < 4) {
+        return baError(c, st, "Incorrect padding");
+    }
+    if (canonical and leftchar != 0) {
+        return baError(c, st, "Non-zero padding bits");
+    }
+    return bytesOf(st, out);
+}
+
+## The decoding table of an alphabet argument, which must have `size`
+## characters.
+safe func alphabetTable(c: ExtCall, st: BaState, alphabet: string, size: int, pad: int): list[int] {
+    if (alphabet.len() != size) {
+        let r = c.rt;
+        r.raiseErr("ValueError", i"alphabet must have length {$ size $}");
+    }
+    let stm = st;
+    return stm.table(alphabet, size, pad);
+}
+
+## The encoding alphabet argument k (a Py_buffer of `size` bytes), or
+## `dflt` when it was not passed.
+safe func encodeAlphabet(c: ExtCall, k: int, size: int, dflt: list[int]): list[int] {
+    if (!c.has(k)) {
+        return dflt;
+    }
+    let a = bufArg(c, k);
+    if (a.len() != size) {
+        let r = c.rt;
+        r.raiseErr("ValueError", i"alphabet must have length {$ size $}");
+    }
+    return codesOf(a);
+}
+
+safe func b2aBase64(c: ExtCall, st: BaState): Value {
+    let data = codesOf(bufArg(c, 0));
+    let padded = c.boolArg(1);
+    var wrapcol = sizeArg(c, 2);
+    let newline = c.boolArg(3);
+    let tab = encodeAlphabet(c, 4, 64, st.b64Codes);
+    let n = data.len();
+    var out: list[int] = [];
+    var i = 0;
+    while (i + 3 <= n) {
+        let v = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+        out.push(tab[(v >> 18) & 0x3f]);
+        out.push(tab[(v >> 12) & 0x3f]);
+        out.push(tab[(v >> 6) & 0x3f]);
+        out.push(tab[v & 0x3f]);
+        i += 3;
+    }
+    let rest = n - i;
+    if (rest == 1) {
+        let v = data[i];
+        out.push(tab[(v >> 2) & 0x3f]);
+        out.push(tab[(v << 4) & 0x3f]);
+        if (padded) {
+            out.push(61);
+            out.push(61);
+        }
+    } else if (rest == 2) {
+        let v = (data[i] << 8) | data[i + 1];
+        out.push(tab[(v >> 10) & 0x3f]);
+        out.push(tab[(v >> 4) & 0x3f]);
+        out.push(tab[(v << 2) & 0x3f]);
+        if (padded) {
+            out.push(61);
+        }
+    }
+    if (wrapcol > 0 and out.len() > 0) {
+        wrapcol = if (wrapcol < 4) { 4 } else { wrapcol / 4 * 4 };
+        out = wrapLines(out, wrapcol);
+    }
+    if (newline) {
+        out.push(10);
+    }
+    return bytesOf(st, out);
+}
+
+# --------------------------------------------------------------- base32
+
+safe func a2bBase32(c: ExtCall, st: BaState): Value {
+    let data = codesOf(asciiArg(c, 0));
+    let padded = c.boolArg(1);
+    let canonical = c.boolArg(4);
+    let ignore = ignoreSet(optBuf(c, 3));
+    let stm = st;
+    let table = if (c.has(2)) {
+        alphabetTable(c, stm, bytesObjArg(c, 2, "a2b_base32", "alphabet"), 32, 61)
+    } else {
+        stm.table(B32_ALPHABET, 32, -1)
+    };
+    var out: list[int] = [];
+    var octaPos = 0;
+    var leftchar = 0;
+    var pads = 0;
+    for (ch in data) {
+        if (padded and ch == 61) {
+            pads += 1;
+            if ((octaPos == 2 or octaPos == 4 or octaPos == 5 or octaPos == 7) and octaPos + pads <= 8) {
+                continue;
+            }
+            if (ignored(61, ignore)) {
+                continue;
+            }
+            if (octaPos == 1 or octaPos == 3 or octaPos == 6) {
+                break;
+            }
+            if (octaPos == 0 and out.len() == 0) {
+                return baError(c, st, "Leading padding not allowed");
+            }
+            return baError(c, st, "Excess padding not allowed");
+        }
+        let v = table[ch];
+        if (v >= 32) {
+            if (!ignored(ch, ignore)) {
+                if (ch == 61) {
+                    return baError(c, st, "Padding not allowed");
+                }
+                return baError(c, st, "Only base32 data is allowed");
+            }
+            continue;
+        }
+        if (pads > 0 and !ignored(61, ignore)) {
+            if (octaPos + pads == 8) {
+                return baError(c, st, "Excess data after padding");
+            }
+            return baError(c, st, "Discontinuous padding not allowed");
+        }
+        if (octaPos == 0) {
+            octaPos = 1;
+            leftchar = v;
+        } else if (octaPos == 1) {
+            octaPos = 2;
+            out.push(((leftchar << 3) | (v >> 2)) & 0xff);
+            leftchar = v & 0x03;
+        } else if (octaPos == 2) {
+            octaPos = 3;
+            leftchar = ((leftchar << 5) | v) & 0xff;
+        } else if (octaPos == 3) {
+            octaPos = 4;
+            out.push(((leftchar << 1) | (v >> 4)) & 0xff);
+            leftchar = v & 0x0f;
+        } else if (octaPos == 4) {
+            octaPos = 5;
+            out.push(((leftchar << 4) | (v >> 1)) & 0xff);
+            leftchar = v & 0x01;
+        } else if (octaPos == 5) {
+            octaPos = 6;
+            leftchar = ((leftchar << 5) | v) & 0xff;
+        } else if (octaPos == 6) {
+            octaPos = 7;
+            out.push(((leftchar << 2) | (v >> 3)) & 0xff);
+            leftchar = v & 0x07;
+        } else {
+            octaPos = 0;
+            out.push(((leftchar << 5) | v) & 0xff);
+            leftchar = 0;
+            # binascii.c restarts its fast path here, with the padding
+            # count reset.
+            pads = 0;
+        }
+    }
+    if (octaPos == 1 or octaPos == 3 or octaPos == 6) {
+        let count = out.len() / 5 * 8 + octaPos;
+        return baError(c, st, i"Invalid base32-encoded string: number of data characters ({$ count $}) cannot be 1, 3, or 6 more than a multiple of 8");
+    }
+    if (padded and octaPos != 0 and octaPos + pads < 8) {
+        return baError(c, st, "Incorrect padding");
+    }
+    if (canonical and leftchar != 0) {
+        return baError(c, st, "Non-zero padding bits");
+    }
+    return bytesOf(st, out);
+}
+
+safe func b2aBase32(c: ExtCall, st: BaState): Value {
+    let data = codesOf(bufArg(c, 0));
+    let padded = c.boolArg(1);
+    var wrapcol = sizeArg(c, 2);
+    let tab = encodeAlphabet(c, 3, 32, st.b32Codes);
+    let n = data.len();
+    var out: list[int] = [];
+    var i = 0;
+    while (i + 5 <= n) {
+        let v = (data[i] << 32) | (data[i + 1] << 24) | (data[i + 2] << 16) | (data[i + 3] << 8) | data[i + 4];
+        var shift = 35;
+        while (shift >= 0) {
+            out.push(tab[(v >> shift) & 0x1f]);
+            shift -= 5;
+        }
+        i += 5;
+    }
+    let rest = n - i;
+    if (rest > 0) {
+        # The remaining 1 to 4 bytes, zero-padded to 40 bits, give
+        # 2, 4, 5 or 7 characters.
+        var v = 0;
+        var k = 0;
+        while (k < 5) {
+            v = v << 8;
+            if (k < rest) {
+                v = v | data[i + k];
+            }
+            k += 1;
+        }
+        let nchars = if (rest == 1) { 2 } else if (rest == 2) { 4 } else if (rest == 3) { 5 } else { 7 };
+        var j = 0;
+        while (j < nchars) {
+            out.push(tab[(v >> (35 - 5 * j)) & 0x1f]);
+            j += 1;
+        }
+        if (padded) {
+            var p = 8 - nchars;
+            while (p > 0) {
+                out.push(61);
+                p -= 1;
+            }
+        }
+    }
+    if (wrapcol > 0 and out.len() > 0) {
+        wrapcol = if (wrapcol < 8) { 8 } else { wrapcol / 8 * 8 };
+        out = wrapLines(out, wrapcol);
+    }
+    return bytesOf(st, out);
+}
+
+# ------------------------------------------------------ base85, Ascii85
+
+safe func a2bAscii85(c: ExtCall, st: BaState): Value {
+    var data = codesOf(asciiArg(c, 0));
+    let foldspaces = c.boolArg(1);
+    let adobe = c.boolArg(2);
+    let ignore = ignoreSet(optBuf(c, 3));
+    let canonical = c.boolArg(4);
+    if (adobe) {
+        let n = data.len();
+        if (n < 2 or data[n - 2] != 126 or data[n - 1] != 62) {
+            return baError(c, st, "Ascii85 encoded byte sequences must end with b'~>'");
+        }
+        var start = 0;
+        if (n >= 4 and data[0] == 60 and data[1] == 126) {
+            start = 2;
+        }
+        # A typed binding: loup-llvm 1.35 cannot type the slice when it is
+        # assigned straight back to data.
+        let trimmed: list[int] = data.slice(start, n - 2);
+        data = trimmed;
+    }
+    let stm = st;
+    let table = stm.table(A85_ALPHABET, 85, -1);
+    var out: list[int] = [];
+    var leftchar = 0;
+    var groupPos = 0;
+    var fromZ = false;
+    var left = data.len();
+    var pos = 0;
+    var ch = 0;
+    while (left > 0 or groupPos != 0) {
+        var digit = 84;
+        if (left > 0) {
+            ch = data[pos];
+            digit = table[ch];
+        }
+        if (digit < 85) {
+            if (groupPos == 4 and (leftchar > UINT32_MAX / 85 or leftchar * 85 > UINT32_MAX - digit)) {
+                return baError(c, st, "Ascii85 overflow");
+            }
+            leftchar = leftchar * 85 + digit;
+            groupPos += 1;
+        } else if ((ch == 121 and foldspaces) or ch == 122) {
+            if (groupPos != 0) {
+                return baError(c, st, "'" + st.byteStr[ch] + "' inside Ascii85 5-tuple");
+            }
+            leftchar = if (ch == 121) { 0x20202020 } else { 0 };
+            fromZ = ch == 122;
+            groupPos = 5;
+        } else if (!ignored(ch, ignore)) {
+            return baError(c, st, "Non-Ascii85 digit found: " + charOf(ch));
+        }
+        if (groupPos == 5) {
+            let chunkLen = if (left < 1) { 3 + left } else { 4 };
+            if (chunkLen == 0) {
+                return baError(c, st, "Incomplete Ascii85 group");
+            }
+            var i = 0;
+            while (i < chunkLen) {
+                out.push((leftchar >> (24 - 8 * i)) & 0xff);
+                i += 1;
+            }
+            if (canonical) {
+                if (chunkLen == 4 and leftchar == 0 and !fromZ) {
+                    return baError(c, st, "Non-canonical encoding, use 'z' for all-zero groups");
+                }
+                if (chunkLen < 4 and !canonicalTail(leftchar, chunkLen)) {
+                    return baError(c, st, "Non-zero padding bits");
+                }
+            }
+            fromZ = false;
+            groupPos = 0;
+            leftchar = 0;
+        }
+        left -= 1;
+        pos += 1;
+    }
+    return bytesOf(st, out);
+}
+
+## Whether a final partial group of chunkLen bytes was canonically
+## encoded (binascii.c's check against 85**(4 - chunkLen)).
+safe func canonicalTail(leftchar: int, chunkLen: int): bool {
+    let nPad = 4 - chunkLen;
+    let pw = if (nPad == 1) { 85 } else if (nPad == 2) { 7225 } else { 614125 };
+    let top = (leftchar >> (nPad * 8)) << (nPad * 8);
+    return top / pw == leftchar / pw;
+}
+
+safe func b2aAscii85(c: ExtCall, st: BaState): Value {
+    let data = codesOf(bufArg(c, 0));
+    let foldspaces = c.boolArg(1);
+    var wrapcol = sizeArg(c, 2);
+    let pad = c.boolArg(3);
+    let adobe = c.boolArg(4);
+    if (adobe and wrapcol == 1) {
+        wrapcol = 2;
+    }
+    let tab = st.a85Codes;
+    var out: list[int] = [];
+    if (adobe) {
+        out.push(60);
+        out.push(126);
+    }
+    let n = data.len();
+    var i = 0;
+    while (i + 4 <= n) {
+        let v = (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3];
+        if (v == 0) {
+            out.push(122);
+        } else if (foldspaces and v == 0x20202020) {
+            out.push(121);
+        } else {
+            pushBase85(edits: out, tab, v, 5);
+        }
+        i += 4;
+    }
+    let rest = n - i;
+    if (rest > 0) {
+        var v = 0;
+        var k = 0;
+        while (k < 4) {
+            v = v << 8;
+            if (k < rest) {
+                v = v | data[i + k];
+            }
+            k += 1;
+        }
+        if (pad and v == 0) {
+            out.push(122);
+        } else {
+            pushBase85(edits: out, tab, v, if (pad) { 5 } else { rest + 1 });
+        }
+    }
+    if (adobe) {
+        out.push(126);
+        out.push(62);
+    }
+    if (wrapcol > 0 and out.len() > 0) {
+        out = wrapLines(out, wrapcol);
+        let m = out.len();
+        if (adobe and out[m - 2] == 10) {
+            out[m - 3] = 10;
+            out[m - 2] = 126;
+        }
+    }
+    return bytesOf(st, out);
+}
+
+## Appends the first `count` of the five base-85 digits of v.
+safe func pushBase85(edits out: list[int], tab: list[int], v: int, count: int): void {
+    var digits: list[int] = [0, 0, 0, 0, 0];
+    var x = v;
+    var k = 4;
+    while (k >= 0) {
+        digits[k] = tab[x % 85];
+        x = x / 85;
+        k -= 1;
+    }
+    var j = 0;
+    while (j < count) {
+        out.push(digits[j]);
+        j += 1;
+    }
+}
+
+safe func a2bBase85(c: ExtCall, st: BaState): Value {
+    let data = codesOf(asciiArg(c, 0));
+    let ignore = ignoreSet(optBuf(c, 2));
+    let canonical = c.boolArg(3);
+    let stm = st;
+    let table = if (c.has(1)) {
+        alphabetTable(c, stm, bytesObjArg(c, 1, "a2b_base85", "alphabet"), 85, -1)
+    } else {
+        stm.table(B85_ALPHABET, 85, -1)
+    };
+    let total = data.len();
+    var out: list[int] = [];
+    var leftchar = 0;
+    var groupPos = 0;
+    var left = total;
+    var pos = 0;
+    while (left > 0 or groupPos != 0) {
+        var digit = 84;
+        var ch = 0;
+        if (left > 0) {
+            ch = data[pos];
+            digit = table[ch];
+        }
+        if (digit < 85) {
+            if (groupPos == 4 and (leftchar > UINT32_MAX / 85 or leftchar * 85 > UINT32_MAX - digit)) {
+                let at = (total - left) / 5 * 5;
+                return baError(c, st, i"Base85 overflow in hunk starting at byte {$ at $}");
+            }
+            leftchar = leftchar * 85 + digit;
+            groupPos += 1;
+        } else if (!ignored(ch, ignore)) {
+            return baError(c, st, i"bad Base85 character at position {$ total - left $}");
+        }
+        if (groupPos == 5) {
+            let chunkLen = if (left < 1) { 3 + left } else { 4 };
+            if (chunkLen == 0) {
+                return baError(c, st, "Incomplete Base85 group");
+            }
+            var i = 0;
+            while (i < chunkLen) {
+                out.push((leftchar >> (24 - 8 * i)) & 0xff);
+                i += 1;
+            }
+            if (canonical and chunkLen < 4 and !canonicalTail(leftchar, chunkLen)) {
+                return baError(c, st, "Non-zero padding bits");
+            }
+            groupPos = 0;
+            leftchar = 0;
+        }
+        left -= 1;
+        pos += 1;
+    }
+    return bytesOf(st, out);
+}
+
+safe func b2aBase85(c: ExtCall, st: BaState): Value {
+    let data = codesOf(bufArg(c, 0));
+    let pad = c.boolArg(1);
+    var wrapcol = sizeArg(c, 2);
+    let tab = encodeAlphabet(c, 3, 85, st.b85Codes);
+    var out: list[int] = [];
+    let n = data.len();
+    var i = 0;
+    while (i + 4 <= n) {
+        let v = (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3];
+        pushBase85(edits: out, tab, v, 5);
+        i += 4;
+    }
+    let rest = n - i;
+    if (rest > 0) {
+        var v = 0;
+        var k = 0;
+        while (k < 4) {
+            v = v << 8;
+            if (k < rest) {
+                v = v | data[i + k];
+            }
+            k += 1;
+        }
+        pushBase85(edits: out, tab, v, if (pad) { 5 } else { rest + 1 });
+    }
+    if (wrapcol > 0 and out.len() > 0) {
+        wrapcol = if (wrapcol < 5) { 5 } else { wrapcol / 5 * 5 };
+        out = wrapLines(out, wrapcol);
+    }
+    return bytesOf(st, out);
+}
+
+# ------------------------------------------------------------------ CRCs
+
+safe func crc32(c: ExtCall, st: BaState): Value {
+    checkPositional(c, "crc32", 1, 2);
+    let r = c.rt;
+    let v = c.extra[0];
+    var data = "";
+    match bufferOf(c, v) {
+        Some(s) => { data = s; },
+        None => { r.typeError(i"a bytes-like object is required, not '{$ r.typeName(v) $}'"); },
+    }
+    var crc = if (c.extra.len() > 1) { crcArg(c, c.extra[1]) } else { 0 };
+    crc = crc ^ 0xffffffff;
+    for (b in codesOf(data)) {
+        crc = st.crc32Tab[(crc ^ b) & 0xff] ^ (crc >> 8);
+    }
+    return Value.VInt(i_ = crc ^ 0xffffffff);
+}
+
+safe func crcHqx(c: ExtCall, st: BaState): Value {
+    checkPositional(c, "crc_hqx", 2, 2);
+    let r = c.rt;
+    let v = c.extra[0];
+    var data = "";
+    match bufferOf(c, v) {
+        Some(s) => { data = s; },
+        None => { r.typeError(i"a bytes-like object is required, not '{$ r.typeName(v) $}'"); },
+    }
+    var crc = crcArg(c, c.extra[1]) & 0xffff;
+    for (b in codesOf(data)) {
+        crc = ((crc << 8) & 0xff00) ^ st.crcHqxTab[(crc >> 8) ^ b];
+    }
+    return Value.VInt(i_ = crc);
+}
+
+# ------------------------------------------------------------------- hex
+
+## b2a_hex and hexlify (_Py_strhex_bytes_with_sep).
+safe func b2aHex(c: ExtCall, st: BaState): Value {
+    let r = c.rt;
+    let data = bufArg(c, 0);
+    var sep = "";
+    if (c.has(1)) {
+        let sv = c.arg(1);
+        let seplen = c.toInt(r.callValue(r.builtinsDict["len"], [sv], {}));
+        if (seplen != 1) {
+            r.raiseErr("ValueError", "sep must be length 1.");
+        }
+        match sv {
+            Value.VStr(s) => { sep = s; },
+            Value.VBytes(s) => { sep = s; },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VStr(s) => { sep = s; },
+                    Value.VBytes(s) => { sep = s; },
+                    _ => { r.typeError("sep must be str or bytes."); },
+                }
+            },
+            _ => { r.typeError("sep must be str or bytes."); },
+        }
+        if (sep > "\u{ff}") {
+            r.raiseErr("ValueError", "sep must be ASCII.");
+        }
+    }
+    let per = ssizeArg(c, 2);
+    if (sep == "" or per == 0) {
+        var parts: list[string] = [];
+        for (b in codesOf(data)) {
+            parts.push(st.hex2[b]);
+        }
+        let plain: string = parts.join("");
+        return Value.VBytes(b_ = plain);
+    }
+    let hex: string = bytesHex(data, sep, per);
+    return Value.VBytes(b_ = hex);
+}
+
+## A Py_ssize_t argument.
+safe func ssizeArg(c: ExtCall, k: int): int {
+    let r = c.rt;
+    match c.arg(k) {
+        Value.VBig(_) => { r.raiseErr("OverflowError", "Python int too large to convert to C ssize_t"); },
+        _ => {},
+    }
+    return c.toInt(c.arg(k));
+}
+
+safe func a2bHex(c: ExtCall, st: BaState): Value {
+    let data = codesOf(asciiArg(c, 0));
+    let ignore = ignoreSet(optBuf(c, 1));
+    var out: list[int] = [];
+    var half = false;
+    var leftchar = 0;
+    for (ch in data) {
+        let d = hexDigit(ch);
+        if (d < 0) {
+            if (!ignored(ch, ignore)) {
+                return baError(c, st, "Non-hexadecimal digit found");
+            }
+            continue;
+        }
+        if (!half) {
+            half = true;
+            leftchar = d;
+        } else {
+            half = false;
+            out.push((leftchar << 4) | d);
+        }
+    }
+    if (half) {
+        return baError(c, st, "Odd number of hexadecimal digits");
+    }
+    return bytesOf(st, out);
+}
+
+## The value of an ASCII hex digit byte, or -1.
+safe func hexDigit(ch: int): int {
+    if (ch >= 48 and ch <= 57) {
+        return ch - 48;
+    }
+    if (ch >= 97 and ch <= 102) {
+        return ch - 87;
+    }
+    if (ch >= 65 and ch <= 70) {
+        return ch - 55;
+    }
+    return -1;
+}
+
+# ------------------------------------------------------ quoted-printable
+
+safe func a2bQp(c: ExtCall, st: BaState): Value {
+    let data = codesOf(asciiArg(c, 0));
+    let header = c.boolArg(1);
+    let n = data.len();
+    var out: list[int] = [];
+    var i = 0;
+    while (i < n) {
+        let ch = data[i];
+        if (ch == 61) {
+            i += 1;
+            if (i >= n) {
+                break;
+            }
+            let nx = data[i];
+            if (nx == 10 or nx == 13) {
+                if (nx != 10) {
+                    while (i < n and data[i] != 10) {
+                        i += 1;
+                    }
+                }
+                if (i < n) {
+                    i += 1;
+                }
+            } else if (nx == 61) {
+                out.push(61);
+                i += 1;
+            } else if (i + 1 < n and hexDigit(nx) >= 0 and hexDigit(data[i + 1]) >= 0) {
+                out.push((hexDigit(nx) << 4) | hexDigit(data[i + 1]));
+                i += 2;
+            } else {
+                out.push(61);
+            }
+        } else if (header and ch == 95) {
+            out.push(32);
+            i += 1;
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    return bytesOf(st, out);
+}
+
+## Whether b2a_qp must encode byte i of data.
+safe func qpNeedsQuote(data: list[int], i: int, linelen: int, quotetabs: bool, istext: bool, header: bool): bool {
+    let ch = data[i];
+    let n = data.len();
+    if (ch > 126 or ch == 61 or (header and ch == 95)) {
+        return true;
+    }
+    if (ch == 46 and linelen == 0 and (i + 1 == n or data[i + 1] == 10 or data[i + 1] == 13 or data[i + 1] == 0)) {
+        return true;
+    }
+    if (!istext and (ch == 13 or ch == 10)) {
+        return true;
+    }
+    if ((ch == 9 or ch == 32) and i + 1 == n) {
+        return true;
+    }
+    return ch < 33 and ch != 13 and ch != 10 and (quotetabs or (ch != 9 and ch != 32));
+}
+
+## The uppercase hex digit of d (0 to 15), as a byte.
+safe func hexUpper(d: int): int {
+    if (d < 10) {
+        return 48 + d;
+    }
+    return 55 + d;
+}
+
+## Appends =XX for byte ch.
+safe func pushQuoted(edits out: list[int], ch: int): void {
+    out.push(61);
+    out.push(hexUpper(ch / 16));
+    out.push(hexUpper(ch % 16));
+}
+
+## Appends a soft line break.
+safe func pushSoftBreak(edits out: list[int], crlf: bool): void {
+    out.push(61);
+    if (crlf) {
+        out.push(13);
+    }
+    out.push(10);
+}
+
+safe func b2aQp(c: ExtCall, st: BaState): Value {
+    let data = codesOf(bufArg(c, 0));
+    let quotetabs = c.boolArg(1);
+    let istext = c.boolArg(2);
+    let header = c.boolArg(3);
+    let n = data.len();
+    let nl = data.indexOf(10);
+    let crlf = nl > 0 and data[nl - 1] == 13;
+    var out: list[int] = [];
+    var i = 0;
+    var linelen = 0;
+    while (i < n) {
+        if (qpNeedsQuote(data, i, linelen, quotetabs, istext, header)) {
+            if (linelen + 3 >= MAXLINESIZE) {
+                pushSoftBreak(edits: out, crlf);
+                linelen = 0;
+            }
+            pushQuoted(edits: out, data[i]);
+            i += 1;
+            linelen += 3;
+        } else if (istext and (data[i] == 10 or (i + 1 < n and data[i] == 13 and data[i + 1] == 10))) {
+            linelen = 0;
+            let m = out.len();
+            if (m > 0 and (out[m - 1] == 32 or out[m - 1] == 9)) {
+                # Protect whitespace at the end of a line: it becomes =XX.
+                let ch = out[m - 1];
+                out[m - 1] = 61;
+                out.push(hexUpper(ch / 16));
+                out.push(hexUpper(ch % 16));
+            }
+            if (crlf) {
+                out.push(13);
+            }
+            out.push(10);
+            i += if (data[i] == 13) { 2 } else { 1 };
+        } else {
+            if (i + 1 != n and data[i + 1] != 10 and linelen + 1 >= MAXLINESIZE) {
+                pushSoftBreak(edits: out, crlf);
+                linelen = 0;
+            }
+            linelen += 1;
+            if (header and data[i] == 32) {
+                out.push(95);
+            } else {
+                out.push(data[i]);
+            }
+            i += 1;
+        }
+    }
+    return bytesOf(st, out);
+}
+
+# ------------------------------------------------------------- the module
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc("Conversion between binary data and ASCII");
+    mm.exception("Error", "ValueError", "");
+    mm.exception("Incomplete", "Exception", "");
+    let st = BaState(mm);
+    mm.constant("BASE64_ALPHABET", Value.VBytes(b_ = B64_ALPHABET));
+    mm.constant("URLSAFE_BASE64_ALPHABET", Value.VBytes(b_ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"));
+    mm.constant("CRYPT_ALPHABET", Value.VBytes(b_ = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"));
+    mm.constant("UU_ALPHABET", Value.VBytes(b_ = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"));
+    mm.constant("BINHEX_ALPHABET", Value.VBytes(b_ = "!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr"));
+    mm.constant("BASE85_ALPHABET", Value.VBytes(b_ = B85_ALPHABET));
+    mm.constant("ASCII85_ALPHABET", Value.VBytes(b_ = A85_ALPHABET));
+    mm.constant("Z85_ALPHABET", Value.VBytes(b_ = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"));
+    mm.constant("BASE32_ALPHABET", Value.VBytes(b_ = B32_ALPHABET));
+    mm.constant("BASE32HEX_ALPHABET", Value.VBytes(b_ = "0123456789ABCDEFGHIJKLMNOPQRSTUV"));
+
+    mm.function("a2b_uu", ["data", "/"], func(c: ExtCall): Value {
+        return a2bUu(c, st);
+    });
+    mm.function("b2a_uu", ["data", "/", "*", "backtick=False"], func(c: ExtCall): Value {
+        return b2aUu(c, st);
+    });
+    mm.function("a2b_base64", ["data", "/", "*", "strict_mode=False", "padded=True", "alphabet=None",
+            "ignorechars=None", "canonical=False"], func(c: ExtCall): Value {
+        return a2bBase64(c, st);
+    });
+    mm.function("b2a_base64", ["data", "/", "*", "padded=True", "wrapcol=0", "newline=True", "alphabet=None"],
+            func(c: ExtCall): Value {
+        return b2aBase64(c, st);
+    });
+    mm.function("b2a_ascii85", ["data", "/", "*", "foldspaces=False", "wrapcol=0", "pad=False", "adobe=False"],
+            func(c: ExtCall): Value {
+        return b2aAscii85(c, st);
+    });
+    mm.function("a2b_ascii85", ["data", "/", "*", "foldspaces=False", "adobe=False", "ignorechars=None",
+            "canonical=False"], func(c: ExtCall): Value {
+        return a2bAscii85(c, st);
+    });
+    mm.function("a2b_base85", ["data", "/", "*", "alphabet=None", "ignorechars=None", "canonical=False"],
+            func(c: ExtCall): Value {
+        return a2bBase85(c, st);
+    });
+    mm.function("b2a_base85", ["data", "/", "*", "pad=False", "wrapcol=0", "alphabet=None"], func(c: ExtCall): Value {
+        return b2aBase85(c, st);
+    });
+    mm.function("a2b_base32", ["data", "/", "*", "padded=True", "alphabet=None", "ignorechars=None", "canonical=False"],
+            func(c: ExtCall): Value {
+        return a2bBase32(c, st);
+    });
+    mm.function("b2a_base32", ["data", "/", "*", "padded=True", "wrapcol=0", "alphabet=None"], func(c: ExtCall): Value {
+        return b2aBase32(c, st);
+    });
+    mm.function("a2b_hex", ["hexstr", "/", "*", "ignorechars=None"], func(c: ExtCall): Value {
+        return a2bHex(c, st);
+    });
+    mm.function("b2a_hex", ["data", "sep=None", "bytes_per_sep=1"], func(c: ExtCall): Value {
+        return b2aHex(c, st);
+    });
+    mm.function("hexlify", ["data", "sep=None", "bytes_per_sep=1"], func(c: ExtCall): Value {
+        return b2aHex(c, st);
+    });
+    mm.function("unhexlify", ["hexstr", "/", "*", "ignorechars=None"], func(c: ExtCall): Value {
+        return a2bHex(c, st);
+    });
+    mm.function("crc_hqx", ["*args"], func(c: ExtCall): Value {
+        return crcHqx(c, st);
+    });
+    mm.function("crc32", ["*args"], func(c: ExtCall): Value {
+        return crc32(c, st);
+    });
+    mm.function("a2b_qp", ["data", "header=False"], func(c: ExtCall): Value {
+        return a2bQp(c, st);
+    });
+    mm.function("b2a_qp", ["data", "quotetabs=False", "istext=True", "header=False"], func(c: ExtCall): Value {
+        return b2aQp(c, st);
+    });
+}

@@ -298,6 +298,22 @@ class deque:
         result = self.copy()
         return result
 
+    def __reduce__(self) -> tuple:
+        """
+            CPython's deque___reduce___impl: (cls, () or ((), maxlen),
+            state, iterator over the items).
+
+            :returns: The reduce tuple.
+        """
+        import _reduce
+        state = _reduce.object_state(obj=self, hidden=("_items", "_maxlen"))
+        items = iter(list(self._items))
+        if self._maxlen is None:
+            result = (type(self), (), state, items)
+        else:
+            result = (type(self), ((), self._maxlen), state, items)
+        return result
+
     def __repr__(self) -> str:
         if self._maxlen is None:
             text = f"deque({self._items!r})"
@@ -345,6 +361,19 @@ class defaultdict(dict):
         return result
 
     __copy__ = copy
+
+    def __reduce__(self) -> tuple:
+        """
+            CPython's defdict_reduce: (cls, (default_factory,) or (), None,
+            None, iterator over the items).
+
+            :returns: The reduce tuple.
+        """
+        args = ()
+        if self.default_factory is not None:
+            args = (self.default_factory,)
+        result = (type(self), args, None, None, iter(self.items()))
+        return result
 
     def __repr__(self) -> str:
         if self.default_factory is None:

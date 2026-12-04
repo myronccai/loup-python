@@ -5,11 +5,11 @@ engines that work together:
 
 - a **bytecode VM**, after CPython's design. Module bodies and functions
   compile to code objects (`src/compiler.loup`), and Python-to-Python calls
-  run in one interpreter loop on a shared value stack. Generators are paused
-  bytecode frames.
-- a **tree walker** that evaluates the AST directly. It runs everything the
-  compiler does not cover yet, and the yield-free statements and
-  expressions inside generators.
+  run in one interpreter loop on a shared value stack. Generators and
+  coroutines are paused bytecode frames.
+- a **tree walker** that evaluates the AST directly. It runs programs with
+  `LOUP_PYTHON_VM=0`, and the code `exec()` and `eval()` are given as
+  source (whose functions are compiled when first called).
 
 loup-python is built as a native executable with the self-hosted Loup
 toolchain (`tools/build_native.sh`), and also runs under `loup run`. This
@@ -17,10 +17,20 @@ guide explains how the pieces fit and how to extend them.
 
 ## From command line to output
 
-1. `src/main.loup` reads the script and makes its directory absolute (this
-   becomes `sys.path[0]`), against the current directory from the C
-   library (`$PWD` under `loup run`). It then creates an `Interp` and calls
-   `runMain`.
+1. `src/main.loup` parses the command line and the environment with
+   `src/startup.loup` (`StartConfig`, after CPython's getopt.c and
+   initconfig.c: options, usage errors with status 2, help texts,
+   `sys.flags`, `sys.warnoptions`, `sys._xoptions`, `sys.orig_argv`). It
+   creates an `Interp`, finds a virtual environment's `pyvenv.cfg`, adds
+   the site directories (importing CPython's `site` only when a `.pth`
+   file or a `sitecustomize`/`usercustomize` needs it: `runSite`), then
+   puts the program's directory at `sys.path[0]` (absolute, against the
+   current directory from the C library, `$PWD` under `loup run`; none
+   with `-P`/`-I`). The program is a script (`runFile`, which calls
+   `runMain`), `-c`'s command or stdin (`runMainSource`), a module, a
+   directory or a zip file (`runModule`, which calls `runpy`'s
+   `_run_module_as_main`), or the interactive loop of `src/repl.loup`
+   (also after the program with `-i`).
 2. `parseProgram` (`src/parser.loup`) calls `tokenize` (`src/lexer.loup`),
    then parses the tokens with recursive descent into the AST types of
    `src/ast.loup`. These are `Expr`, `Stmt`, `Pattern` and friends, all Loup
@@ -29,33 +39,51 @@ guide explains how the pieces fit and how to extend them.
    - its `global`/`nonlocal` declarations;
    - whether it contains `yield`.
 3. `Interp.runMain` compiles the module body (`compileModule`) and runs it
-   with `vmRun`. With `LOUP_PYTHON_VM=0` it runs the body with the tree
-   walker's `execBlock` instead. An uncaught Python exception prints a
-   CPython-style traceback and exits with status 1. `SystemExit` sets the
-   exit status.
+   with `vmExec`. With `LOUP_PYTHON_VM=0` it runs the body with the tree
+   walker's `execBlock` instead. An uncaught Python exception is printed by
+   CPython's own `traceback` module (`traceback._print_exception_bltin`,
+   through `sys.excepthook`) and exits with status 1. `SystemExit` sets
+   the exit status.
 
 ## Source files
 
 | File | Lines | Contents |
 |---|---|---|
-| `main.loup` | 50 | Command-line entry point |
-| `lexer.loup` | 710 | Tokens, INDENT/DEDENT, string literal decoding, the f-string and t-string body scanner |
-| `parser.loup` | 3,620 | Parser and scope analysis, and the PEP 695 and t-string rewrites |
-| `ast.loup` | 220 | AST enums and constants (`OP_*`, `CMP_*`, …) |
-| `compiler.loup` | 1,430 | Bytecode compiler: opcodes, `compileFunction`, `compileModule`, `compileGenFunction`, `compileGenExp` |
-| `values.loup` | 800 | `Value`, the object classes (`PyList`, `PyDict`, `PyClass`, `PyInstance`, `PyGen`, …) and `CodeObj` |
-| `runtime.loup` | 4,440 | `PyRuntime`: object model, attribute lookup, hashing, equality, ordering, arithmetic, repr/str |
-| `typemethods.loup` | 2,030 | `TypeMethods`: methods of `str`, `list`, `dict`, `set`, `int`, `float`, … and `str.format` |
-| `builtins.loup` | 3,470 | `Builtins`: builtin functions and type constructors, files, the native modules, loading and calling Loup extension modules |
-| `extapi.loup` | 640 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding and conversions) |
+| `main.loup` | 470 | Command-line entry point: startup, `site`'s directories, running the program |
+| `startup.loup` | 810 | The command line and environment variables (`StartConfig`), help texts, `sys.flags` |
+| `repl.loup` | 400 | The interactive loop (CPython's basic REPL) |
+| `lexer.loup` | 1,120 | Tokens, INDENT/DEDENT, string literal decoding, the f-string and t-string body scanner |
+| `parser.loup` | 4,670 | Parser and scope analysis, and the PEP 695 and t-string rewrites |
+| `symcheck.loup` | 1,140 | CPython's symbol table errors (Python/symtable.c) and the compiler's errors that come after them (starred targets, `yield` outside a function, `except:` not last, pattern errors), in the compiler's order |
+| `synwarn.loup` | 480 | The compiler's SyntaxWarnings (`is` with a literal, a literal called or subscripted, an assert of a tuple, PEP 765) |
+| `unparse.loup` | 540 | An expression's text as CPython writes it for a postponed annotation (PEP 563), after Python/ast_unparse.c |
+| `ast.loup` | 350 | AST enums and constants (`OP_*`, `CMP_*`, …) |
+| `compiler.loup` | 3,320 | Bytecode compiler: opcodes, `compileModule` (with every function and class body inside it), `compileFunction`, the compile report |
+| `codecache.loup` | 550 | The module cache's code objects: `encodeModuleCode`, `decodeModuleCode` |
+| `astparse.loup` | 5,810 | The parser behind `ast.parse`: CPython's grammar over the lexer's tokens, building `_ast` nodes with UTF-8 positions, and CPython's SyntaxErrors (also for the errors `compile()` reports) |
+| `astcompile.loup` | 290 | `compile()` with `PyCF_ONLY_AST`, the code objects of syntax trees, and decoding source bytes |
+| `values.loup` | 1,860 | `Value`, the object classes (`PyList`, `PyDict`, `PyClass`, `PyInstance`, `PyGen`, …) and `CodeObj` |
+| `runtime.loup` | 9,530 | `PyRuntime`: object model, attribute lookup, hashing, equality, ordering, arithmetic, repr/str |
+| `typemethods.loup` | 3,550 | `TypeMethods`: methods of `str`, `list`, `dict`, `set`, `int`, `float`, … and `str.format` |
+| `builtins.loup` | 9,480 | `Builtins`: builtin functions and type constructors, files, the native modules, loading and calling Loup extension modules |
+| `extapi.loup` | 720 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding and conversions) |
 | `ext/registry.loup` | generated | The extension modules built in, from `ext/extensions.txt` by `tools/gen_extensions.py` |
-| `ext/*.loup` | | Extension modules: `loupext_demo` (low-level), `loupext_api` (plain Loup) and its generated glue `glue_loupext_api` |
-| `interp.loup` | 3,900 | `Interp`: statements, expressions, calls, classes, imports, tracebacks, the VM loops `vmRun` and `genRun` |
-| `bigint.loup` | 960 | Arbitrary-precision integers, float/int conversion, CPython's numeric hashes, `float.hex` |
-| `strutil.loup` | 910 | `repr` of strings, format specs, float formatting, Unicode tables |
-| `regex.loup` | 1,690 | The regular expression engine behind `re` |
+| `ext/*.loup` | | Extension modules: `loupext_demo` (low-level), `loupext_api` (plain Loup) and its generated glue `glue_loupext_api`, `unicodedata` (low-level) and `json` (`_json`, low-level, after Modules/_json.c) |
+| `interp.loup` | 15,200 | `Interp`: statements, expressions, calls, classes, imports, tracebacks, the VM loop `vmExec` |
+| `monitor.loup` | 300 | `sys.monitoring`'s event numbers and per-tool tables, and which instructions of a code object fire LINE, INSTRUCTION, JUMP and BRANCH events (the hooks are in `interp.loup`, see [Monitoring](#monitoring)) |
+| `tracing.loup` | 220 | Setting a frame's `f_lineno`: CPython's `frame_setlineno` checks (line starts, stack compatibility, the error messages) over a function's code compiled again with its stack's kinds (`compiler.functionStacks`) |
+| `libm.loup` | 460 | The math functions CPython takes from the C library (bound natively) or computes itself, for `math` and `cmath` |
+| `bigint.loup` | 1,010 | Arbitrary-precision integers, float/int conversion, CPython's numeric hashes, `float.hex` |
+| `strutil.loup` | 1,240 | `repr` of strings, format specs, float formatting, Unicode tables |
+| `unicodedb.loup` | 1,320 | The Unicode character database: properties, names, normalization, grapheme clusters (behind `unicodedata`, `\N{...}`, `re` and `str`'s predicates) |
+| `unidata.loup` | generated | Its tables, as base-95 strings, from CPython 3.15's `unicodedata` (and the case data of `str`: titlecase, case folding, Lowercase/Uppercase, Case_Ignorable) by `tools/gen_unicodedata.py` |
+| `regex.loup` | 1,840 | The regular expression engine behind `re` |
 | `mtrand.loup` | 120 | Mersenne Twister for `random` |
-| `posixnative.loup` | 1,970 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, processes, `select`/`poll`/`kqueue`, `fcntl`/`ioctl`, resource limits, sockets and name lookups), and the scratch-file reads and writes of the memory they use (loup-notes.md #26, #30). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
+| `posixnative.loup` | 2,380 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, processes, `select`/`poll`/`kqueue`, `fcntl`/`ioctl`, resource limits, sockets and name lookups), and the scratch-file reads and writes of the memory they use (loup-notes.md #26, #30). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
+| `posixextra.loup` | 1,240 | The C library calls behind `pwd`, `grp`, `termios`, `mmap`, `syslog` and the rest of `posix`, reached through `_os.ccall` |
+| `gil.loup` | 380 | The global interpreter lock (a libdispatch semaphore), the OS threads behind Python threads (`pthread_create`) and the semaphores threads wait on |
+| `pythread.loup` | 120 | The records of threads (`PyThreadState`: a thread's saved interpreter fields), locks (`PyLock`) and thread-local data (`PyLocalData`) |
+| `threads.loup` | 880 | The native module `_loupthread` behind `lib/_thread.py`: starting and ending threads, switching the interpreter's per-thread fields, locks, thread-local data, imports from several threads, `fork()`'s child |
 | `pylib.loup` | generated | The sources of `lib/`, embedded by `tools/embed_pylib.py` |
 
 ## Values
@@ -112,8 +140,12 @@ with each slot's kind (`DK_*` in values.loup) and four indexes:
   imaginary part, a `BigInt` that fits, a str or int subclass instance
   without its own `__hash__` or `__eq__`), so `1`, `1.0`, `1+0j` and `True`
   collide as they do in CPython.
-- A dict made by `globals()` or a module's `__dict__` has `linked` set:
-  `dictSet` and `dictDel` also update that module scope for str keys.
+- A namespace's dict (`globals()`, a module's `__dict__`, an `exec()`
+  namespace, a class body's `locals()`: `PyRuntime.nsDict`) is made once
+  and kept in step with its scope both ways: the dict's `linked` scope gets
+  its str-key stores and deletes (`linkedStore`, `linkedRemove`), and the
+  scope's `dict` gets the scope's own (`Scope.setVar` and `delVar` mirror
+  them). Name lookups still read `Scope.vars`, so they cost nothing more.
 - **Other keys** (None, tuples, frozensets, non-integral floats, objects)
   are indexed by a *hash key* string from `hashKeySlow`, which encodes
   equality exactly.
@@ -252,8 +284,33 @@ everywhere after parsing. A def or class keeps its written name as
 ## Exceptions and control flow
 
 - A Python exception travels as the Loup exception `PyExc`. It holds the
-  exception instance (`pyval`) and the traceback lines captured where it was
-  raised.
+  exception instance (`pyval`; read it with `excValue(e)`).
+- An exception's `__traceback__` is a chain of `PyTb` entries
+  (values.loup), one per frame the exception passed through.
+  `Interp.tbHere` adds the entry of the frame the exception has reached:
+  `vmExec`'s catch and its unwind loop call it (through `tbHereVm`) for
+  bytecode frames, the tree walker's `try`, `with` and call sites for its
+  own. It adds none when the head entry is already that frame's for this
+  pass: a bare `raise` and the re-raise after `__exit__` mark the head
+  (`tbReraise`), and `raise e` and `generator.throw()` clear the mark
+  (`tbExplicit`). An entry records the line, the PEP 657 position, the code
+  object and instruction (`tb_lasti`) and the frame's variables. Its
+  `tb_frame` (`Interp.tbFrame`, on first read) is the frame's own frame
+  object while the frame still runs (the entry's `markDepth` names it in
+  the frame stack), else a finished `PyFrame` made from what the entry
+  recorded. Class bodies and `exec()`/`eval()` code run in frames of
+  their own (`pushScopeFrame`), each with its entry.
+- Positions: the parser packs a PEP 657 position (line, column, end line,
+  end column; ast.loup's `mkPos`) into the `line_` field of the
+  expressions and statements that can fail, the compiler records one per
+  instruction (`CodeObj.poss`, and the attribute's position of a method
+  call in `altPoss`), and the tree walker keeps the current one in
+  `curPos` beside `curLine`; both are per thread and saved around calls.
+  `co_positions()` lists `CodeObj.poss`.
+- Uncaught exceptions, `sys.excepthook`, `sys.unraisablehook`, the
+  threads' excepthook and the REPL print through CPython's traceback.py
+  (`traceback._print_exception_bltin`), imported when first needed, so
+  chains, groups, notes, suggestions, carets and colors are CPython's.
 - `raiseErr("TypeError", msg)` builds and throws one.
 - `break`, `continue` and `return` are not exceptions: `execStmt` returns a
   `Flow` value (`Normal`, `Brk`, `Cont`, `Ret(v)`) that each enclosing
@@ -263,9 +320,9 @@ everywhere after parsing. A def or class keeps its written name as
   cache codec did not change. `Interp.handleExcStar` runs them with
   lib/_exceptiongroup.py's `_StarState`, which splits the group per clause
   and combines what is raised afterwards as CPython's
-  `_PyExc_PrepReraiseStar` does. Generator bytecode does not compile them:
-  a `yield` in such a `try` statement is a run-time SyntaxError
-  (python-subset.md, deviation 46).
+  `_PyExc_PrepReraiseStar` does. The compiler emits the same steps as
+  bytecode (`STAR_INIT`, `STAR_MATCH`, `STAR_RAISED`, `STAR_RESULT`), so a
+  `yield` or `await` works anywhere in such a `try` statement.
 - A dict or set lookup that calls a key's `__eq__` checks `PyDict.version`
   afterwards and starts again when the comparison changed the table, as
   CPython does; slot numbers taken before user code runs must not be used
@@ -274,10 +331,23 @@ everywhere after parsing. A def or class keeps its written name as
   the function, generator or module, from which `frameNameAt` and
   `frameFileAt` take the name and file) and `frameLines`, plus `curLine`,
   the innermost line. `pushFrame` saves `curLine` into the top entry and
-  `popFrame` restores it. `sys._getframe()` builds frame objects from the
-  same stack (`Interp.frameObject`). A function that calls `_getframe` is
-  not compiled, so the innermost frame's `f_locals` can come from its
-  scope.
+  `popFrame` restores it. Frame objects are made from the same stack on
+  first use (`sys._getframe()`, `Interp.frameObjectAt`) and kept in
+  `frameObjs` while the frame runs; `popFrame` (`frameExit`) detaches one
+  that outlives its frame (the VM calls `vmFrameLeave` when an inline
+  frame returns or unwinds while frame objects exist), keeping its locals
+  and last line. A frame's variables are found where it keeps them
+  (`PyFrame`): a tree-walker scope (`twScopes`), or the slots of a VM run's
+  value stack (`Interp.vmFrameAt`). A run is registered in `vmRuns`
+  (`vmCall`, `vmRunBody`) or, for a generator, found from its frame stack
+  entry; a frame's base and scope are the registers its callee saved in
+  `VmStack.frames`, or for the innermost frame `VmStack.topBase` and its
+  function's closure (`topFs` when the code has cells). Nothing else is
+  recorded per call, so frames nobody looks at cost one store. `f_locals`
+  (a `FrameLocalsProxy`) reads and writes the variables live. Code
+  objects (`Interp.codeClass`) compute `co_names`,
+  `co_consts`, `co_stacksize` and a synthetic `co_code` from the syntax
+  tree on first read (`src/codeinfo.loup`).
 
 Hashing, `repr` and comparing nested containers recurse in Loup without a
 Python frame, so they count their depth themselves
@@ -289,78 +359,78 @@ Python frame, so they count their depth themselves
 
 `compiler.loup` turns a function or module body into a `CodeObj`. It holds
 (opcode, argument) pairs, constants, names, fast-local slot names, a line
-table and an exception table. `Interp.vmRun` executes it. A call from
+table and an exception table. `Interp.vmExec` executes it. A call from
 bytecode to a compiled Python function pushes a frame inside the same loop,
 as CPython 3.11+ does, so it doesn't pay Loup's per-call cost.
 
-The compiler covers a subset of the language and grows over time:
-
-- `compileFunction` returns `None` for a body it cannot compile. That
-  function keeps running on the tree walker (`FuncDef.vmIdx` is -1).
-- `compileModule` hands each top-level statement it cannot compile to the
-  tree walker through `EXEC_STMT`.
+The compiler covers the whole language. `compileModule` compiles a module
+with the code of every function, class body, lambda and generator
+expression inside it (`CodeObj.subcodes`); a function the tree walker made
+is compiled on its first call. Two fallbacks remain and are reported by
+`tools/vm_report.py` (`_loup.compile_report`), which finds none in CPython's
+library: `compileFunction` returns `None` for a body it cannot compile, and
+the function then runs on the tree walker (`FuncDef.vmIdx` is -1), and
+`compileModule` hands a statement it cannot compile to the tree walker
+through `EXEC_STMT`.
 
 Opcode names follow CPython where one exists, and the header of
 `compiler.loup` lists where the encoding differs. `LOUP_PYTHON_VM=0` turns
-the VM off for everything except generators.
+the VM off for everything except generator and coroutine bodies, which the
+tree walker cannot pause.
 
 ## Generators
 
-A generator is a paused bytecode frame, as in CPython. Calling a generator
-function binds its arguments in a new `Scope` and returns a `PyGen`. The
-`PyGen` holds the function's generator-mode code (`compileGenFunction`,
-compiled once per `FuncDef` and cached in `Interp.genCodes`) and the frame:
+A generator is a paused bytecode frame, as in CPython. A generator
+function compiles like any other function, with the same instructions and
+fast locals, plus `YIELD_VALUE` and `YIELD_FROM`. Calling one binds the
+arguments into the slots of a new `VmFrame` and returns a `PyGen`
+(`Interp.vmMakeGen`) that holds:
 
-- the scope;
-- the value stack;
-- the instruction index and line;
-- the exceptions its except and finally blocks are handling;
-- the return register.
+- the frame (code, instruction index, globals, the function);
+- a `VmStack` of its own: the fast locals and the value stack, and the
+  exceptions its except and finally blocks are handling. Stacks are
+  recycled through `Interp.vmStackPool` when a generator finishes or is
+  closed (`genDrop`);
+- the line, and the `handling` entries saved at a pause (`SavedHandling`),
+  which `sys.exception()` reads while it runs;
+- the return value.
 
-`genResume` (`next`, `send`, `throw`) calls `genRun`. It runs the frame
-until a yield, a return or an uncaught exception, working on the `PyGen`'s
-value and exception stacks in place (copying them in and out on every
-resume doubled the cost of a generator step), and saves the instruction
-index and return register when it pauses. A generator expression compiles the same way (`compileGenExp`), with
-its first iterator on the frame's initial stack.
+`genResume` (`next`, `send`, `throw`) runs the frame with `vmExec`, the
+same loop that runs functions, on the generator's stack in place, until a
+yield, a return or an uncaught exception. A plain function called from the
+generator runs inline in that loop on the same stack (the frames above the
+generator's are `VmStack.frames`), and a `for` loop over a generator
+resumes it directly. A generator expression is a generator function the
+compiler makes (`genExpFuncDef`), with its first iterator evaluated in the
+enclosing scope and passed as its argument, so the rest is evaluated
+lazily.
 
-Generator-mode code runs in the frame's scope rather than in fast locals.
-Statements and expressions that contain no `yield` run on the tree walker
-(`G_EXEC`, `G_EVAL`, `G_STORE`). The compiler emits bytecode only for the
-control flow around each yield:
+Every construct compiles in a generator as it does in a function:
 
-- **Loops and branches:** `if`, `while`, `for` and `match` become jumps.
-  `match` uses `MATCH_JUMP` and a jump table.
 - **try/except/finally:** an exception table maps each instruction to its
   handler, stack depth and exception depth (CPython 3.11+'s zero-cost
   scheme). Except clauses push and pop the `handling` stack that
   `sys.exception()` and bare `raise` read.
-- **with:** `WITH_ENTER`, `WITH_EXIT`, and `WITH_EXIT_EXC` for the
-  exception path.
 - **Leaving a block:** `break`, `continue` and `return` run each enclosing
   block's cleanup inline (popping iterators, calling `__exit__`, running
-  finally bodies), as CPython's compiler does with its fblock stack. When a
-  yield-free statement run by `G_EXEC` returns a `Flow` (`Brk`, `Cont` or
-  `Ret`), the jump table after the instruction routes it to the same
-  compiled cleanup.
+  finally bodies), as CPython's compiler does with its fblock stack.
 - **yield from:** `YIELD_FROM` forwards `send` and `throw` to the
   iterator it delegates to (`Interp.subSend`, `subThrow`) and pauses on
   each value it yields; the result is the iterator's `StopIteration.value`.
 - **close():** throws `GeneratorExit` at the paused yield, so finally
-  blocks and `__exit__` run.
+  blocks and `__exit__` run; a return on GeneratorExit gives close() its
+  value.
 - **PEP 479:** a `StopIteration` that escapes the frame becomes
   `RuntimeError`.
+- A `yield` or `await` can stand anywhere CPython allows it, operands
+  computed before it waiting on the value stack: in a chained comparison,
+  a `match` subject or guard, a `del` target, the decorators, defaults
+  and bases of a nested definition, a `try`/`except*`.
 
-A pause inside an expression the compiler has no bytecode for is
-**spilled**. Examples are a call with keyword arguments, a dict or set
-display, a starred element, a slice and an f-string (`Compiler.gSpill`).
-Each operand up to the last one that pauses is computed first, in
-order, into a hidden frame variable (`.tN`). The tree walker then
-evaluates the node over those variables, so the order of evaluation stays
-CPython's. `raise`, `assert` and augmented assignments to attributes and
-subscripts are compiled the same way. A `yield` or `await` that is still
-unsupported raises `SyntaxError` when it runs: one in a chained
-comparison, a `match` guard or a `del` target. Loup's own `gen func` is not
+`gi_frame` (`Interp.genFrameObj`) makes the generator's frame object
+once (`PyGen.frameObj`); it reads the frame's fast locals in the
+generator's value stack, paused or running, and keeps a copy of them when
+the generator finishes (`genFrameDetach`). Loup's own `gen func` is not
 used: `yield` has no native lowering, and the toolchains resume gen funcs
 differently ([loup-notes.md](loup-notes.md) #15 and #16).
 
@@ -378,19 +448,66 @@ found through the closure's chain of scopes, so parsing pays nothing for
 it. `replace()` copies the instance. Assigning `__code__` accepts a code
 object of the same `FuncDef` and keeps it in `PyFunction.codeOverride`; its
 `CO_ITERABLE_COROUTINE` bit sets `PyFunction.iterCoro`, which
-`makeGenerator` passes to the generator (`types.coroutine`).
+`vmMakeGen` passes to the generator (`types.coroutine`).
+
+## Monitoring
+
+`sys.monitoring` (PEP 669) is lib/_monitoring.py over the native module
+`_loupmon` (`Interp.monFunc`), which keeps the tools' events and callbacks.
+`Interp.monOn` is the union of every tool's events; when it is 0 nothing
+below runs, and vmExec pays only `monOn` checks outside its hot path (a
+call or return runs inline in vmExec only while it is 0, `Interp.vmInline`).
+
+- **Calls and frames.** The VM's call instructions call `monCallRest` and
+  the like instead of `callValue` (CALL, then C_RETURN or C_RAISE for
+  anything but a Python function); vmExec's entry calls `monEntry`
+  (PY_START, PY_RESUME, PY_THROW). The YIELD hooks fire PY_YIELD and
+  STOP_ITERATION, and the exception path `monRaise`, `monHandled` and
+  `monUnwind` (RAISE, RERAISE, EXCEPTION_HANDLED, PY_UNWIND).
+- **Instrumented instructions.** For LINE, INSTRUCTION, JUMP, BRANCH and
+  PY_RETURN, `monSync` writes `OPC_MON` over the opcodes that fire (which
+  `monitor.loup`'s `monWhyOf` picks: line starts, jumps and their
+  destinations, returns), keeping the originals in `CodeObj.monOrig`.
+  vmExec hands `OPC_MON` to `vmMisc`, whose `monStep` fires the events,
+  puts the original opcode back for one execution and returns to it;
+  `monRearm` writes `OPC_MON` again at the next jump back, call return or
+  frame entry. A code object is re-instrumented when the events change
+  (`monVer`), and the running frames at once (`monSyncRunning`).
+  `code.opAt` reads an opcode through the instrumentation.
+- **The tree walker** fires the same events from `execStmt`, the
+  compound statements (`monTwIf`, `monTwFor`, `monTwTry`, ...),
+  `evalCall` and `callFunction`, at offset 0; a module body it runs is a
+  frame of the module's code (`twModuleBody`).
+- **Callbacks** run through `monFire`, the higher tool first, with
+  `monBusy` set so that they fire no events. `DISABLE` turns one location
+  off (`CodeObj.monOff`) until `restart_events()`.
+- **Stand-ins for C modules.** `_loupmon.hide(__file__)` makes a library
+  module's functions report as C functions (CALL and C_RETURN, nothing
+  inside): `_monitoring`, `_lsprof` (cProfile's profiler, over tool 2),
+  `faulthandler` and `_tracemalloc` use it. `_loupmon.thread_frames()`
+  gives faulthandler every thread's frames. The modules standing in for
+  C modules (`_io`, `posix`, ...) report as C functions too, but Python
+  code they call back fires its events (`monInitTables`).
+- **`sys.settrace` and `sys.setprofile`** are tools 7 and 6, as in
+  CPython: `legacySync` turns their events on while some thread has such
+  a function (INSTRUCTION too once a frame sets `f_trace_opcodes`), and
+  `legacyEvent` turns each event into the trace or profile function's
+  call ('call' at PY_START and PY_RESUME, 'exception' at RAISE and
+  STOP_ITERATION, 'c_call' at CALL of anything but a Python function,
+  ...), with tracing off while it runs. A frame's `f_lineno` set in a
+  'line' event or a LINE, JUMP or BRANCH callback (`frameJump`,
+  `tracing.jumpPlan`) is applied by `monStep` after the callbacks
+  (`monJumpApply` pops the stack entries the jump leaves).
 
 ## Coroutines and async generators
 
 **Coroutines.** A coroutine is a `PyGen` of kind `GK_CORO` running its
-function's generator-mode code, and an async generator is kind `GK_AGEN`.
-`makeGenerator` picks the kind from `FuncDef.isAsync` and `isGen`.
+function's code, and an async generator is kind `GK_AGEN`. `vmMakeGen`
+picks the kind from `FuncDef.isAsync` and `isGen`.
 `await x` compiles to `GET_AWAITABLE` (CPython's `_PyCoro_GetAwaitableIter`,
 with its errors) followed by the `YIELD_FROM` used by `yield from`. So an
 await pauses the whole chain of coroutines and passes the innermost
-yielded value up to whatever calls `send`. The parser marks a statement
-containing `await`, `async for` or `async with` like one containing
-`yield`, so only those statements are compiled to bytecode.
+yielded value up to whatever calls `send`.
 
 **async for and async with.**
 - `async for` is `GET_AITER`, then each step is `GET_ANEXT` with an await,
@@ -420,11 +537,10 @@ from an await inside it by `PyGen.lastYielded`:
 existing `send`, `throw`, `close` and iteration paths.
 
 **Asynchronous comprehensions.** A list, set or dict comprehension with
-`await` or `async for` runs in a frame of its own: a coroutine whose code
-(`compileComp`, stored in `CodeObj.subcodes`) builds the result and
-returns it. `MAKE_ASYNC_COMP` creates it and the enclosing frame awaits it,
-as CPython did before 3.12. An asynchronous generator expression is an
-async generator frame.
+`await` or `async for` is inlined in the coroutine like any other
+(PEP 709): an `async for` level is `GET_AITER`, then `GET_ANEXT` with an
+await under a handler that ends the level on StopAsyncIteration. An
+asynchronous generator expression is an async generator frame.
 
 **Syntax checks.** `parser.AsyncChecker` runs after parsing and applies
 CPython's placement rules with its messages. It is a separate pass because
@@ -440,7 +556,8 @@ parsed.
    Loup extension module listed in `src/ext/extensions.txt` (see "Loup
    extension modules" below), then `builtins` (the builtins namespace,
    which `getAttrOpt` and `setAttr` keep in step with `builtinsDict`),
-   `math`, `sys`, `time`, and the private helpers `_random`, `_os`, `_io`,
+   `math` (and `math.integer`, also importable as `_math_integer`), `sys`,
+   `time`, and the private helpers `_os`, `_io`,
    `_regex` and `_loup` (`sys.builtin_module_names` also names `posix`,
    which is `lib/posix.py` over `_os`, because CPython's `os` looks for it
    there);
@@ -471,10 +588,33 @@ has no executable path, so there the library needs `$PYTHONHOME`, which
 `bin/loup-python` sets to `build/` when the build tree has the library.
 
 `execModuleSource` parses the source and runs it in a fresh module scope. It
-sets `__name__`, `__file__`, `__package__` and `__path__`, and registers the
-module before running it so circular imports work, and removes it again if
-its code raises, so a later import runs it afresh. Module-level `__getattr__`
-(PEP 562) is honored by attribute access and `from m import x`.
+sets `__name__`, `__doc__`, `__package__`, `__path__`, `__file__` and
+`__builtins__`, and registers the module before running it so circular
+imports work, and removes it again if its code raises, so a later import
+runs it afresh. Module-level `__getattr__` (PEP 562) is honored by
+attribute access and `from m import x`.
+
+**importlib's machinery.** `lib/_frozen_importlib.py` and
+`lib/_frozen_importlib_external.py` are CPython's `_bootstrap` and
+`_bootstrap_external`, adapted. `Interp.installMachinery` imports them the
+first time a program uses the import system's Python side: reading
+`sys.meta_path`, `sys.path_hooks` or `sys.path_importer_cache` (sys's
+module `__getattr__`), a module's `__spec__` or `__loader__`
+(`moduleSpecAttr`), `import importlib`, a namespace package, a zip entry
+on `sys.path`. It records what `_install` put in those three
+(`defaultFinders`, `defaultHooks`, `defaultCacheClasses`) and puts
+`zipimporter` first in `sys.path_hooks`. While they hold only that,
+`importModule` keeps the native search above (`importHooksChanged`); once
+a program adds a finder or hook, or a cache entry of another class,
+`loadModule` hands the import to `_frozen_importlib._find_and_load_hooked`
+(`importHooked`). `_find_and_load` in turn calls the native import
+(`_loup.import_module`), and what the machinery itself runs on
+(`_thread`, `_weakref`, `warnings`, `_io`, `marshal`) is imported with
+`_loup.import_bootstrap`, which ignores the hooks. Natively loaded modules
+get their `__spec__` and `__loader__` from `_loup_fix_module` when first
+read, or when their dict is shown once the machinery is installed
+(`specForDict`). A replaced `builtins.__import__` is called by the import
+statement (`replacedImport`, `execImportHooked`).
 
 **Lazy imports (PEP 810).** The parser turns `lazy import ...` and
 `lazy from ... import ...` into `Stmt.LazyImport`, wrapping the ordinary
@@ -530,7 +670,8 @@ are native: `mkFile` objects of class `TextIOWrapper`, which `print()`,
 
 Library modules are Python, so most of the standard library can be ported
 from CPython almost as is. Write the speed-critical cores natively instead,
-as private modules (`_regex`, `_random`), and keep the public API in Python.
+as private modules (`_regex`, or Loup extension modules such as `_random`),
+and keep the public API in Python.
 `re` is the model: `lib/re/__init__.py` holds `Pattern`, `Match` and the
 module functions, and `_regex.compile/exec/scan/subst` do the matching.
 
@@ -565,11 +706,114 @@ Darwin has no pidfd, so `posix.pidfd_open` is a kqueue watching the
 process's exit: asyncio then picks its pidfd child watcher, which needs no
 thread.
 
+## Syntax trees
+
+loup-python runs on its own tree (`ast.loup`), so the `ast` module has a
+parser of its own:
+
+- `ast.parse` and `compile(..., PyCF_ONLY_AST)` go to `astCompile`
+  (`astcompile.loup`), which runs `AstParser` (`astparse.loup`) on the
+  lexer's tokens. It follows CPython's grammar rule by rule and builds the
+  `_ast` instances directly, with positions as UTF-8 byte offsets, the
+  optimizer's work for `PyCF_OPTIMIZED_AST` (constant `__debug__`,
+  dropped docstrings at level 2, `'%s' % (a,)` as an f-string), type
+  comments and `feature_version`. Source is read with universal newlines.
+  Its errors are CPython's: the invalid_* rules, the tokenizer's checks
+  (numbers, brackets, indentation, f-strings) and which error wins when
+  there are several.
+- When loup's own parser rejects source (`compile`, `exec`, `eval`,
+  import), `sourceSyntaxError` asks `AstParser` for CPython's SyntaxError,
+  and otherwise (an error CPython's compiler reports) places loup's message
+  on the node it is about (`errorNode`). loup's parser need only reject
+  what CPython rejects; the message comes from `AstParser`.
+- After parsing, `SymCheck` (`symcheck.loup`) raises the symbol table's
+  errors as symtable.c does (at once, in source order) and keeps the first
+  of the compiler's own (starred targets, `yield` outside a function,
+  patterns) to raise after it, so that the error reported is CPython's
+  when a source has several. `SynWarnings` (`synwarn.loup`) then collects
+  the compiler's SyntaxWarnings.
+- `compile(tree, ...)` calls `lib/_astcompile.py`'s `compile_tree`. It
+  converts and checks the tree as CPython's obj2ast and `_PyAST_Validate`
+  do, and writes it out as tokens; `parseTokens` (`parser.loup`) parses
+  them into a module, kept in the code object's `PyAstCode`, and checks
+  and warns about it as for source.
+
+`tools/ast_diff.py` compares `ast.dump(..., include_attributes=True)` with
+CPython's for every library file.
+
+## Threads
+
+Python threads are OS threads under a global interpreter lock, as in
+CPython's default build. `gil.loup` holds the GIL, a libdispatch semaphore
+with one permit: one thread at a time runs interpreter code, which is all
+code that touches loup-python's heap (Values, the interpreter object, the
+scratch file of `PosixNative`). A thread waiting for the GIL wakes every
+switch interval (`sys.setswitchinterval`, 5 ms) and sets a drop request;
+the running thread sees it at its next check point
+(`Builtins.signalCheckpoint`, every 4096 backward jumps, calls or
+tree-walker blocks, where signals are looked at too) and lets the GIL go,
+and the semaphore hands it to the waiter. Blocking C calls (sleeps, reads
+and writes, `select`/`poll`/`kevent`, socket calls, `waitpid` and the other
+waits, `getaddrinfo`, `flock`, stdin) run between `gilRelease()` and
+`gilReacquire()`. Only the C call itself: the memory it reads or writes is
+a buffer of its own while threads run (`PosixNative.callBuf`), filled and
+read through the scratch file with the GIL held. Until a second thread
+starts, the GIL does not exist and these calls cost nothing.
+
+The interpreter object holds the running thread's state in its fields
+(the frame stack, the exceptions being handled and their tracebacks, the
+trace and profile functions, the native recursion depth, the `repr`
+recursion set, the regex subject, `_contextvars`' current context, ...).
+Each thread has a `PyThreadState` (`pythread.loup`), and gil.loup knows
+which thread's state the fields hold. A thread that takes the GIL while
+they hold another's calls `Interp.switchTo` (gil.loup reaches the
+interpreter through the `GilClient` interface), which saves them into the
+other thread's record and loads its own (`threadSave`, `threadLoad`). A
+thread that takes the GIL back after a blocking call, with no other
+thread having run, finds its own state there, so a single-threaded
+program never switches.
+
+A thread is made with `pthread_create()` (a 16 MiB stack, as CPython's on
+macOS, or `threading.stack_size()`), detached; it runs gil.loup's
+`gilThreadMain`, whose address `addressOf()` gives, which takes the GIL
+and calls the Python bootstrap (`threadRun`). When the bootstrap returns,
+the thread marks its `_ThreadHandle` done and releases the handle's lock,
+which wakes the threads joining it. Loup's own `Thread.spawn` is not used
+for Python threads, nor anywhere: its threads have the platform's 512 KiB
+stack, too small for the interpreter, and a reachable `Thread.spawn` makes
+every reference count update atomic. Only the GIL's holder runs Loup code
+that allocates or counts (loup-notes.md #32).
+
+Locks (`lib/_thread.py`'s `lock` and `RLock`, `PyLock` in their extension
+slot) are records under the GIL: a thread that finds one held queues its
+number in the lock's waiters and waits, without the GIL, on its own
+semaphore; a release wakes the first waiter, which takes the lock unless
+another thread came first, or is handed it when it has waited 1 ms. The
+main thread waits in 20 ms slices to run signal handlers and the signals
+`_thread.interrupt_main()` leaves (`pendingSignals`), which only the main
+thread runs. `_thread._local` keeps one dict per thread in its
+`PyLocalData` and puts the running thread's into the instance (its `pyd`)
+on each attribute access. A module still being imported by one thread
+(`moduleIniting`) makes another thread that imports it wait.
+
+At exit, `Interp.runMain` calls `threading._shutdown()` (joining the
+threads that are not daemons), then the `atexit` functions; from then on a
+daemon thread that takes the GIL stops, and the process ends with
+`_exit()` while one is left. In a forked child (`os.fork()`, and
+`subprocess`'s `preexec_fn`), `afterForkChild` keeps only the calling
+thread, as the main thread, with a new GIL and semaphore, and marks the
+other threads' handles done.
+
+Under `loup run`, which cannot call the C library, the GIL never starts:
+starting a thread raises `RuntimeError`.
+
 ## The module cache
 
-`Interp.parseCached` gives an imported module's syntax tree, read from its
-cache file when that one is current, else parsed, with the file then
-written, as CPython does with `.pyc` files. The main script is not cached.
+`Interp.parseCached` gives an imported module's syntax tree and code,
+read from its cache file when that one is current, else parsed and
+compiled, with the file then written, as CPython does with `.pyc` files.
+The main script is not cached. `Interp.moduleCode` hands the code read or
+compiled there to the module's execution.
 - **Where.** A source file's cache is `<dir>/__pycache__/<name>.loup-python-315.lpc`,
   or `<sys.pycache_prefix><dir>/<name>.loup-python-315.lpc`. An embedded
   module's is `<library dir>/__pycache__/<module>.embedded.loup-python-315.lpc`
@@ -589,9 +833,21 @@ written, as CPython does with `.pyc` files. The main script is not cached.
   the tool, which fails when a new field is not. `AstReader` checks every
   read against the end of the data, so a damaged file decodes as `None`
   and the module is parsed instead.
-- **Cost.** Decoding takes about a seventh of the time parsing does;
-  `import typing, dataclasses, enum, collections` drops from 43 ms to
-  17.5 ms.
+- **Code.** After the statements comes the module's code object tree
+  (`src/codecache.loup`), written with the same writer and string table:
+  each `CodeObj`'s instructions, names, slots, constants (tagged: None,
+  bools, ints, floats, complex, str, bytes, Ellipsis, tuples), and its
+  line and exception tables run-length encoded. A code object refers to
+  the `FuncDef` and `ClassDef` it belongs to by `cacheIdx`, the node's
+  number in the order the codec writes and reads them; a node the tree
+  does not hold (a generator expression's function) is written whole.
+  With `LOUP_PYTHON_VM=0` the file holds the tree alone.
+- **Cost.** Decoding the tree takes about a seventh of the time parsing
+  does, and reading the code saves compiling it: a warm
+  `import typing, dataclasses, enum, collections` takes 40 ms of process
+  time, `import unittest` 129 ms and `import asyncio` 182 ms (175 and
+  237 ms without the code). A cold import compiles every function of the
+  module at once.
 
 Run `python3 tools/gen_astcodec.py` after any change to `src/ast.loup`.
 

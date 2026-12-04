@@ -1,13 +1,17 @@
 """
     sys.monitoring (PEP 669) for loup-python: CPython's API
     (Python/instrumentation.c), with its checks and messages, over tables
-    of the tools, their events and their callbacks. loup-python fires no
-    monitoring events, so no callback is ever called (specs/python-subset.md,
-    deviation 42). sys loads this module on the first use of
+    of the tools and their events. The interpreter keeps the events and
+    the callbacks it fires them to (_loupmon; Interp.monFunc in
+    src/interp.loup). sys loads this module on the first use of
     sys.monitoring and names it "sys.monitoring".
 """
 
+import _loupmon
 import _types
+
+# Calls of these functions report as calls of C functions.
+_loupmon.hide(__file__)
 
 DEBUGGER_ID = 0
 COVERAGE_ID = 1
@@ -16,6 +20,7 @@ OPTIMIZER_ID = 5
 
 MISSING = object()
 DISABLE = object()
+_loupmon.init(MISSING, DISABLE)
 
 # The event numbers, in CPython's order (PY_MONITORING_EVENT_*).
 _EVENT_NAMES = (
@@ -33,8 +38,6 @@ events = _types.SimpleNamespace(NO_EVENTS=0, **{name: 1 << number for number, na
 
 _tool_names = [None] * 6
 _global_events = [0] * 6
-_local_events = {}
-_callbacks = {}
 
 
 def _tool(tool_id):
@@ -82,11 +85,7 @@ def use_tool_id(tool_id, name, /):
 
 def _clear(tool_id):
     _global_events[tool_id] = 0
-    for code in list(_local_events):
-        sets = _local_events[code]
-        sets[tool_id] = 0
-    for key in [key for key in _callbacks if key[0] == tool_id]:
-        del _callbacks[key]
+    _loupmon.clear(tool_id)
 
 
 def clear_tool_id(tool_id, /):
@@ -115,9 +114,7 @@ def register_callback(tool_id, event, func, /):
     number = event.bit_length() - 1
     if number < 0 or number >= _EVENT_COUNT:
         raise ValueError(f"invalid event {event}")
-    previous = _callbacks.pop((tool_id, number), None)
-    if func is not None:
-        _callbacks[(tool_id, number)] = func
+    previous = _loupmon.register(tool_id, number, func)
     return previous
 
 
@@ -132,6 +129,7 @@ def set_events(tool_id, event_set, /):
     event_set = _event_set(event_set, "")
     _in_use(tool_id)
     _global_events[tool_id] = event_set
+    _loupmon.set_events(tool_id, event_set)
 
 
 def _check_code(code):
@@ -142,8 +140,7 @@ def _check_code(code):
 def get_local_events(tool_id, code, /):
     _check_code(code)
     tool_id = _tool(tool_id)
-    sets = _local_events.get(id(code))
-    event_set = 0 if sets is None else sets[tool_id]
+    event_set = _loupmon.get_local(tool_id, code)
     return event_set
 
 
@@ -152,11 +149,11 @@ def set_local_events(tool_id, code, event_set, /):
     tool_id = _tool(tool_id)
     event_set = _event_set(event_set, "local ")
     _in_use(tool_id)
-    sets = _local_events.setdefault(id(code), [0] * 6)
-    sets[tool_id] = event_set
+    _loupmon.set_local(tool_id, code, event_set)
 
 
 def restart_events():
+    _loupmon.restart()
     return None
 
 

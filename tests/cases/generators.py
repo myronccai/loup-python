@@ -117,3 +117,18 @@ print(list(nested_loops()))
 gen = counter(3)
 print(list(zip(gen, "abc")))
 print(dict(enumerate(x for x in "xyz")))
+
+# dir() lists the data attributes of generators, coroutines and async
+# generators.
+async def dir_coro():
+    pass
+
+
+async def dir_agen():
+    yield 1
+
+
+dc = dir_coro()
+for obj in [(i for i in range(2)), dc, dir_agen()]:
+    print(sorted(a for a in dir(obj) if not a.startswith("__")), "__qualname__" in dir(obj))
+dc.close()

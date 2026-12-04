@@ -4,6 +4,10 @@
 ## NEWLINE, INDENT and DEDENT tokens the way CPython's tokenizer does for the
 ## subset loup-python supports.
 
+import unicodedb as udb;
+from ast import (mkPos, posLine);
+from system.text import (toBytes);
+
 pub const TK_NAME: int = 1;
 pub const TK_INT: int = 2;
 pub const TK_FLOAT: int = 3;
@@ -23,20 +27,42 @@ pub const TK_IMAG: int = 13;
 pub const TK_TSTRING: int = 14;
 pub const TK_RTSTRING: int = 15;
 
+## CPython's TabError: an indentation whose tabs make it deeper or shallower
+## than the line before depending on a tab's width.
+const TAB_ERROR: string = "inconsistent use of tabs and spaces in indentation";
+
 pub struct Token {
     pub kind: int;
     pub text: string;
     pub line: int;
+    ## Where the token starts and ends in the source, as indexes into its
+    ## characters (Lexer.chars); ast.parse turns them into columns.
+    pub start: int;
+    pub end: int;
 }
 
 ## Raised by the lexer and the parser; the runtime turns it into a Python
 ## SyntaxError.
 pub class SyntaxErr : Exception {
     pub let line: int;
+    ## Where the error is, as an index into the source's characters, when
+    ## the lexer knows (-1 otherwise); ast.parse reports it as the offset.
+    pub var pos: int = -1;
     new(msg: string, line: int) {
         super(msg);
-        this.line = line;
+        # The parser may pass a node's packed position (ast.loup): its line.
+        this.line = if (line > 0) { posLine(line) } else { line };
     }
+
+    pub modifier func setPos(p: int): void {
+        this.pos = p;
+    }
+}
+
+## The position of a caught SyntaxErr (read through a function: see
+## excValue in runtime.loup).
+pub func syntaxErrPos(e: SyntaxErr): int {
+    return e.pos;
 }
 
 ## Source characters shared by reference. Lists are values in Loup, so
@@ -53,8 +79,155 @@ pub class Chars {
 ## The lexer's tokens, shared by reference with the parser (see Chars).
 pub class Tokens {
     pub var items: list[Token] = [];
+    ## The SyntaxWarnings the lexer found (invalid escapes, a number run
+    ## into a keyword), with their lines; the caller emits them.
+    pub var warnings: list[string] = [];
+    pub var warnLines: list[int] = [];
+    ## The source's characters, and where each of its lines starts and
+    ## whether the line is ASCII, once indexLines() has run: the parser then
+    ## records positions with columns (span).
+    pub var chars: Option[Chars] = None;
+    pub var lineStarts: list[int] = [];
+    pub var lineAscii: list[bool] = [];
+
     new() {
     }
+
+    pub modifier func setChars(c: Chars): void {
+        this.chars = Some(c);
+    }
+
+    ## Indexes the source's lines, so that span() gives columns.
+    pub modifier func indexLines(text: string): void {
+        # Native splitting and byte counts: a loop over the characters costs
+        # several percent of the parse.
+        let allAscii = toBytes(text).length() == text.len();
+        var start = 0;
+        for (ln in text.split("\n")) {
+            this.lineStarts.push(start);
+            this.lineAscii.push(allAscii or toBytes(ln).length() == ln.len());
+            start += ln.len() + 1;
+        }
+    }
+
+    ## The UTF-8 byte offset of character index idx in line l.
+    func byteCol(l: int, idx: int): int {
+        let ls = this.lineStarts[l - 1];
+        if (this.lineAscii[l - 1]) {
+            return idx - ls;
+        }
+        let c = match this.chars {
+            Some(x) => x,
+            None => { return idx - ls; },
+        };
+        var n = 0;
+        var i = ls;
+        while (i < idx and i < c.cs.len()) {
+            let ch = c.cs[i];
+            n += if (ch < "\u{80}") { 1 } else if (ch < "\u{800}") { 2 } else if (ch < "\u{10000}") { 3 } else { 4 };
+            i += 1;
+        }
+        return n;
+    }
+
+    ## The packed position (ast.loup's mkPos) of the tokens ts to te: from
+    ## the start of the first to the end of the last; just the first's line
+    ## when the lines are not indexed.
+    pub func span(ts: int, te: int): int {
+        let nl = this.lineStarts.len();
+        let sl = this.items[ts].line;
+        if (nl == 0 or te < ts or sl < 1 or sl > nl) {
+            return sl;
+        }
+        let e = this.items[te].end;
+        var l2 = this.items[te].line;
+        if (l2 < sl or l2 > nl) {
+            return sl;
+        }
+        # A token can span lines (a triple-quoted string): the end is on the
+        # line of its last character.
+        while (l2 < nl and this.lineStarts[l2] < e) {
+            l2 += 1;
+        }
+        let ss = this.items[ts].start;
+        let c0 = if (this.lineAscii[sl - 1]) { ss - this.lineStarts[sl - 1] } else { this.byteCol(sl, ss) };
+        let c1 = if (this.lineAscii[l2 - 1]) { e - this.lineStarts[l2 - 1] } else { this.byteCol(l2, e) };
+        return mkPos(sl, c0, l2, c1);
+    }
+}
+
+## The first invalid escape of a string body as CPython reports it: the
+## escape's text after the backslash ("d", or "777" for an octal escape
+## above 0o377) and how many lines into the body it is, or ("", 0). An
+## f-string's replacement fields are skipped.
+pub func invalidEscape(body: string, isBytes: bool, isF: bool): (string, int) {
+    let cs = body.chars();
+    let n = cs.len();
+    var lines = 0;
+    var depth = 0;
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        if (c == "\n") {
+            lines += 1;
+        }
+        if (isF) {
+            if (depth == 0 and (c == "{" or c == "}") and i + 1 < n and cs[i + 1] == c) {
+                i += 2;
+                continue;
+            }
+            if (c == "{") {
+                depth += 1;
+            } else if (c == "}" and depth > 0) {
+                depth -= 1;
+            }
+            if (depth > 0 or c == "}") {
+                i += 1;
+                continue;
+            }
+        }
+        if (c != "\\" or i + 1 >= n) {
+            i += 1;
+            continue;
+        }
+        let e = cs[i + 1];
+        if (e >= "0" and e <= "7") {
+            var k = i + 1;
+            var digits: list[string] = [];
+            while (k < n and digits.len() < 3 and cs[k] >= "0" and cs[k] <= "7") {
+                digits.push(cs[k]);
+                k += 1;
+            }
+            if (digits.len() == 3 and e >= "4") {
+                return (digits.join(""), lines);
+            }
+            i = k;
+            continue;
+        }
+        if (!isBytes and e >= codePointToString(128)) {
+            # A backslash before a non-ASCII character is a backslash
+            # (CPython's decode_unicode_with_escapes), with no warning.
+            i += 2;
+            continue;
+        }
+        let common = e == "\n" or e == "\\" or e == "'" or e == "\"" or e == "a" or e == "b"
+            or e == "f" or e == "n" or e == "r" or e == "t" or e == "v" or e == "x";
+        let strOnly = e == "N" or e == "u" or e == "U";
+        if (!common and (isBytes or !strOnly)) {
+            return (e, lines);
+        }
+        if (e == "\n") {
+            lines += 1;
+        }
+        i += 2;
+    }
+    return ("", 0);
+}
+
+## CPython's SyntaxWarning for an invalid escape (invalidEscape's text).
+pub func escapeWarning(esc: string): string {
+    let kind = if (esc.len() == 3) { "invalid octal escape sequence" } else { "invalid escape sequence" };
+    return i"\"\\{$ esc $}\" is an {$ kind $}. Such sequences will not work in the future. Did you mean \"\\\\{$ esc $}\"? A raw string is also an option.";
 }
 
 ## Whether c can be part of an identifier (the ASCII test the string
@@ -102,7 +275,13 @@ pub func stringBodyEnd(src: Chars, k: int, q: string, triple: bool, isF: bool): 
     while (j < n) {
         let c = src.cs[j];
         if (c == "\\") {
-            j += 2;
+            # A backslash does not escape an f-string's brace: f'\{{' is a
+            # backslash and an escaped brace.
+            if (isF and j + 1 < n and (src.cs[j + 1] == "{" or src.cs[j + 1] == "}")) {
+                j += 1;
+            } else {
+                j += 2;
+            }
             continue;
         }
         if (c == q) {
@@ -205,7 +384,38 @@ pub func isIdentStart(c: string): bool {
     if (c >= "a" and c <= "z") { return true; }
     if (c >= "A" and c <= "Z") { return true; }
     if (c == "_") { return true; }
-    return c > "\u{7f}";
+    return c > "\u{7f}" and !isSymbolChar(c);
+}
+
+## Ranges of characters that cannot be in an identifier (not XID_Continue),
+## for the blocks of symbols, punctuation and spaces that a source most
+## likely holds by mistake: Latin-1, General Punctuation to Miscellaneous
+## Symbols and Arrows, CJK punctuation, fullwidth forms, emoji. Made from
+## CPython's str.isidentifier; other characters are taken as letters.
+const SYMBOL_RANGES: list[int] = [0x80, 0xa9, 0xab, 0xb4, 0xb6, 0xb6, 0xb8, 0xb9, 0xbb, 0xbf, 0xd7, 0xd7, 0xf7, 0xf7,
+    0x2000, 0x200b, 0x200e, 0x203e, 0x2041, 0x2053, 0x2055, 0x2070, 0x2072, 0x207e, 0x2080, 0x208f, 0x209d, 0x20cf,
+    0x20dd, 0x20e0, 0x20e2, 0x20e4, 0x20f1, 0x2101, 0x2103, 0x2106, 0x2108, 0x2109, 0x2114, 0x2114, 0x2116, 0x2117,
+    0x211e, 0x2123, 0x2125, 0x2125, 0x2127, 0x2127, 0x2129, 0x2129, 0x213a, 0x213b, 0x2140, 0x2144, 0x214a, 0x214d,
+    0x214f, 0x215f, 0x2189, 0x2bff, 0x3000, 0x3004, 0x3008, 0x3020, 0x3030, 0x3030, 0x3036, 0x3037, 0x303d, 0x303f,
+    0xfe30, 0xfe32, 0xfe35, 0xfe4c, 0xfeff, 0xfeff, 0xff00, 0xff0f, 0xff1a, 0xff20, 0xff3b, 0xff3e, 0xff40, 0xff40,
+    0xff5b, 0xff64, 0xffbf, 0xffc1, 0xffc8, 0xffc9, 0xffd0, 0xffd1, 0xffd8, 0xffd9, 0xffdd, 0xffff, 0x1f000, 0x1faff];
+
+## Whether a non-ASCII character is one CPython's tokenizer rejects as an
+## "invalid character" (see SYMBOL_RANGES).
+pub func isSymbolChar(c: string): bool {
+    let cp = (char.fromString(c) ?? c"a").toInt();
+    var i = 0;
+    let n = SYMBOL_RANGES.len();
+    while (i < n) {
+        if (cp < SYMBOL_RANGES[i]) {
+            return false;
+        }
+        if (cp <= SYMBOL_RANGES[i + 1]) {
+            return true;
+        }
+        i += 2;
+    }
+    return false;
 }
 
 pub func isIdentChar(c: string): bool {
@@ -225,7 +435,55 @@ pub func hexValue(c: string): int {
 }
 
 pub func codePointToString(n: int): string {
-    return (char.of(n) ?? c"?").toString();
+    return (char.of(udb.scalarOfCode(n)) ?? c"?").toString();
+}
+
+## Where CPython's unicode_escape decoder reports position k of a string
+## body: it decodes the UTF-8 source with each non-ASCII character first
+## written as a 10-byte \U escape.
+func escapeOffset(cs: list[string], k: int): int {
+    var pos = 0;
+    var i = 0;
+    while (i < k) {
+        pos += if (cs[i] > "\u{7f}") { 10 } else { 1 };
+        i += 1;
+    }
+    return pos;
+}
+
+## The SyntaxError of a bad \N escape running from index start to before
+## index end of a string body.
+func namedEscapeError(cs: list[string], start: int, end: int, message: string, line: int): SyntaxErr {
+    let a = escapeOffset(cs, start);
+    let b = escapeOffset(cs, end) - 1;
+    return SyntaxErr(i"(unicode error) 'unicodeescape' codec can't decode bytes in position {$ a $}-{$ b $}: {$ message $}", line);
+}
+
+## Decodes a \N{name} escape whose backslash is at index start of a string
+## body: (the character, the index after the escape). An alias names its
+## character; a named sequence is no character.
+pub func decodeNamedEscape(cs: list[string], start: int, line: int): (string, int) {
+    let n = cs.len();
+    let malformed = "malformed \\N character escape";
+    var i = start + 2;
+    if (i >= n or cs[i] != "{") {
+        throw namedEscapeError(cs, start, i, malformed, line);
+    }
+    i += 1;
+    let nameStart = i;
+    while (i < n and cs[i] != "}") {
+        i += 1;
+    }
+    if (i >= n or i == nameStart) {
+        throw namedEscapeError(cs, start, i, malformed, line);
+    }
+    let name = cs.slice(nameStart, i).join("");
+    i += 1;
+    let code = udb.escapeCode(name);
+    if (code < 0) {
+        throw namedEscapeError(cs, start, i, "unknown Unicode character name", line);
+    }
+    return (codePointToString(code), i);
 }
 
 ## Decodes the backslash escapes of a non-raw string body.
@@ -254,6 +512,11 @@ pub func decodeEscapes(body: string, line: int): string {
         else if (e == "b") { out.push(codePointToString(8)); }
         else if (e == "f") { out.push(codePointToString(12)); }
         else if (e == "v") { out.push(codePointToString(11)); }
+        else if (e == "N") {
+            let (ch, next) = decodeNamedEscape(cs, i - 2, line);
+            out.push(ch);
+            i = next;
+        }
         else if (e >= "0" and e <= "7") {
             var v = hexValue(e);
             var k = 0;
@@ -344,11 +607,19 @@ pub class Lexer {
     var depth: int = 0;
     var atLineStart: bool = true;
     var indents: list[int] = [0];
+    ## The indentation levels counting a tab as one column: CPython's
+    ## TabError when the two measures disagree.
+    var altIndents: list[int] = [0];
     let out: Tokens;
+    ## Where the token being read starts (Token.start).
+    var tokStart: int = 0;
 
     new(text: string) {
         this.chars = Chars(text.chars());
         this.out = Tokens();
+        safe {
+            this.out.setChars(this.chars);
+        }
     }
 
     func peekc(off: int): string {
@@ -359,8 +630,55 @@ pub class Lexer {
         return "";
     }
 
+    ## Adds a token that starts at tokStart and ends here.
     func emit(kind: int, text: string, line: int): void {
-        this.out.items.push(Token(kind = kind, text = text, line = line));
+        this.out.items.push(Token(kind = kind, text = text, line = line, start = this.tokStart, end = this.pos));
+    }
+
+    ## A SyntaxErr that points at the character index pos.
+    func fail(msg: string, line: int, pos: int): SyntaxErr {
+        let err = SyntaxErr(msg, line);
+        safe { err.setPos(pos); }
+        return err;
+    }
+
+    ## Adds a token that spans the characters start to end.
+    func emitAt(kind: int, text: string, line: int, start: int, end: int): void {
+        this.out.items.push(Token(kind = kind, text = text, line = line, start = start, end = end));
+    }
+
+    func warn(msg: string, line: int): void {
+        this.out.warnings.push(msg);
+        this.out.warnLines.push(line);
+    }
+
+    ## A string literal's first invalid escape, as a SyntaxWarning.
+    func checkEscapes(body: string, isBytes: bool, isF: bool, line: int): void {
+        let (esc, nl) = invalidEscape(body, isBytes, isF);
+        if (esc != "") {
+            this.warn(escapeWarning(esc), line + nl);
+        }
+    }
+
+    ## CPython's verify_end_of_number: a number run into one of the
+    ## keywords that can follow one in valid code is a SyntaxWarning,
+    ## into any other name an error.
+    func checkNumberEnd(kind: string): void {
+        let c = this.peekc(0);
+        var r = false;
+        if (c == "a") { r = this.peekc(1) == "n" and this.peekc(2) == "d"; }
+        else if (c == "e") { r = this.peekc(1) == "l" and this.peekc(2) == "s" and this.peekc(3) == "e"; }
+        else if (c == "f") { r = this.peekc(1) == "o" and this.peekc(2) == "r"; }
+        else if (c == "i") { r = this.peekc(1) == "f" or this.peekc(1) == "n" or this.peekc(1) == "s"; }
+        else if (c == "o") { r = this.peekc(1) == "r"; }
+        else if (c == "n") { r = this.peekc(1) == "o" and this.peekc(2) == "t"; }
+        if (r) {
+            this.warn(i"invalid {$ kind $} literal", this.line);
+            return;
+        }
+        if (c != "" and c < "\u{80}" and isIdentChar(c)) {
+            throw SyntaxErr(i"invalid {$ kind $} literal", this.line);
+        }
     }
 
     func lastKind(): int {
@@ -391,7 +709,7 @@ pub class Lexer {
             } else if (c == "\n") {
                 if (this.depth == 0) {
                     if (this.lastKind() != TK_NEWLINE) {
-                        this.emit(TK_NEWLINE, "", this.line);
+                        this.emitAt(TK_NEWLINE, "", this.line, this.pos, this.pos + 1);
                     }
                     this.atLineStart = true;
                 }
@@ -404,15 +722,20 @@ pub class Lexer {
                 this.pos += 3;
                 this.line += 1;
             } else if (isDigit(c) or (c == "." and isDigit(this.peekc(1)))) {
+                this.tokStart = this.pos;
                 this.readNumber();
             } else if (isIdentStart(c)) {
+                this.tokStart = this.pos;
                 this.readNameOrString();
             } else if (c == "'" or c == "\"") {
+                this.tokStart = this.pos;
                 this.readString("");
             } else {
+                this.tokStart = this.pos;
                 this.readOp();
             }
         }
+        this.tokStart = this.pos;
         if (this.lastKind() != TK_NEWLINE) {
             this.emit(TK_NEWLINE, "", this.line);
         }
@@ -429,15 +752,20 @@ pub class Lexer {
     modifier func readIndent(): bool {
         let n = this.chars.cs.len();
         while (true) {
+            this.tokStart = this.pos;
             var col = 0;
+            var altcol = 0;
             while (this.pos < n) {
                 let c = this.chars.cs[this.pos];
                 if (c == " ") {
                     col += 1;
+                    altcol += 1;
                 } else if (c == "\t") {
                     col = (col / 8 + 1) * 8;
+                    altcol += 1;
                 } else if (c == "\u{c}") {
                     col = 0;
+                    altcol = 0;
                 } else {
                     break;
                 }
@@ -458,16 +786,29 @@ pub class Lexer {
                 continue;
             }
             let cur = this.indents[this.indents.len() - 1];
-            if (col > cur) {
+            let altcur = this.altIndents[this.altIndents.len() - 1];
+            if (col == cur) {
+                if (altcol != altcur) {
+                    throw this.fail(TAB_ERROR, this.line, this.tokStart);
+                }
+            } else if (col > cur) {
+                if (altcol <= altcur) {
+                    throw this.fail(TAB_ERROR, this.line, this.tokStart);
+                }
                 this.indents.push(col);
+                this.altIndents.push(altcol);
                 this.emit(TK_INDENT, "", this.line);
-            } else if (col < cur) {
+            } else {
                 while (col < this.indents[this.indents.len() - 1]) {
                     this.indents.pop();
+                    this.altIndents.pop();
                     this.emit(TK_DEDENT, "", this.line);
                 }
                 if (col != this.indents[this.indents.len() - 1]) {
-                    throw SyntaxErr("unindent does not match any outer indentation level", this.line);
+                    throw this.fail("unindent does not match any outer indentation level", this.line, this.pos);
+                }
+                if (altcol != this.altIndents[this.altIndents.len() - 1]) {
+                    throw this.fail(TAB_ERROR, this.line, this.tokStart);
                 }
             }
             this.atLineStart = false;
@@ -494,17 +835,24 @@ pub class Lexer {
                     break;
                 }
                 if (hexValue(d) >= base) {
-                    throw SyntaxErr(i"invalid digit '{$ d $}' in number literal", this.line);
+                    # A letter ends a binary or octal literal (and may start
+                    # a keyword: checkNumberEnd); a decimal digit is wrong.
+                    if (!isDigit(d)) {
+                        break;
+                    }
+                    let kind = if (base == 8) { "octal" } else { "binary" };
+                    throw this.fail(i"invalid digit '{$ d $}' in {$ kind $} literal", this.line, this.tokStart);
                 }
                 digits.push(d);
                 this.pos += 1;
             }
             if (digits.len() == 0) {
-                throw SyntaxErr("invalid number literal", this.line);
+                throw this.fail("invalid number literal", this.line, this.tokStart);
             }
             # Encode as "0x..." so the parser can convert (including big values).
             let prefix = if (base == 16) { "0x" } else if (base == 8) { "0o" } else { "0b" };
             this.emit(TK_INT, prefix + digits.join(""), this.line);
+            this.checkNumberEnd(if (base == 16) { "hexadecimal" } else if (base == 8) { "octal" } else { "binary" });
             return;
         }
         var text: list[string] = [];
@@ -552,6 +900,7 @@ pub class Lexer {
             this.pos += 1;
             let it = if (joined.startsWith(".")) { "0" + joined } else { joined };
             this.emit(TK_IMAG, it.replace("_", ""), this.line);
+            this.checkNumberEnd("imaginary");
             return;
         }
         if (isFloat) {
@@ -564,11 +913,12 @@ pub class Lexer {
                     if (d != "0") { allZero = false; }
                 }
                 if (!allZero) {
-                    throw SyntaxErr("leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers", this.line);
+                    throw this.fail("leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers", this.line, this.tokStart);
                 }
             }
             this.emit(TK_INT, joined, this.line);
         }
+        this.checkNumberEnd("decimal");
     }
 
     modifier func readNameOrString(): void {
@@ -585,8 +935,28 @@ pub class Lexer {
                 this.readString(low);
                 return;
             }
+            this.checkPrefixes(low, start);
         }
         this.emit(TK_NAME, word, this.line);
+    }
+
+    ## CPython's error for prefix letters that cannot go together before a
+    ## string (maybe_raise_syntax_error_for_string_prefixes): each of
+    ## b, r, u, f, t at most once.
+    func checkPrefixes(low: string, start: int): void {
+        var seen: set[string] = {};
+        for (c in low.chars()) {
+            if (!(c == "b" or c == "r" or c == "u" or c == "f" or c == "t") or seen.contains(c)) {
+                return;
+            }
+            seen.add(c);
+        }
+        let pairs = [["u", "b"], ["u", "r"], ["u", "f"], ["u", "t"], ["b", "f"], ["b", "t"], ["f", "t"]];
+        for (pr in pairs) {
+            if (seen.contains(pr[0]) and seen.contains(pr[1])) {
+                throw this.fail(i"'{$ pr[0] $}' and '{$ pr[1] $}' prefixes are incompatible", this.line, start);
+            }
+        }
     }
 
     modifier func readString(prefix: string): void {
@@ -609,7 +979,7 @@ pub class Lexer {
             # quote, and span lines.
             let end = stringBodyEnd(this.chars, this.pos, q, triple, true);
             if (end < 0) {
-                throw SyntaxErr("unterminated string literal", startLine);
+                throw this.fail("unterminated string literal", startLine, this.tokStart);
             }
             var fbody: list[string] = [];
             var j = this.pos;
@@ -622,6 +992,9 @@ pub class Lexer {
                 j += 1;
             }
             let ftext = fbody.join("");
+            if (!raw) {
+                this.checkEscapes(ftext, false, true, startLine);
+            }
             this.pos = if (triple) { end + 3 } else { end + 1 };
             var fkind = if (raw) { TK_RFSTRING } else { TK_FSTRING };
             if (isT) {
@@ -633,12 +1006,12 @@ pub class Lexer {
         var body: list[string] = [];
         while (true) {
             if (this.pos >= n) {
-                throw SyntaxErr("unterminated string literal", startLine);
+                throw this.fail("unterminated string literal", startLine, this.tokStart);
             }
             let c = this.chars.cs[this.pos];
             if (c == "\\") {
                 if (this.pos + 1 >= n) {
-                    throw SyntaxErr("unterminated string literal", startLine);
+                    throw this.fail("unterminated string literal", startLine, this.tokStart);
                 }
                 let e = this.chars.cs[this.pos + 1];
                 body.push(c);
@@ -661,7 +1034,7 @@ pub class Lexer {
             }
             if (c == "\n") {
                 if (!triple) {
-                    throw SyntaxErr("unterminated string literal", startLine);
+                    throw this.fail("unterminated string literal", startLine, this.tokStart);
                 }
                 this.line += 1;
             }
@@ -672,16 +1045,18 @@ pub class Lexer {
         if (isB) {
             for (ch in text.chars()) {
                 if (ch > "\u{7f}") {
-                    throw SyntaxErr("bytes can only contain ASCII literal characters", startLine);
+                    throw this.fail("bytes can only contain ASCII literal characters", startLine, this.tokStart);
                 }
             }
             if (!raw) {
+                this.checkEscapes(text, true, false, startLine);
                 text = decodeBytesEscapes(text, startLine);
             }
             this.emit(TK_BYTES, text, startLine);
             return;
         }
         if (!raw) {
+            this.checkEscapes(text, false, false, startLine);
             text = decodeEscapes(text, startLine);
         }
         let kind = TK_STRING;
@@ -693,16 +1068,16 @@ pub class Lexer {
         let c2 = c + this.peekc(1);
         let c3 = c2 + this.peekc(2);
         if (c3 == "**=" or c3 == "//=" or c3 == ">>=" or c3 == "<<=" or c3 == "...") {
-            this.emit(TK_OP, c3, this.line);
             this.pos += 3;
+            this.emit(TK_OP, c3, this.line);
             return;
         }
         if (c2 == "**" or c2 == "//" or c2 == "<<" or c2 == ">>" or c2 == "<=" or c2 == ">="
             or c2 == "==" or c2 == "!=" or c2 == "->" or c2 == "+=" or c2 == "-=" or c2 == "*="
             or c2 == "/=" or c2 == "%=" or c2 == "&=" or c2 == "|=" or c2 == "^=" or c2 == ":="
             or c2 == "@=") {
-            this.emit(TK_OP, c2, this.line);
             this.pos += 2;
+            this.emit(TK_OP, c2, this.line);
             return;
         }
         if (c == "(" or c == "[" or c == "{") {
@@ -713,11 +1088,11 @@ pub class Lexer {
             }
         }
         if ("+-*/%@&|^~<>()[]{},:.;=".contains(c)) {
-            this.emit(TK_OP, c, this.line);
             this.pos += 1;
+            this.emit(TK_OP, c, this.line);
             return;
         }
-        throw SyntaxErr(i"invalid character '{$ c $}'", this.line);
+        throw this.fail(i"invalid character '{$ c $}'", this.line, this.pos);
     }
 }
 
@@ -726,6 +1101,16 @@ pub func tokenize(text: string): Tokens {
     var toks = Tokens();
     safe {
         toks = lx.tokenize();
+    }
+    return toks;
+}
+
+## The tokens of a source with its lines indexed, so that the parser
+## records positions with columns.
+pub func tokenizeSource(text: string): Tokens {
+    let toks = tokenize(text);
+    safe {
+        toks.indexLines(text);
     }
     return toks;
 }

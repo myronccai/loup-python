@@ -550,3 +550,8 @@ Further operations on the kqueue object will raise an exception."""
 
 kevent.__module__ = "select"
 kqueue.__module__ = "select"
+
+# A C function in CPython: it does not bind as a method when a class
+# stores it (selectors.SelectSelector._select = select.select).
+import _loup
+select = _loup.builtin_function(select, "select.select")

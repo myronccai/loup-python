@@ -1,0 +1,1627 @@
+@mode(host.native)
+
+## `_json`: the JSON accelerator, a port of CPython 3.15's Modules/_json.c.
+## CPython's json package (json.decoder, json.encoder, json.scanner) imports
+## it for its speed-critical parts:
+## - `scanstring(string, end, strict=True)`: decodes a JSON string literal;
+## - `encode_basestring_ascii(s)` and `encode_basestring(s)`: encode one;
+## - `make_scanner(context)` (the type `_json.Scanner`): `scanner(string,
+##   idx)` decodes one JSON value, with the context's hooks;
+## - `make_encoder(markers, default, encoder, indent, key_separator,
+##   item_separator, sort_keys, skipkeys, allow_nan)` (the type
+##   `_json.Encoder`): `encoder(obj, level)` gives a 1-tuple holding the
+##   whole JSON text of obj.
+## The errors are CPython's: json.decoder.JSONDecodeError with its messages
+## and positions, StopIteration(idx) where no value starts, the
+## RecursionError of deep nesting, "Circular reference detected", and the
+## notes ("when serializing list item 0") added to an error on its way out.
+
+from extapi import (ExtModule, ExtCall, ExtType);
+from values import (Value, ExtObject, PyDict, PyList, PyClass, DK_DEAD, OK_EXT, vget);
+from runtime import (PyRuntime, PyExc, excValue);
+from strutil import (floatRepr, intText, charOf);
+from bigint import (bigFromDigits, bigNeg);
+from unicodedb import (codeOfScalar);
+from system.text import (parseFloat);
+
+const MODULE_DOC: string = "json speedups\n";
+
+const SCANSTRING_DOC: string = "Scan the string s for a JSON string.\n\nEnd is the index of the character in s after the quote that started the\nJSON string. Unescapes all valid JSON string escape sequences and raises\nValueError on attempt to decode an invalid string. If strict is False\nthen literal control characters are allowed in the string.\n\nReturns a tuple of the decoded string and the index of the character in\ns after the end quote.";
+
+const HEX_DIGITS: string = "0123456789abcdef";
+
+## Encoder.fast: how strings are written.
+const FAST_NONE: int = 0;
+const FAST_ASCII: int = 1;
+const FAST_UNICODE: int = 2;
+
+## A _json.Scanner: the decoding options, read from the context once.
+pub class ScannerObject : ExtObject {
+    pub let strict: bool;
+    pub let objectHook: Value;
+    pub let pairsHook: Value;
+    pub let arrayHook: Value;
+    pub let floatFn: Value;
+    pub let intFn: Value;
+    pub let constFn: Value;
+    ## parse_float is not float, parse_int is not int: they are called.
+    pub let customFloat: bool;
+    pub let customInt: bool;
+
+    new(strict: bool, objectHook: Value, pairsHook: Value, arrayHook: Value, floatFn: Value, intFn: Value,
+            constFn: Value, customFloat: bool, customInt: bool) {
+        this.strict = strict;
+        this.objectHook = objectHook;
+        this.pairsHook = pairsHook;
+        this.arrayHook = arrayHook;
+        this.floatFn = floatFn;
+        this.intFn = intFn;
+        this.constFn = constFn;
+        this.customFloat = customFloat;
+        this.customInt = customInt;
+    }
+}
+
+## A _json.Encoder: the encoding options.
+pub class EncoderObject : ExtObject {
+    pub let markers: Value;
+    pub let defaultFn: Value;
+    pub let encoder: Value;
+    pub let indent: Value;
+    pub let keySep: Value;
+    pub let itemSep: Value;
+    pub let keySepText: string;
+    pub let itemSepText: string;
+    pub let sortKeys: bool;
+    pub let skipKeys: bool;
+    pub let allowNan: bool;
+    ## FAST_ASCII or FAST_UNICODE when `encoder` is _json's own
+    ## encode_basestring_ascii or encode_basestring, which are then not
+    ## called (CPython's fast_encode).
+    pub let fast: int;
+
+    new(markers: Value, defaultFn: Value, encoder: Value, indent: Value, keySep: Value, itemSep: Value,
+            keySepText: string, itemSepText: string, sortKeys: bool, skipKeys: bool, allowNan: bool, fast: int) {
+        this.markers = markers;
+        this.defaultFn = defaultFn;
+        this.encoder = encoder;
+        this.indent = indent;
+        this.keySep = keySep;
+        this.itemSep = itemSep;
+        this.keySepText = keySepText;
+        this.itemSepText = itemSepText;
+        this.sortKeys = sortKeys;
+        this.skipKeys = skipKeys;
+        this.allowNan = allowNan;
+        this.fast = fast;
+    }
+}
+
+## The pieces of a JSON text being written, joined once at the end (CPython's
+## PyUnicodeWriter). A class, so that passing it copies no list.
+pub class Writer {
+    pub var parts: list[string] = [];
+
+    pub modifier func put(s: string): void {
+        this.parts.push(s);
+    }
+
+    pub func text(): string {
+        let out: string = this.parts.join("");
+        return out;
+    }
+}
+
+# ------------------------------------------------------------ arguments
+
+## The text of a str (or str subclass) value, or None.
+func strOf(v: Value): Option[string] {
+    match v {
+        Value.VStr(s) => { return Some(s); },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VStr(s) => { return Some(s); },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return None;
+}
+
+## A Py_ssize_t argument (PyNumber_AsSsize_t of its __index__).
+safe func ssizeOf(c: ExtCall, v: Value): int {
+    let r = c.rt;
+    match v {
+        Value.VBig(_) => {
+            r.raiseErr("OverflowError", "Python int too large to convert to C ssize_t");
+        },
+        Value.VFloat(_) => {
+            r.typeError("'float' object cannot be interpreted as an integer");
+        },
+        _ => {},
+    }
+    return c.toInt(v);
+}
+
+## Binds a call as CPython's PyArg_ParseTupleAndKeywords does for a format
+## with every parameter required, with its messages. `codes` holds one
+## converter per parameter: "O" any object, "U" a str, "p" a truth value
+## (made a bool), "n" a Py_ssize_t (made an int).
+safe func parseArgs(c: ExtCall, fname: string, names: list[string], codes: string): list[Value] {
+    let r = c.rt;
+    let n = names.len();
+    let nargs = c.extra.len();
+    var nkw = c.kwCount;
+    if (nargs + nkw > n) {
+        let kwWord = if (nargs == 0) { "keyword " } else { "" };
+        let plural = if (n == 1) { "" } else { "s" };
+        r.typeError(i"{$ fname $}() takes at most {$ n $} {$ kwWord $}argument{$ plural $} ({$ nargs + nkw $} given)");
+    }
+    var kwd = r.newDict();
+    match c.extraKw {
+        Value.VDict(d) => { kwd = d; },
+        _ => {},
+    }
+    var out: list[Value] = [];
+    var i = 0;
+    while (i < n) {
+        var have = false;
+        var v = Value.VNone;
+        if (i < nargs) {
+            v = c.extra[i];
+            have = true;
+        } else if (nkw > 0) {
+            let slot = kwd.findStr(names[i]);
+            if (slot >= 0) {
+                v = kwd.vals[slot];
+                have = true;
+                nkw -= 1;
+            }
+        }
+        if (!have) {
+            r.typeError(i"{$ fname $}() missing required argument '{$ names[i] $}' (pos {$ i + 1 $})");
+        }
+        out.push(convertArg(c, fname, v, codes.slice(i, i + 1), i + 1));
+        i += 1;
+    }
+    if (nkw > 0) {
+        i = 0;
+        while (i < nargs and i < n) {
+            if (kwd.findStr(names[i]) >= 0) {
+                r.typeError(i"argument for {$ fname $}() given by name ('{$ names[i] $}') and position ({$ i + 1 $})");
+            }
+            i += 1;
+        }
+        for (k in kwd.liveKeys()) {
+            match strOf(k) {
+                Some(s) => {
+                    if (!names.contains(s)) {
+                        r.typeError(i"'{$ s $}' is an invalid keyword argument for {$ fname $}()");
+                    }
+                },
+                None => {},
+            }
+        }
+        r.typeError(i"invalid keyword argument for {$ fname $}()");
+    }
+    return out;
+}
+
+## One argument through its PyArg converter (see parseArgs).
+safe func convertArg(c: ExtCall, fname: string, v: Value, code: string, pos: int): Value {
+    let r = c.rt;
+    if (code == "U") {
+        match strOf(v) {
+            Some(_) => { return v; },
+            None => {
+                r.typeError(i"{$ fname $}() argument {$ pos $} must be str, not {$ r.typeName(v) $}");
+            },
+        }
+    }
+    if (code == "p") {
+        return Value.VBool(b_ = r.truthy(v));
+    }
+    if (code == "n") {
+        return Value.VInt(i_ = ssizeOf(c, v));
+    }
+    return v;
+}
+
+## Checks the positional arguments of a function that takes no keywords
+## (Argument Clinic's positional-only parameters).
+safe func positional(c: ExtCall, qual: string, short: string, lo: int, hi: int): void {
+    let r = c.rt;
+    if (c.kwCount > 0) {
+        r.typeError(qual + "() takes no keyword arguments");
+    }
+    let n = c.extra.len();
+    if (n < lo) {
+        r.typeError(i"{$ short $} expected at least {$ lo $} argument{$ if (lo == 1) { "" } else { "s" } $}, got {$ n $}");
+    }
+    if (n > hi) {
+        r.typeError(i"{$ short $} expected at most {$ hi $} argument{$ if (hi == 1) { "" } else { "s" } $}, got {$ n $}");
+    }
+}
+
+## The argument of a METH_O function taking a str.
+safe func oneStrArg(c: ExtCall, short: string): string {
+    let r = c.rt;
+    if (c.kwCount > 0) {
+        r.typeError("_json." + short + "() takes no keyword arguments");
+    }
+    let n = c.extra.len();
+    if (n != 1) {
+        r.typeError(i"_json.{$ short $}() takes exactly one argument ({$ n $} given)");
+    }
+    match strOf(c.extra[0]) {
+        Some(s) => { return s; },
+        None => {},
+    }
+    r.typeError(i"{$ short $}() argument must be str, not {$ r.typeName(c.extra[0]) $}");
+    return "";
+}
+
+# ------------------------------------------------------------ errors
+
+## Raises json.decoder.JSONDecodeError(msg, doc, pos) (CPython's
+## raise_errmsg).
+safe func raiseDecodeError(r: PyRuntime, msg: string, doc: Value, pos: int): void {
+    let rr = r;
+    let mod = rr.importNamed("json.decoder");
+    let cls = rr.getAttr(mod, "JSONDecodeError");
+    let exc = rr.callValue(cls, [Value.VStr(s_ = msg), doc, Value.VInt(i_ = pos)], {});
+    rr.raiseValue(exc);
+}
+
+## Raises StopIteration(idx): no JSON value starts at idx.
+safe func raiseStop(r: PyRuntime, idx: int): void {
+    let rr = r;
+    rr.raiseValue(rr.makeExcArgs("StopIteration", [Value.VInt(i_ = idx)]));
+}
+
+## The fully qualified name of v's type, as CPython's "%T" gives it.
+safe func typeQualName(r: PyRuntime, v: Value): string {
+    let rr = r;
+    let cls = rr.typeOf(v);
+    var qual = cls.name;
+    match vget(cls.attrs, "__qualname__") {
+        Some(qv) => {
+            match strOf(qv) {
+                Some(q) => { qual = q; },
+                None => {},
+            }
+        },
+        None => {},
+    }
+    if (cls.module == "builtins" or cls.module == "__main__") {
+        return qual;
+    }
+    return cls.module + "." + qual;
+}
+
+## Adds a note to the exception being raised (CPython's _PyErr_FormatNote).
+safe func addNote(r: PyRuntime, exc: Value, note: string): void {
+    let rr = r;
+    rr.callMethod(exc, "add_note", [Value.VStr(s_ = note)], {});
+}
+
+# ------------------------------------------------------------ string encoding
+
+## The four hex digits of c.
+func hex4(c: int): string {
+    let out: string = HEX_DIGITS[(c >> 12) & 15] + HEX_DIGITS[(c >> 8) & 15] + HEX_DIGITS[(c >> 4) & 15] + HEX_DIGITS[c & 15];
+    return out;
+}
+
+## The two-character escape of a quote, a backslash or one of the five
+## control characters JSON names, or "".
+func shortEscape(c: int): string {
+    if (c == 34) {
+        return "\\\"";
+    }
+    if (c == 92) {
+        return "\\\\";
+    }
+    if (c == 10) {
+        return "\\n";
+    }
+    if (c == 9) {
+        return "\\t";
+    }
+    if (c == 13) {
+        return "\\r";
+    }
+    if (c == 8) {
+        return "\\b";
+    }
+    if (c == 12) {
+        return "\\f";
+    }
+    return "";
+}
+
+## The ASCII escape of the character whose Loup scalar is c0 (CPython's
+## ascii_escape_unichar): a surrogate pair past the BMP, and a lone
+## surrogate (held as U+DD800 + k) as itself.
+func asciiEscape(c0: int): string {
+    let c = codeOfScalar(c0);
+    let short = shortEscape(c);
+    if (short != "") {
+        return short;
+    }
+    if (c >= 0x10000) {
+        let v = c - 0x10000;
+        let hi = 0xd800 | ((v >> 10) & 0x3ff);
+        let lo = 0xdc00 | (v & 0x3ff);
+        return "\\u" + hex4(hi) + "\\u" + hex4(lo);
+    }
+    return "\\u" + hex4(c);
+}
+
+## Whether s needs no escape for encode_basestring_ascii: printable ASCII
+## without a quote or backslash (CPython's S_CHAR).
+func plainAscii(s: string): bool {
+    let n = s.byteLength();
+    var i = 0;
+    while (i < n) {
+        let b = s.byteAt(i);
+        if (b < 32 or b > 126 or b == 34 or b == 92) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+## Whether s needs no escape for encode_basestring: no control character,
+## quote or backslash (non-ASCII characters are written as they are).
+func plainUnicode(s: string): bool {
+    let n = s.byteLength();
+    var i = 0;
+    while (i < n) {
+        let b = s.byteAt(i);
+        if (b < 32 or b == 34 or b == 92) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+## Writes s as a JSON string literal: only ASCII when `ascii`, as
+## encode_basestring_ascii writes it, else as encode_basestring does.
+safe func writeEscaped(w: Writer, s: string, ascii: bool): void {
+    let ww = w;
+    let plain = if (ascii) { plainAscii(s) } else { plainUnicode(s) };
+    ww.put("\"");
+    if (plain) {
+        ww.put(s);
+        ww.put("\"");
+        return;
+    }
+    let cps: list[char] = s.scalars();
+    let n = cps.len();
+    var run = 0;
+    var i = 0;
+    while (i < n) {
+        let c = cps[i].toInt();
+        var safe1 = false;
+        if (ascii) {
+            safe1 = c >= 32 and c <= 126 and c != 34 and c != 92;
+        } else {
+            safe1 = c >= 32 and c != 34 and c != 92;
+        }
+        if (!safe1) {
+            if (run < i) {
+                ww.put(s.slice(run, i));
+            }
+            if (ascii) {
+                ww.put(asciiEscape(c));
+            } else {
+                let short = shortEscape(c);
+                ww.put(if (short != "") { short } else { "\\u00" + HEX_DIGITS[(c >> 4) & 15] + HEX_DIGITS[c & 15] });
+            }
+            run = i + 1;
+        }
+        i += 1;
+    }
+    if (run < n) {
+        ww.put(s.slice(run, n));
+    }
+    ww.put("\"");
+}
+
+## encode_basestring_ascii(s) or encode_basestring(s) as one string.
+safe func escapedString(s: string, ascii: bool): string {
+    let plain = if (ascii) { plainAscii(s) } else { plainUnicode(s) };
+    if (plain) {
+        return "\"" + s + "\"";
+    }
+    let w = Writer();
+    writeEscaped(w, s, ascii);
+    return w.text();
+}
+
+# ------------------------------------------------------------ decoding
+
+## The value of a hex digit, or -1.
+func hexValue(d: int): int {
+    if (d >= 48 and d <= 57) {
+        return d - 48;
+    }
+    if (d >= 97 and d <= 102) {
+        return d - 87;
+    }
+    if (d >= 65 and d <= 70) {
+        return d - 55;
+    }
+    return -1;
+}
+
+func isSpace(c: int): bool {
+    return c == 32 or c == 9 or c == 10 or c == 13;
+}
+
+func isDigit(c: int): bool {
+    return c >= 48 and c <= 57;
+}
+
+## One decoding run over a document (CPython's scan_once_unicode and its
+## helpers). The document's code points are read once into `cps`; `next`
+## is where the last item read ends (CPython's *next_idx_ptr).
+pub class Decoding {
+    pub let rt: PyRuntime;
+    ## The document as given (a str or a str subclass), for errors.
+    pub let doc: Value;
+    pub let text: string;
+    pub let cps: list[char];
+    pub let n: int;
+    pub let sc: ScannerObject;
+    pub var next: int = 0;
+    pub let hasObjectHook: bool;
+    pub let hasPairsHook: bool;
+    pub let hasArrayHook: bool;
+
+    new(rt: PyRuntime, doc: Value, text: string, sc: ScannerObject) {
+        this.rt = rt;
+        this.doc = doc;
+        this.text = text;
+        this.cps = text.scalars();
+        this.n = this.cps.len();
+        this.sc = sc;
+        this.hasObjectHook = !isNone(sc.objectHook);
+        this.hasPairsHook = !isNone(sc.pairsHook);
+        this.hasArrayHook = !isNone(sc.arrayHook);
+    }
+
+    safe func fail(msg: string, pos: int): void {
+        raiseDecodeError(this.rt, msg, this.doc, pos);
+    }
+
+    func skipSpace(at: int): int {
+        var i = at;
+        while (i < this.n and isSpace(this.cps[i].toInt())) {
+            i += 1;
+        }
+        return i;
+    }
+
+    ## The JSON string whose body starts at `start` (after its quote);
+    ## `next` becomes the index after its closing quote (CPython's
+    ## scanstring_unicode).
+    pub safe modifier func scanString(start: int, strict: bool): Value {
+        let len = this.n;
+        let begin = start - 1;
+        if (start < 0 or len < start) {
+            let r = this.rt;
+            r.raiseErr("ValueError", "end is out of bounds");
+        }
+        var end = start;
+        var w: list[string] = [];
+        var writing = false;
+        while (true) {
+            var c = 0;
+            var nx = end;
+            while (nx < len) {
+                c = this.cps[nx].toInt();
+                if (c == 34 or c == 92) {
+                    break;
+                }
+                if (c <= 31 and strict) {
+                    this.fail("Invalid control character at", nx);
+                }
+                nx += 1;
+            }
+            if (nx >= len) {
+                # The loop ran out: c is the last character read (not a quote
+                # or backslash), or 0 for none.
+                this.fail("Unterminated string starting at", begin);
+            }
+            if (c == 34 and !writing) {
+                this.next = nx + 1;
+                return Value.VStr(s_ = this.text.slice(end, nx));
+            }
+            writing = true;
+            if (nx != end) {
+                w.push(this.text.slice(end, nx));
+            }
+            nx += 1;
+            if (c == 34) {
+                end = nx;
+                break;
+            }
+            if (nx == len) {
+                this.fail("Unterminated string starting at", begin);
+            }
+            c = this.cps[nx].toInt();
+            if (c != 117) {
+                end = nx + 1;
+                let esc = unescape(c);
+                if (esc == "") {
+                    this.fail("Invalid \\escape", end - 2);
+                }
+                w.push(esc);
+            } else {
+                nx += 1;
+                end = nx + 4;
+                if (end > len) {
+                    this.fail("Invalid \\uXXXX escape", nx - 1);
+                }
+                var u = 0;
+                while (nx < end) {
+                    let d = hexValue(this.cps[nx].toInt());
+                    if (d < 0) {
+                        this.fail("Invalid \\uXXXX escape", end - 5);
+                    }
+                    u = (u << 4) | d;
+                    nx += 1;
+                }
+                if (u >= 0xd800 and u <= 0xdbff and end + 6 < len and this.cps[nx].toInt() == 92 and this.cps[nx + 1].toInt() == 117) {
+                    nx += 2;
+                    end += 6;
+                    var u2 = 0;
+                    while (nx < end) {
+                        let d = hexValue(this.cps[nx].toInt());
+                        if (d < 0) {
+                            this.fail("Invalid \\uXXXX escape", end - 5);
+                        }
+                        u2 = (u2 << 4) | d;
+                        nx += 1;
+                    }
+                    if (u2 >= 0xdc00 and u2 <= 0xdfff) {
+                        u = 0x10000 + (((u - 0xd800) << 10) | (u2 - 0xdc00));
+                    } else {
+                        end -= 6;
+                    }
+                }
+                w.push(charOf(u));
+            }
+        }
+        this.next = end;
+        let out: string = w.join("");
+        return Value.VStr(s_ = out);
+    }
+
+    ## One JSON value starting at idx (CPython's scan_once_unicode).
+    pub safe modifier func scanOnce(idx: int): Value {
+        let r = this.rt;
+        if (idx < 0) {
+            r.raiseErr("ValueError", "idx cannot be negative");
+        }
+        let len = this.n;
+        if (idx >= len) {
+            raiseStop(r, idx);
+        }
+        let c = this.cps[idx].toInt();
+        if (c == 34) {
+            return this.scanString(idx + 1, this.sc.strict);
+        }
+        if (c == 123) {
+            r.enterNative(" while decoding a JSON object from a unicode string");
+            try {
+                return this.parseObject(idx + 1);
+            } finally {
+                r.leaveNative();
+            }
+        }
+        if (c == 91) {
+            r.enterNative(" while decoding a JSON array from a unicode string");
+            try {
+                return this.parseArray(idx + 1);
+            } finally {
+                r.leaveNative();
+            }
+        }
+        if (c == 110) {
+            if (idx + 3 < len and this.cps[idx + 1].toInt() == 117 and this.cps[idx + 2].toInt() == 108 and this.cps[idx + 3].toInt() == 108) {
+                this.next = idx + 4;
+                return Value.VNone;
+            }
+        } else if (c == 116) {
+            if (idx + 3 < len and this.cps[idx + 1].toInt() == 114 and this.cps[idx + 2].toInt() == 117 and this.cps[idx + 3].toInt() == 101) {
+                this.next = idx + 4;
+                return Value.VBool(b_ = true);
+            }
+        } else if (c == 102) {
+            if (idx + 4 < len and this.text.slice(idx + 1, idx + 5) == "alse") {
+                this.next = idx + 5;
+                return Value.VBool(b_ = false);
+            }
+        } else if (c == 78) {
+            if (idx + 2 < len and this.cps[idx + 1].toInt() == 97 and this.cps[idx + 2].toInt() == 78) {
+                return this.parseConstant("NaN", idx);
+            }
+        } else if (c == 73) {
+            if (idx + 7 < len and this.text.slice(idx + 1, idx + 8) == "nfinity") {
+                return this.parseConstant("Infinity", idx);
+            }
+        } else if (c == 45) {
+            if (idx + 8 < len and this.text.slice(idx + 1, idx + 9) == "Infinity") {
+                return this.parseConstant("-Infinity", idx);
+            }
+        }
+        return this.matchNumber(idx);
+    }
+
+    safe modifier func parseConstant(name: string, idx: int): Value {
+        let r = this.rt;
+        let v = r.callValue(this.sc.constFn, [Value.VStr(s_ = name)], {});
+        this.next = idx + name.len();
+        return v;
+    }
+
+    ## A JSON object whose body starts at idx (after its brace).
+    safe modifier func parseObject(start: int): Value {
+        let r = this.rt;
+        let pairs = this.hasPairsHook;
+        var d = r.newDict();
+        var items: list[Value] = [];
+        var idx = this.skipSpace(start);
+        let len = this.n;
+        if (idx >= len or this.cps[idx].toInt() != 125) {
+            while (true) {
+                if (idx >= len or this.cps[idx].toInt() != 34) {
+                    this.fail("Expecting property name enclosed in double quotes", idx);
+                }
+                let keyv = this.scanString(idx + 1, this.sc.strict);
+                idx = this.skipSpace(this.next);
+                if (idx >= len or this.cps[idx].toInt() != 58) {
+                    this.fail("Expecting ':' delimiter", idx);
+                }
+                idx = this.skipSpace(idx + 1);
+                let val = this.scanOnce(idx);
+                if (pairs) {
+                    items.push(r.mkTuple([keyv, val]));
+                } else {
+                    let key = textOf(keyv);
+                    let slot = d.findStr(key);
+                    if (slot >= 0) {
+                        d.setVal(slot, val);
+                    } else {
+                        d.addStr(key, keyv, val);
+                    }
+                }
+                idx = this.skipSpace(this.next);
+                if (idx < len and this.cps[idx].toInt() == 125) {
+                    break;
+                }
+                if (idx >= len or this.cps[idx].toInt() != 44) {
+                    this.fail("Expecting ',' delimiter", idx);
+                }
+                let comma = idx;
+                idx = this.skipSpace(idx + 1);
+                if (idx < len and this.cps[idx].toInt() == 125) {
+                    this.fail("Illegal trailing comma before end of object", comma);
+                }
+            }
+        }
+        this.next = idx + 1;
+        if (pairs) {
+            return r.callValue(this.sc.pairsHook, [r.mkList(items)], {});
+        }
+        if (this.hasObjectHook) {
+            return r.callValue(this.sc.objectHook, [Value.VDict(o_ = d)], {});
+        }
+        return Value.VDict(o_ = d);
+    }
+
+    ## A JSON array whose body starts at idx (after its bracket).
+    safe modifier func parseArray(start: int): Value {
+        let r = this.rt;
+        var items: list[Value] = [];
+        var idx = this.skipSpace(start);
+        let len = this.n;
+        if (idx >= len or this.cps[idx].toInt() != 93) {
+            while (true) {
+                items.push(this.scanOnce(idx));
+                idx = this.skipSpace(this.next);
+                if (idx < len and this.cps[idx].toInt() == 93) {
+                    break;
+                }
+                if (idx >= len or this.cps[idx].toInt() != 44) {
+                    this.fail("Expecting ',' delimiter", idx);
+                }
+                let comma = idx;
+                idx = this.skipSpace(idx + 1);
+                if (idx < len and this.cps[idx].toInt() == 93) {
+                    this.fail("Illegal trailing comma before end of array", comma);
+                }
+            }
+        }
+        this.next = idx + 1;
+        let lst = r.mkList(items);
+        if (this.hasArrayHook) {
+            return r.callValue(this.sc.arrayHook, [lst], {});
+        }
+        return lst;
+    }
+
+    ## A JSON number starting at `start` (CPython's _match_number_unicode).
+    safe modifier func matchNumber(start: int): Value {
+        let r = this.rt;
+        let last = this.n - 1;
+        var idx = start;
+        if (this.cps[idx].toInt() == 45) {
+            idx += 1;
+            if (idx > last) {
+                raiseStop(r, start);
+            }
+        }
+        let first = this.cps[idx].toInt();
+        if (first >= 49 and first <= 57) {
+            idx += 1;
+            while (idx <= last and isDigit(this.cps[idx].toInt())) {
+                idx += 1;
+            }
+        } else if (first == 48) {
+            idx += 1;
+        } else {
+            raiseStop(r, start);
+        }
+        let intEnd = idx;
+        var isFloat = false;
+        if (idx < last and this.cps[idx].toInt() == 46 and isDigit(this.cps[idx + 1].toInt())) {
+            isFloat = true;
+            idx += 2;
+            while (idx <= last and isDigit(this.cps[idx].toInt())) {
+                idx += 1;
+            }
+        }
+        if (idx < last and (this.cps[idx].toInt() == 101 or this.cps[idx].toInt() == 69)) {
+            let eStart = idx;
+            idx += 1;
+            if (idx < last and (this.cps[idx].toInt() == 45 or this.cps[idx].toInt() == 43)) {
+                idx += 1;
+            }
+            while (idx <= last and isDigit(this.cps[idx].toInt())) {
+                idx += 1;
+            }
+            if (isDigit(this.cps[idx - 1].toInt())) {
+                isFloat = true;
+            } else {
+                idx = eStart;
+            }
+        }
+        this.next = idx;
+        if (isFloat) {
+            let numstr = this.text.slice(start, idx);
+            if (this.sc.customFloat) {
+                return r.callValue(this.sc.floatFn, [Value.VStr(s_ = numstr)], {});
+            }
+            # Loup's parseFloat drops the sign of "-0.0", so the sign is
+            # applied here.
+            let negative = this.cps[start].toInt() == 45;
+            let unsigned = if (negative) { numstr.slice(1) } else { numstr };
+            match parseFloat(unsigned) {
+                Ok(f) => {
+                    let x: float = if (negative) { -f } else { f };
+                    return Value.VFloat(f_ = x);
+                },
+                Err(_) => {
+                    return r.raiseErr("ValueError", "could not convert string to float: '" + numstr + "'");
+                },
+            }
+        }
+        if (this.sc.customInt) {
+            return r.callValue(this.sc.intFn, [Value.VStr(s_ = this.text.slice(start, idx))], {});
+        }
+        let neg = this.cps[start].toInt() == 45;
+        let digitsStart = if (neg) { start + 1 } else { start };
+        let ndigits = intEnd - digitsStart;
+        if (ndigits <= 18) {
+            var v = 0;
+            var k = digitsStart;
+            while (k < intEnd) {
+                v = v * 10 + (this.cps[k].toInt() - 48);
+                k += 1;
+            }
+            return Value.VInt(i_ = if (neg) { 0 - v } else { v });
+        }
+        if (r.intMaxStrDigits > 0 and ndigits > r.intMaxStrDigits) {
+            return r.raiseErr("ValueError", i"Exceeds the limit ({$ r.intMaxStrDigits $} digits) for integer string conversion: value has {$ ndigits $} digits; use sys.set_int_max_str_digits() to increase the limit");
+        }
+        let big = bigFromDigits(this.text.slice(digitsStart, intEnd), 10);
+        return r.bigValue(if (neg) { bigNeg(big) } else { big });
+    }
+}
+
+func isNone(v: Value): bool {
+    match v {
+        Value.VNone => { return true; },
+        _ => { return false; },
+    }
+}
+
+## The text of a str value made by the scanner.
+func textOf(v: Value): string {
+    match v {
+        Value.VStr(s) => { return s; },
+        _ => { return ""; },
+    }
+}
+
+## The character a backslash escape other than \u stands for, or "".
+func unescape(c: int): string {
+    if (c == 34) {
+        return "\"";
+    }
+    if (c == 92) {
+        return "\\";
+    }
+    if (c == 47) {
+        return "/";
+    }
+    if (c == 110) {
+        return "\n";
+    }
+    if (c == 116) {
+        return "\t";
+    }
+    if (c == 114) {
+        return "\r";
+    }
+    if (c == 98) {
+        return "\u{8}";
+    }
+    if (c == 102) {
+        return "\u{c}";
+    }
+    return "";
+}
+
+# ------------------------------------------------------------ encoding
+
+## One encoding run (CPython's encoder_listencode_obj and its helpers).
+pub class Encoding {
+    pub let rt: PyRuntime;
+    pub let e: EncoderObject;
+    pub let w: Writer;
+    pub let hasIndent: bool;
+    pub let indentText: string;
+    ## The indent cache: entry 2k is "\n" plus the indent of level k,
+    ## entry 2k-1 the item separator before it (CPython's indent_cache).
+    pub var cache: list[string] = [];
+    pub let hasMarkers: bool;
+    pub let markers: PyDict;
+
+    new(rt: PyRuntime, e: EncoderObject, indentText: string, markers: PyDict) {
+        this.rt = rt;
+        this.e = e;
+        this.w = Writer();
+        this.hasIndent = !isNone(e.indent);
+        this.indentText = indentText;
+        this.hasMarkers = !isNone(e.markers);
+        this.markers = markers;
+    }
+
+    pub modifier func setCache(first: string): void {
+        this.cache = [first];
+    }
+
+    safe modifier func itemSeparator(level: int): string {
+        if (level * 2 > this.cache.len()) {
+            match strOf(this.e.indent) {
+                Some(_) => {},
+                None => {
+                    let r = this.rt;
+                    r.typeError("can only concatenate str (not \"" + r.typeName(this.e.indent) + "\") to str");
+                },
+            }
+            let nl = this.cache[(level - 1) * 2] + this.indentText;
+            this.cache.push(this.e.itemSepText + nl);
+            this.cache.push(nl);
+        }
+        return this.cache[level * 2 - 1];
+    }
+
+    safe func put(s: string): void {
+        let ww = this.w;
+        ww.put(s);
+    }
+
+    ## Records obj in the markers dict, or raises the circular reference
+    ## error; returns its key (0 without markers).
+    safe func mark(obj: Value): int {
+        if (!this.hasMarkers) {
+            return 0;
+        }
+        let r = this.rt;
+        let ident = r.identity(obj);
+        let m = this.markers;
+        if (m.findInt(ident) >= 0) {
+            r.raiseErr("ValueError", "Circular reference detected");
+        }
+        m.addInt(ident, Value.VInt(i_ = ident), obj);
+        return ident;
+    }
+
+    safe func unmark(ident: int): void {
+        if (!this.hasMarkers) {
+            return;
+        }
+        let m = this.markers;
+        let slot = m.findInt(ident);
+        if (slot >= 0) {
+            m.removeSlot(slot);
+        } else {
+            let r = this.rt;
+            r.raiseKeyError(Value.VInt(i_ = ident));
+        }
+    }
+
+    safe func floatText(obj: Value, f: float): string {
+        if (f != f or f > 1.7976931348623157e308 or f < -1.7976931348623157e308) {
+            if (!this.e.allowNan) {
+                let r = this.rt;
+                r.raiseErr("ValueError", "Out of range float values are not JSON compliant: " + r.pyRepr(obj));
+            }
+            if (f > 0.0) {
+                return "Infinity";
+            }
+            if (f < 0.0) {
+                return "-Infinity";
+            }
+            return "NaN";
+        }
+        return floatRepr(f);
+    }
+
+    ## Writes a str (obj, whose text is s) through the encoder.
+    safe func writeString(obj: Value, s: string): void {
+        let fast = this.e.fast;
+        if (fast == FAST_ASCII) {
+            writeEscaped(this.w, s, true);
+            return;
+        }
+        if (fast == FAST_UNICODE) {
+            writeEscaped(this.w, s, false);
+            return;
+        }
+        let r = this.rt;
+        let res = r.callValue(this.e.encoder, [obj], {});
+        match strOf(res) {
+            Some(t) => { this.put(t); },
+            None => {
+                r.typeError(i"encoder() must return a string, not {$ r.typeName(res) $}");
+            },
+        }
+    }
+
+    ## Encodes one Python object.
+    pub safe modifier func encodeObj(obj: Value, level: int): void {
+        match obj {
+            Value.VNone => { this.put("null"); },
+            Value.VBool(b) => { this.put(if (b) { "true" } else { "false" }); },
+            Value.VStr(s) => { this.writeString(obj, s); },
+            Value.VInt(n) => { this.put(intText(n)); },
+            Value.VFloat(f) => { this.put(this.floatText(obj, f)); },
+            Value.VList(l) => { this.encodeListOf(obj, l, level); },
+            Value.VTuple(t) => { this.encodeSeq(obj, t.items, level); },
+            Value.VDict(d) => { this.encodeDictOf(obj, d, true, level); },
+            _ => { this.encodeOther(obj, level); },
+        }
+    }
+
+    safe modifier func encodeListOf(obj: Value, l: PyList, level: int): void {
+        let r = this.rt;
+        r.enterNative(" while encoding a JSON object");
+        try {
+            this.encodeList(obj, l, level);
+        } finally {
+            r.leaveNative();
+        }
+    }
+
+    safe modifier func encodeSeq(obj: Value, items: list[Value], level: int): void {
+        let r = this.rt;
+        r.enterNative(" while encoding a JSON object");
+        try {
+            let l = PyList(0, items);
+            this.encodeList(obj, l, level);
+        } finally {
+            r.leaveNative();
+        }
+    }
+
+    safe modifier func encodeDictOf(obj: Value, d: PyDict, exact: bool, level: int): void {
+        let r = this.rt;
+        r.enterNative(" while encoding a JSON object");
+        try {
+            this.encodeDict(obj, d, exact, level);
+        } finally {
+            r.leaveNative();
+        }
+    }
+
+    ## Big ints, subclasses of str, int, float, list, tuple and dict, and
+    ## everything else (through default).
+    safe modifier func encodeOther(obj: Value, level: int): void {
+        let r = this.rt;
+        match obj {
+            Value.VBig(_) => {
+                this.put(r.pyRepr(obj));
+                return;
+            },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VStr(s) => {
+                        this.writeString(obj, s);
+                        return;
+                    },
+                    Value.VInt(n) => {
+                        this.put(intText(n));
+                        return;
+                    },
+                    Value.VBig(_) => {
+                        this.put(r.pyRepr(o.native));
+                        return;
+                    },
+                    Value.VFloat(f) => {
+                        this.put(this.floatText(obj, f));
+                        return;
+                    },
+                    Value.VList(_) => {
+                        this.encodeSeq(obj, r.toList(obj), level);
+                        return;
+                    },
+                    Value.VTuple(_) => {
+                        this.encodeSeq(obj, r.toList(obj), level);
+                        return;
+                    },
+                    Value.VDict(d) => {
+                        this.encodeDictOf(obj, d, false, level);
+                        return;
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        let ident = this.mark(obj);
+        let newobj = r.callValue(this.e.defaultFn, [obj], {});
+        r.enterNative(" while encoding a JSON object");
+        try {
+            this.encodeObj(newobj, level);
+        } catch (PyExc as ex) {
+            r.leaveNative();
+            addNote(r, excValue(ex), "when serializing " + typeQualName(r, obj) + " object");
+            throw ex;
+        }
+        r.leaveNative();
+        this.unmark(ident);
+    }
+
+    ## A list or tuple (CPython's encoder_listencode_list): `l` holds its
+    ## items, read afresh at each step, as a list a callback may change.
+    safe modifier func encodeList(obj: Value, l: PyList, level: int): void {
+        if (l.items.len() == 0) {
+            this.put("[]");
+            return;
+        }
+        let ident = this.mark(obj);
+        this.put("[");
+        var lv = level;
+        var sep = this.e.itemSepText;
+        if (this.hasIndent) {
+            lv += 1;
+            sep = this.itemSeparator(lv);
+            this.put(this.cache[lv * 2]);
+        }
+        var i = 0;
+        try {
+            while (i < l.items.len()) {
+                if (i > 0) {
+                    this.put(sep);
+                }
+                this.encodeObj(l.items[i], lv);
+                i += 1;
+            }
+        } catch (PyExc as ex) {
+            let r = this.rt;
+            addNote(r, excValue(ex), "when serializing " + typeQualName(r, obj) + " item " + intText(i));
+            throw ex;
+        }
+        this.unmark(ident);
+        if (this.hasIndent) {
+            this.put(this.cache[level * 2]);
+        }
+        this.put("]");
+    }
+
+    ## A dict or frozendict (CPython's encoder_listencode_dict); `exact` is
+    ## false for a subclass, whose items() is called.
+    safe modifier func encodeDict(obj: Value, d: PyDict, exact: bool, level: int): void {
+        let r = this.rt;
+        if (d.size == 0) {
+            this.put("{}");
+            return;
+        }
+        let ident = this.mark(obj);
+        this.put("{");
+        var lv = level;
+        var sep = this.e.itemSepText;
+        if (this.hasIndent) {
+            lv += 1;
+            sep = this.itemSeparator(lv);
+        }
+        var first = true;
+        if (this.e.sortKeys or !exact) {
+            if (exact and this.e.sortKeys and allStrKeys(d)) {
+                var keys: list[string] = [];
+                for (slot in d.liveSlots()) {
+                    keys.push(textOf(d.keys[slot]));
+                }
+                keys.sort(func(a: string, b: string): int {
+                    if (a < b) {
+                        return -1;
+                    }
+                    if (a > b) {
+                        return 1;
+                    }
+                    return 0;
+                });
+                for (k in keys) {
+                    let slot = d.findStr(k);
+                    if (slot >= 0) {
+                        first = this.keyValue(obj, Value.VStr(s_ = k), d.vals[slot], first, lv, sep);
+                    }
+                }
+            } else {
+                let itemsv = this.mappingItems(obj, d, exact);
+                if (this.e.sortKeys) {
+                    r.callMethod(itemsv, "sort", [], {});
+                }
+                match itemsv {
+                    Value.VList(il) => {
+                        var i = 0;
+                        while (i < il.items.len()) {
+                            let item = il.items[i];
+                            match item {
+                                Value.VTuple(t) => {
+                                    if (t.items.len() != 2) {
+                                        r.raiseErr("ValueError", "items must return 2-tuples");
+                                    }
+                                    first = this.keyValue(obj, t.items[0], t.items[1], first, lv, sep);
+                                },
+                                _ => {
+                                    let pair = tupleItems(item);
+                                    if (pair.len() != 2) {
+                                        r.raiseErr("ValueError", "items must return 2-tuples");
+                                    }
+                                    first = this.keyValue(obj, pair[0], pair[1], first, lv, sep);
+                                },
+                            }
+                            i += 1;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        } else {
+            var slot = 0;
+            while (slot < d.keys.len()) {
+                if (d.kinds[slot] != DK_DEAD) {
+                    first = this.keyValue(obj, d.keys[slot], d.vals[slot], first, lv, sep);
+                }
+                slot += 1;
+            }
+        }
+        this.unmark(ident);
+        if (this.hasIndent and !first) {
+            this.put(this.cache[level * 2]);
+        }
+        this.put("}");
+    }
+
+    ## The items of a dict as a Python list (CPython's PyMapping_Items): a
+    ## subclass's items() result, as it is when it is a list.
+    safe func mappingItems(obj: Value, d: PyDict, exact: bool): Value {
+        let r = this.rt;
+        if (exact) {
+            var items: list[Value] = [];
+            for (slot in d.liveSlots()) {
+                items.push(r.mkTuple([d.keys[slot], d.vals[slot]]));
+            }
+            return r.mkList(items);
+        }
+        let res = r.callMethod(obj, "items", [], {});
+        match res {
+            Value.VList(_) => {
+                if (r.typeName(res) == "list") {
+                    return res;
+                }
+            },
+            _ => {},
+        }
+        return r.mkList(r.toList(res));
+    }
+
+    ## Writes one key and value of a dict; returns the new `first` flag
+    ## (CPython's encoder_encode_key_value).
+    safe modifier func keyValue(dct: Value, key: Value, value: Value, first: bool, level: int, sep: string): bool {
+        let r = this.rt;
+        var keystr = "";
+        var keyObj = key;
+        var known = true;
+        match key {
+            Value.VStr(s) => { keystr = s; },
+            Value.VFloat(f) => {
+                keystr = this.floatText(key, f);
+                keyObj = Value.VStr(s_ = keystr);
+            },
+            Value.VBool(b) => {
+                keystr = if (b) { "true" } else { "false" };
+                keyObj = Value.VStr(s_ = keystr);
+            },
+            Value.VNone => {
+                keystr = "null";
+                keyObj = Value.VStr(s_ = keystr);
+            },
+            Value.VInt(n) => {
+                keystr = intText(n);
+                keyObj = Value.VStr(s_ = keystr);
+            },
+            Value.VBig(_) => {
+                keystr = r.pyRepr(key);
+                keyObj = Value.VStr(s_ = keystr);
+            },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VStr(s) => { keystr = s; },
+                    Value.VFloat(f) => {
+                        keystr = this.floatText(key, f);
+                        keyObj = Value.VStr(s_ = keystr);
+                    },
+                    Value.VInt(n) => {
+                        keystr = intText(n);
+                        keyObj = Value.VStr(s_ = keystr);
+                    },
+                    Value.VBig(_) => {
+                        keystr = r.pyRepr(o.native);
+                        keyObj = Value.VStr(s_ = keystr);
+                    },
+                    _ => { known = false; },
+                }
+            },
+            _ => { known = false; },
+        }
+        if (!known) {
+            if (this.e.skipKeys) {
+                return first;
+            }
+            r.typeError("keys must be str, int, float, bool or None, not " + r.typeName(key));
+        }
+        if (first) {
+            if (this.hasIndent) {
+                this.put(this.cache[level * 2]);
+            }
+        } else {
+            this.put(sep);
+        }
+        this.writeString(keyObj, keystr);
+        this.put(this.e.keySepText);
+        try {
+            this.encodeObj(value, level);
+        } catch (PyExc as ex) {
+            addNote(r, excValue(ex), "when serializing " + typeQualName(r, dct) + " item " + r.pyRepr(key));
+            throw ex;
+        }
+        return false;
+    }
+}
+
+## Whether every key of d is a plain str (keys a native sort can order as
+## Python's sort of the items would).
+func allStrKeys(d: PyDict): bool {
+    var slot = 0;
+    while (slot < d.keys.len()) {
+        if (d.kinds[slot] != DK_DEAD) {
+            match d.keys[slot] {
+                Value.VStr(_) => {},
+                _ => { return false; },
+            }
+        }
+        slot += 1;
+    }
+    return true;
+}
+
+## The items of a tuple or tuple subclass value ([] for anything else).
+func tupleItems(v: Value): list[Value] {
+    match v {
+        Value.VTuple(t) => { return t.items; },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VTuple(t) => { return t.items; },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return [];
+}
+
+# ------------------------------------------------------------ the Python face
+
+## make_scanner(context): reads the context's options.
+safe func newScanner(c: ExtCall): ExtObject {
+    let r = c.rt;
+    let args = parseArgs(c, "make_scanner", ["context"], "O");
+    let ctx = args[0];
+    let strict = r.truthy(r.getAttr(ctx, "strict"));
+    let objectHook = r.getAttr(ctx, "object_hook");
+    let pairsHook = r.getAttr(ctx, "object_pairs_hook");
+    let arrayHook = r.getAttr(ctx, "array_hook");
+    let floatFn = r.getAttr(ctx, "parse_float");
+    let intFn = r.getAttr(ctx, "parse_int");
+    let constFn = r.getAttr(ctx, "parse_constant");
+    let customFloat = !isBuiltinType(r, floatFn, "float");
+    let customInt = !isBuiltinType(r, intFn, "int");
+    return ScannerObject(strict, objectHook, pairsHook, arrayHook, floatFn, intFn, constFn, customFloat, customInt);
+}
+
+## Whether v is the builtin type `name` itself.
+safe func isBuiltinType(r: PyRuntime, v: Value, name: string): bool {
+    let rr = r;
+    match v {
+        Value.VClass(cls) => { return cls.id == rr.types[name].id; },
+        _ => { return false; },
+    }
+}
+
+## scanner(string, idx).
+safe func scannerCall(c: ExtCall): Value {
+    let r = c.rt;
+    let args = parseArgs(c, "scan_once", ["string", "idx"], "On");
+    let sc = c.obj() as ScannerObject;
+    let doc = args[0];
+    let idx = c.toInt(args[1]);
+    match strOf(doc) {
+        Some(text) => {
+            let dec = Decoding(r, doc, text, sc);
+            let dd = dec;
+            let v = dd.scanOnce(idx);
+            return r.mkTuple([v, Value.VInt(i_ = dd.next)]);
+        },
+        None => {},
+    }
+    return r.typeError("first argument must be a string, not " + r.typeName(doc));
+}
+
+## scanstring(string, end, strict=True, /).
+safe func scanstringCall(c: ExtCall): Value {
+    let r = c.rt;
+    positional(c, "_json.scanstring", "scanstring", 2, 3);
+    let doc = c.extra[0];
+    let text = match strOf(doc) {
+        Some(t) => t,
+        None => { return r.typeError("scanstring() argument 1 must be str, not " + r.typeName(doc)); },
+    };
+    let end = ssizeOf(c, c.extra[1]);
+    var strict = true;
+    if (c.extra.len() > 2) {
+        strict = r.truthy(c.extra[2]);
+    }
+    let sc = ScannerObject(strict, Value.VNone, Value.VNone, Value.VNone, Value.VNone, Value.VNone, Value.VNone, false, false);
+    let dec = Decoding(r, doc, text, sc);
+    let dd = dec;
+    let v = dd.scanString(end, strict);
+    return r.mkTuple([v, Value.VInt(i_ = dd.next)]);
+}
+
+## make_encoder(markers, default, encoder, indent, key_separator,
+## item_separator, sort_keys, skipkeys, allow_nan).
+safe func newEncoder(c: ExtCall): ExtObject {
+    let r = c.rt;
+    let args = parseArgs(c, "make_encoder", ["markers", "default", "encoder", "indent", "key_separator",
+        "item_separator", "sort_keys", "skipkeys", "allow_nan"], "OOOOUUppp");
+    let markers = args[0];
+    match markers {
+        Value.VNone => {},
+        Value.VDict(_) => {},
+        Value.VInst(o) => {
+            match o.native {
+                Value.VDict(_) => {},
+                _ => { r.typeError("make_encoder() argument 1 must be dict or None, not " + r.typeName(markers)); },
+            }
+        },
+        _ => { r.typeError("make_encoder() argument 1 must be dict or None, not " + r.typeName(markers)); },
+    }
+    var fast = FAST_NONE;
+    match args[2] {
+        Value.VBuiltin(b) => {
+            if (b.ownerKind == OK_EXT and b.name == "_json.encode_basestring_ascii") {
+                fast = FAST_ASCII;
+            } else if (b.ownerKind == OK_EXT and b.name == "_json.encode_basestring") {
+                fast = FAST_UNICODE;
+            }
+        },
+        _ => {},
+    }
+    let keySepText = strOf(args[4]) ?? "";
+    let itemSepText = strOf(args[5]) ?? "";
+    return EncoderObject(markers, args[1], args[2], args[3], args[4], args[5], keySepText, itemSepText,
+        boolOf(args[6]), boolOf(args[7]), boolOf(args[8]), fast);
+}
+
+func boolOf(v: Value): bool {
+    match v {
+        Value.VBool(b) => { return b; },
+        _ => { return false; },
+    }
+}
+
+## The dict behind a markers value (a fresh one when it is None).
+safe func markersDict(r: PyRuntime, v: Value): PyDict {
+    let rr = r;
+    match v {
+        Value.VDict(d) => { return d; },
+        Value.VInst(o) => {
+            match o.native {
+                Value.VDict(d) => { return d; },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return rr.newDict();
+}
+
+## encoder(obj, _current_indent_level): a 1-tuple of the JSON text.
+safe func encoderCall(c: ExtCall): Value {
+    let r = c.rt;
+    let args = parseArgs(c, "_iterencode", ["obj", "_current_indent_level"], "On");
+    let e = c.obj() as EncoderObject;
+    let level = c.toInt(args[1]);
+    var indentText = "";
+    let hasIndent = !isNone(e.indent);
+    if (hasIndent) {
+        match strOf(e.indent) {
+            Some(t) => { indentText = t; },
+            None => {
+                if (level != 0) {
+                    r.typeError("'" + r.typeName(e.indent) + "' object can't be repeated");
+                }
+            },
+        }
+    }
+    let enc = Encoding(r, e, indentText, markersDict(r, e.markers));
+    let run = enc;
+    if (hasIndent) {
+        var first = "\n";
+        if (level > 0) {
+            first = first + indentText.repeat(level);
+        }
+        run.setCache(first);
+    }
+    run.encodeObj(args[0], 0);
+    let ww = run.w;
+    return r.mkTuple([Value.VStr(s_ = ww.text())]);
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc(MODULE_DOC);
+
+    let ss = mm.function("scanstring", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return scanstringCall(c);
+    });
+    let ssf = ss;
+    ssf.setDoc(SCANSTRING_DOC);
+    ssf.setTextSignature("($module, pystr, end, strict=True, /)");
+
+    let ea = mm.function("encode_basestring_ascii", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return Value.VStr(s_ = escapedString(oneStrArg(c, "encode_basestring_ascii"), true));
+    });
+    let eaf = ea;
+    eaf.setDoc("Return an ASCII-only JSON representation of a Python string");
+    eaf.setTextSignature("($module, pystr, /)");
+
+    let eb = mm.function("encode_basestring", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return Value.VStr(s_ = escapedString(oneStrArg(c, "encode_basestring"), false));
+    });
+    let ebf = eb;
+    ebf.setDoc("Return a JSON representation of a Python string");
+    ebf.setTextSignature("($module, pystr, /)");
+
+    let scannerType = mm.newType("Scanner", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        return newScanner(c);
+    });
+    let st = scannerType;
+    st.setAttrName("make_scanner");
+    st.setDoc("JSON scanner object");
+    st.method("__call__", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return scannerCall(c);
+    });
+    st.readonly("strict", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return Value.VBool(b_ = s.strict);
+    });
+    st.readonly("object_hook", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return s.objectHook;
+    });
+    st.readonly("object_pairs_hook", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return s.pairsHook;
+    });
+    st.readonly("array_hook", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return s.arrayHook;
+    });
+    st.readonly("parse_float", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return s.floatFn;
+    });
+    st.readonly("parse_int", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return s.intFn;
+    });
+    st.readonly("parse_constant", func(c: ExtCall): Value {
+        let s = c.obj() as ScannerObject;
+        return s.constFn;
+    });
+
+    let encoderType = mm.newType("Encoder", ["*args", "**kwargs"], func(c: ExtCall): ExtObject {
+        return newEncoder(c);
+    });
+    let et = encoderType;
+    et.setAttrName("make_encoder");
+    et.setDoc("Encoder(markers, default, encoder, indent, key_separator, item_separator, sort_keys, skipkeys, allow_nan)");
+    et.method("__call__", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        return encoderCall(c);
+    });
+    et.readonly("markers", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return e.markers;
+    });
+    et.readonly("default", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return e.defaultFn;
+    });
+    et.readonly("encoder", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return e.encoder;
+    });
+    et.readonly("indent", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return e.indent;
+    });
+    et.readonly("key_separator", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return e.keySep;
+    });
+    et.readonly("item_separator", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return e.itemSep;
+    });
+    et.readonly("sort_keys", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return Value.VBool(b_ = e.sortKeys);
+    });
+    et.readonly("skipkeys", func(c: ExtCall): Value {
+        let e = c.obj() as EncoderObject;
+        return Value.VBool(b_ = e.skipKeys);
+    });
+}

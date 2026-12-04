@@ -169,6 +169,47 @@ for item in json.load(sys.stdin):
 print(json.dumps(result))
 """
 
+# One sample of each syntax feature SYNTAX_PROBE reports, compiled on
+# loup-python to see which it still lacks.
+FEATURE_SAMPLES = {
+    "t-strings": 't"{1}"\n',
+    "type params": "def f[T](x: T) -> T:\n    return x\ntype A[K] = list[K]\nclass C[V]:\n    pass\n",
+    "except*": "try:\n    pass\nexcept* ValueError:\n    pass\n",
+    "3.12 f-strings": 'f"{"a"}" + f"{\'\\n\'}" + f"{1 +\n 2}"\n',
+}
+
+FEATURE_PROBE = """
+import json
+import sys
+samples = json.loads(sys.stdin.read())
+lacking = []
+for name, source in sorted(samples.items()):
+    try:
+        compile(source, "<" + name + ">", "exec")
+    except SyntaxError:
+        lacking.append(name)
+print(json.dumps(lacking))
+"""
+
+
+def lacking_features(loup_python: str) -> set:
+    """
+        The syntax features of FEATURE_SAMPLES loup-python cannot compile.
+
+        :param loup_python: The loup-python executable.
+
+        :returns: The names of the features it lacks.
+    """
+    proc = subprocess.run([loup_python, "-I", "-S", "-c", FEATURE_PROBE], input=json.dumps(FEATURE_SAMPLES),
+                          capture_output=True, text=True, timeout=120)
+    lines = proc.stdout.strip().splitlines()
+    if len(lines) == 0:
+        err_msg = "the feature probe printed nothing: " + proc.stderr.strip()
+        raise RuntimeError(err_msg)
+    lacking = set(json.loads(lines[-1]))
+    return lacking
+
+
 PARSE_PROBE = r'''
 import sys
 
@@ -294,7 +335,10 @@ def sweep_one(loup_python: str, lib: str, name: str) -> tuple:
     """
     script = os.path.join(lib, "_survey_" + name + ".py")
     with open(script, "w", encoding="utf-8") as fh:
-        fh.write("import " + name + "\nprint('IMPORTED')\n")
+        # os first, as CPython's site has imported it before any script
+        # runs (otherwise genericpath -> os -> posixpath -> genericpath is
+        # a circular import, in CPython too).
+        fh.write("import os\nimport " + name + "\nprint('IMPORTED')\n")
     try:
         proc = subprocess.run([loup_python, script], capture_output=True, text=True, timeout=30, cwd=lib)
         output = proc.stdout + proc.stderr
@@ -304,6 +348,42 @@ def sweep_one(loup_python: str, lib: str, name: str) -> tuple:
     imported = "IMPORTED" in output
     result = (name, imported, output)
     return result
+
+
+IMPORTABLE_PROBE = """
+import importlib
+import sys
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+    except Exception:
+        continue
+    print("HAS " + name)
+"""
+
+
+def importable_modules(loup_python: str, work: str, names: list) -> set:
+    """
+        The modules among names that loup-python imports by itself (its
+        lib/ files, its Loup extension modules and the modules built into
+        the interpreter), without CPython's library on the path.
+
+        :param loup_python: The loup-python executable.
+        :param work: A scratch directory to run in.
+        :param names: The module names to try.
+
+        :returns: The names that imported.
+    """
+    script = os.path.join(work, "importable_probe.py")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(IMPORTABLE_PROBE)
+    proc = subprocess.run([loup_python, "-I", "-S", script] + sorted(names), capture_output=True, text=True,
+                          timeout=300, cwd=work)
+    found = set()
+    for line in proc.stdout.splitlines():
+        if line.startswith("HAS ") is True:
+            found.add(line[4:])
+    return found
 
 
 def first_blocker(output: str) -> str:
@@ -320,7 +400,9 @@ def first_blocker(output: str) -> str:
         if line.startswith(" ") is False and line.startswith("Traceback") is False and line.strip() != "":
             last = line
             break
-    m = re.match(r"ModuleNotFoundError: No module named '([^']+)'", last)
+    # "No module named 'x'", or CPython 3.15's "Standard library module 'x'
+    # was not found" (and "Unsupported platform for ..." left as it is).
+    m = re.match(r"ModuleNotFoundError: (?:No module named|Standard library module) '([^']+)'", last)
     if m is not None:
         result = "needs `" + m.group(1) + "`"
         return result
@@ -437,14 +519,17 @@ def render(version: str, rows: list, parse_line: str, parse_failures: list) -> s
         "- **loup-python's own:** loup-python ships its own version of the module,",
         "  written in Python (`lib/`) or in Loup. In the plan's approach these are",
         "  replaced by CPython's sources.",
-        "- **Today:** what happens when a script imports the module and CPython's own",
-        "  source for it, unmodified, is the one found. \"imports\" means the import",
+        "- **Today:** what happens when a script imports the module (after `os`, which",
+        "  CPython's `site` has imported by then) and CPython's own source for it,",
+        "  unmodified, is the one found. \"imports\" means the import",
         "  succeeded. Otherwise the column gives the first thing that stopped it: a",
         "  missing C module, or syntax loup-python cannot parse yet. A package row",
         "  covers `import package` only, which for some packages (such as `email`,",
         "  `urllib` and `concurrent`) is an almost empty `__init__.py`.",
         "- **New syntax:** syntax loup-python lacks, used by the module's own source",
-        "  files. Found with CPython's `ast`.",
+        "  files. Found with CPython's `ast`; a sample of each kind (t-strings, type",
+        "  parameters, `except*`, 3.12 f-strings) is compiled on loup-python, and only",
+        "  the kinds it rejects are listed.",
         "- **C modules:** the C modules that importing the module really loads in",
         "  CPython. They are measured by clearing CPython's loaded modules down to",
         "  the import machinery, re-executing everything, and logging each import",
@@ -457,8 +542,9 @@ def render(version: str, rows: list, parse_line: str, parse_failures: list) -> s
         "  and work: the latest milestone among its syntax and C-module needs.",
         "  \"works\" means it already imports from CPython's source, with no C",
         "  module missing that lacks a pure-Python fallback (a C module",
-        "  loup-python has its own version of is not missing, even where that",
-        "  version is partial: see python-subset.md). \"skip\" means out of scope.",
+        "  loup-python has its own version of, in `lib/`, as a Loup extension module",
+        "  or in the interpreter, is not missing, even where that version is",
+        "  partial: see python-subset.md). \"skip\" means out of scope.",
         "",
         "## Summary",
         "",
@@ -552,7 +638,10 @@ def main() -> int:
             deps[name] = c_mods
     print("syntax scan")
     items = [[name, module_files(lib=lib, name=name)] for name in names]
-    feats = json.loads(run_python(python=python, code=SYNTAX_PROBE, args=[], stdin_text=json.dumps(items), timeout=600).strip().splitlines()[-1])
+    used = json.loads(run_python(python=python, code=SYNTAX_PROBE, args=[], stdin_text=json.dumps(items), timeout=600).strip().splitlines()[-1])
+    # Only the syntax loup-python still lacks counts.
+    lacking = lacking_features(loup_python=opts.bin)
+    feats = {name: [f for f in found if f in lacking] for name, found in used.items()}
     print("parse count")
     listing = os.path.join(opts.work, "files.txt")
     with open(listing, "w", encoding="utf-8") as fh:
@@ -572,9 +661,13 @@ def main() -> int:
             parse_failures.append((int(parts[1]), parts[2]))
     parse_failures.sort(key=lambda item: -item[0])
     own = own_modules()
-    # A C module loup-python has its own version of (in lib/ or in Loup) is
-    # not missing.
-    provided = set(own) | {"_random", "_os", "_regex", "_loup"}
+    # A C module loup-python has its own version of (in lib/, a Loup
+    # extension module or built into the interpreter) is not missing.
+    measured = set()
+    for c_mods in deps.values():
+        measured.update(c_mods)
+    importable = importable_modules(loup_python=opts.bin, work=opts.work, names=sorted(measured))
+    provided = set(own) | {"_random", "_os", "_regex", "_loup"} | importable
     rows = []
     for name in names:
         imported, output = sweep[name]
