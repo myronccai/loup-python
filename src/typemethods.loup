@@ -1138,7 +1138,19 @@ pub class TypeMethods : PyRuntime {
                 },
                 None => {},
             }
-            let per = this.intArg(this.argOpt(args, kwargs, 1, "bytes_per_sep"), 1);
+            # bytes_per_sep is a C int in CPython's clinic, past a Py_ssize_t
+            # an OverflowError.
+            let perArg = this.argOpt(args, kwargs, 1, "bytes_per_sep");
+            match perArg {
+                Some(pv) => {
+                    match pv {
+                        VBig(_) => { return this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t"); },
+                        _ => {},
+                    }
+                },
+                None => {},
+            }
+            let per = this.intArg(perArg, 1);
             return Value.VStr(s_ = bytesHex(s, sep, per));
         }
         if (name == "isascii") {

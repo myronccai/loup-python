@@ -100,7 +100,9 @@ pub func bytesHex(s: string, sep: string, per: int): string {
         }
         return out.join("");
     }
-    let group = if (per < 0) { 0 - per } else { per };
+    # A group longer than the bytes puts no separator; clamping first keeps
+    # -(-2**63) from overflowing.
+    let group = if (per < 0 - n) { n + 1 } else if (per < 0) { 0 - per } else { per };
     var i = 0;
     while (i < n) {
         if (i > 0) {

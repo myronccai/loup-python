@@ -65,6 +65,32 @@ BlockingIOError = BlockingIOError
 _CHECK_ERRORS = (hasattr(sys, "gettotalrefcount") or sys.flags.dev_mode)
 
 
+
+def _writable_buffer(b, what="readinto()"):
+    """
+        A memoryview of a read-write bytes-like object (CPython's
+        PyObject_GetBuffer with PyBUF_WRITABLE), or TypeError.
+
+        :param b: The object.
+        :param what: The function, for the message.
+
+        :returns: The view.
+        :raises: TypeError
+    """
+    err_msg = f"{what} argument must be read-write bytes-like object, not {type(b).__name__}"
+    if isinstance(b, memoryview):
+        view = b
+    elif isinstance(b, (bytes, str)):
+        raise TypeError(err_msg)
+    else:
+        try:
+            view = memoryview(b)
+        except TypeError:
+            raise TypeError(err_msg) from None
+    if view.readonly:
+        raise TypeError(err_msg)
+    return view
+
 def text_encoding(encoding, stacklevel=2):
     """
     A helper function to choose the text encoding.
@@ -736,10 +762,7 @@ class _BufferedIOBase(_IOBase):
         return self._readinto(b, read1=True)
 
     def _readinto(self, b, read1):
-        if not isinstance(b, (bytearray, memoryview)):
-            raise TypeError(f"readinto() argument must be read-write bytes-like object, not {type(b).__name__}")
-        if not isinstance(b, memoryview):
-            b = memoryview(b)
+        b = _writable_buffer(b)
         b = b.cast('B')
 
         if read1:
@@ -1188,8 +1211,7 @@ class BufferedReader(_BufferedIOMixin):
     def _readinto(self, buf, read1):
         """Read data into *buf* with at most one system call."""
 
-        if not isinstance(buf, (bytearray, memoryview)):
-            raise TypeError(f"readinto() argument must be read-write bytes-like object, not {type(buf).__name__}")
+        buf = _writable_buffer(buf)
         self._checkClosed("readinto of closed file")
 
         # Need to create a memoryview object of type 'b', otherwise

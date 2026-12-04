@@ -1,0 +1,458 @@
+('b', 'B', 'u', 'w', 'h', 'H', 'i', 'I', 'l', 'L', 'q', 'Q', 'e', 'f', 'd', 'Zf', 'Zd') True
+b 1 array('b')
+   0 0
+   -1 -1
+   128 OverflowError: signed char is greater than maximum
+   256 OverflowError: signed char is greater than maximum
+   -129 OverflowError: signed char is less than minimum
+   32768 OverflowError: signed short integer is greater than maximum
+   65536 OverflowError: signed short integer is greater than maximum
+   -32769 OverflowError: signed short integer is less than minimum
+   2147483648 OverflowError: signed short integer is greater than maximum
+   4294967296 OverflowError: signed short integer is greater than maximum
+   -2147483649 OverflowError: signed short integer is less than minimum
+   922337203685 OverflowError: Python int too large to convert to C long
+   184467440737 OverflowError: Python int too large to convert to C long
+   -92233720368 OverflowError: Python int too large to convert to C long
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   3 00ff01
+B 1 array('B')
+   0 0
+   -1 OverflowError: unsigned byte integer is less than minimum
+   128 128
+   256 OverflowError: unsigned byte integer is greater than maximum
+   -129 OverflowError: unsigned byte integer is less than minimum
+   32768 OverflowError: unsigned byte integer is greater than maximum
+   65536 OverflowError: unsigned byte integer is greater than maximum
+   -32769 OverflowError: unsigned byte integer is less than minimum
+   2147483648 OverflowError: unsigned byte integer is greater than maximum
+   4294967296 OverflowError: unsigned byte integer is greater than maximum
+   -2147483649 OverflowError: unsigned byte integer is less than minimum
+   922337203685 OverflowError: Python int too large to convert to C long
+   184467440737 OverflowError: Python int too large to convert to C long
+   -92233720368 OverflowError: Python int too large to convert to C long
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   3 008001
+u 4 array('u')
+   0 TypeError: array item must be a unicode character, not int
+   -1 TypeError: array item must be a unicode character, not int
+   128 TypeError: array item must be a unicode character, not int
+   256 TypeError: array item must be a unicode character, not int
+   -129 TypeError: array item must be a unicode character, not int
+   32768 TypeError: array item must be a unicode character, not int
+   65536 TypeError: array item must be a unicode character, not int
+   -32769 TypeError: array item must be a unicode character, not int
+   2147483648 TypeError: array item must be a unicode character, not int
+   4294967296 TypeError: array item must be a unicode character, not int
+   -2147483649 TypeError: array item must be a unicode character, not int
+   922337203685 TypeError: array item must be a unicode character, not int
+   184467440737 TypeError: array item must be a unicode character, not int
+   -92233720368 TypeError: array item must be a unicode character, not int
+   1.5 TypeError: array item must be a unicode character, not float
+   'a' 'a'
+   'ab' TypeError: array item must be a unicode character, not a string of length 2
+   None TypeError: array item must be a unicode character, not NoneType
+   (1+2j) TypeError: array item must be a unicode character, not complex
+   True TypeError: array item must be a unicode character, not bool
+   1e+300 TypeError: array item must be a unicode character, not float
+   1 61000000
+w 4 array('w')
+   0 TypeError: array item must be a unicode character, not int
+   -1 TypeError: array item must be a unicode character, not int
+   128 TypeError: array item must be a unicode character, not int
+   256 TypeError: array item must be a unicode character, not int
+   -129 TypeError: array item must be a unicode character, not int
+   32768 TypeError: array item must be a unicode character, not int
+   65536 TypeError: array item must be a unicode character, not int
+   -32769 TypeError: array item must be a unicode character, not int
+   2147483648 TypeError: array item must be a unicode character, not int
+   4294967296 TypeError: array item must be a unicode character, not int
+   -2147483649 TypeError: array item must be a unicode character, not int
+   922337203685 TypeError: array item must be a unicode character, not int
+   184467440737 TypeError: array item must be a unicode character, not int
+   -92233720368 TypeError: array item must be a unicode character, not int
+   1.5 TypeError: array item must be a unicode character, not float
+   'a' 'a'
+   'ab' TypeError: array item must be a unicode character, not a string of length 2
+   None TypeError: array item must be a unicode character, not NoneType
+   (1+2j) TypeError: array item must be a unicode character, not complex
+   True TypeError: array item must be a unicode character, not bool
+   1e+300 TypeError: array item must be a unicode character, not float
+   1 61000000
+h 2 array('h')
+   0 0
+   -1 -1
+   128 128
+   256 256
+   -129 -129
+   32768 OverflowError: signed short integer is greater than maximum
+   65536 OverflowError: signed short integer is greater than maximum
+   -32769 OverflowError: signed short integer is less than minimum
+   2147483648 OverflowError: signed short integer is greater than maximum
+   4294967296 OverflowError: signed short integer is greater than maximum
+   -2147483649 OverflowError: signed short integer is less than minimum
+   922337203685 OverflowError: Python int too large to convert to C long
+   184467440737 OverflowError: Python int too large to convert to C long
+   -92233720368 OverflowError: Python int too large to convert to C long
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   6 0000ffff800000017fff0100
+H 2 array('H')
+   0 0
+   -1 OverflowError: unsigned short is less than minimum
+   128 128
+   256 256
+   -129 OverflowError: unsigned short is less than minimum
+   32768 32768
+   65536 OverflowError: unsigned short is greater than maximum
+   -32769 OverflowError: unsigned short is less than minimum
+   2147483648 OverflowError: signed integer is greater than maximum
+   4294967296 OverflowError: signed integer is greater than maximum
+   -2147483649 OverflowError: signed integer is less than minimum
+   922337203685 OverflowError: Python int too large to convert to C long
+   184467440737 OverflowError: Python int too large to convert to C long
+   -92233720368 OverflowError: Python int too large to convert to C long
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   5 00008000000100800100
+i 4 array('i')
+   0 0
+   -1 -1
+   128 128
+   256 256
+   -129 -129
+   32768 32768
+   65536 65536
+   -32769 -32769
+   2147483648 OverflowError: signed integer is greater than maximum
+   4294967296 OverflowError: signed integer is greater than maximum
+   -2147483649 OverflowError: signed integer is less than minimum
+   922337203685 OverflowError: Python int too large to convert to C long
+   184467440737 OverflowError: Python int too large to convert to C long
+   -92233720368 OverflowError: Python int too large to convert to C long
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   9 00000000ffffffff80000000000100007fffffff00800000
+I 4 array('I')
+   0 0
+   -1 OverflowError: can't convert negative value to unsigned int
+   128 128
+   256 256
+   -129 OverflowError: can't convert negative value to unsigned int
+   32768 32768
+   65536 65536
+   -32769 OverflowError: can't convert negative value to unsigned int
+   2147483648 2147483648
+   4294967296 OverflowError: unsigned int is greater than maximum
+   -2147483649 OverflowError: can't convert negative value to unsigned int
+   922337203685 OverflowError: unsigned int is greater than maximum
+   184467440737 OverflowError: Python int too large to convert to C unsigned long
+   -92233720368 OverflowError: can't convert negative value to unsigned int
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   7 000000008000000000010000008000000000010000000080
+l 8 array('l')
+   0 0
+   -1 -1
+   128 128
+   256 256
+   -129 -129
+   32768 32768
+   65536 65536
+   -32769 -32769
+   2147483648 2147483648
+   4294967296 4294967296
+   -2147483649 -2147483649
+   922337203685 OverflowError: Python int too large to convert to C long
+   184467440737 OverflowError: Python int too large to convert to C long
+   -92233720368 OverflowError: Python int too large to convert to C long
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   12 0000000000000000ffffffffffffffff8000000000000000
+L 8 array('L')
+   0 0
+   -1 OverflowError: can't convert negative value to unsigned int
+   128 128
+   256 256
+   -129 OverflowError: can't convert negative value to unsigned int
+   32768 32768
+   65536 65536
+   -32769 OverflowError: can't convert negative value to unsigned int
+   2147483648 2147483648
+   4294967296 4294967296
+   -2147483649 OverflowError: can't convert negative value to unsigned int
+   922337203685 9223372036854775808
+   184467440737 OverflowError: Python int too large to convert to C unsigned long
+   -92233720368 OverflowError: can't convert negative value to unsigned int
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   9 000000000000000080000000000000000001000000000000
+q 8 array('q')
+   0 0
+   -1 -1
+   128 128
+   256 256
+   -129 -129
+   32768 32768
+   65536 65536
+   -32769 -32769
+   2147483648 2147483648
+   4294967296 4294967296
+   -2147483649 -2147483649
+   922337203685 OverflowError: int too big to convert
+   184467440737 OverflowError: int too big to convert
+   -92233720368 OverflowError: int too big to convert
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   12 0000000000000000ffffffffffffffff8000000000000000
+Q 8 array('Q')
+   0 0
+   -1 OverflowError: can't convert negative int to unsigned
+   128 128
+   256 256
+   -129 OverflowError: can't convert negative int to unsigned
+   32768 32768
+   65536 65536
+   -32769 OverflowError: can't convert negative int to unsigned
+   2147483648 2147483648
+   4294967296 4294967296
+   -2147483649 OverflowError: can't convert negative int to unsigned
+   922337203685 9223372036854775808
+   184467440737 OverflowError: int too big to convert
+   -92233720368 OverflowError: can't convert negative int to unsigned
+   1.5 TypeError: 'float' object cannot be interpreted as an integer
+   'a' TypeError: 'str' object cannot be interpreted as an integer
+   'ab' TypeError: 'str' object cannot be interpreted as an integer
+   None TypeError: 'NoneType' object cannot be interpreted as an integer
+   (1+2j) TypeError: 'complex' object cannot be interpreted as an integer
+   True 1
+   1e+300 TypeError: 'float' object cannot be interpreted as an integer
+   9 000000000000000080000000000000000001000000000000
+e 2 array('e')
+   0 0.0
+   -1 -1.0
+   128 128.0
+   256 256.0
+   -129 -129.0
+   32768 32768.0
+   65536 OverflowError: float too large to pack with e format
+   -32769 -32768.0
+   2147483648 OverflowError: float too large to pack with e format
+   4294967296 OverflowError: float too large to pack with e format
+   -2147483649 OverflowError: float too large to pack with e format
+   922337203685 OverflowError: float too large to pack with e format
+   184467440737 OverflowError: float too large to pack with e format
+   -92233720368 OverflowError: float too large to pack with e format
+   1.5 1.5
+   'a' TypeError: must be real number, not str
+   'ab' TypeError: must be real number, not str
+   None TypeError: must be real number, not NoneType
+   (1+2j) TypeError: must be real number, not complex
+   True 1.0
+   1e+300 inf
+   17 
+f 4 array('f')
+   0 0.0
+   -1 -1.0
+   128 128.0
+   256 256.0
+   -129 -129.0
+   32768 32768.0
+   65536 65536.0
+   -32769 -32769.0
+   2147483648 2147483648.0
+   4294967296 4294967296.0
+   -2147483649 -2147483648.0
+   922337203685 9.223372036854776e+18
+   184467440737 1.8446744073709552e+19
+   -92233720368 -9.223372036854776e+18
+   1.5 1.5
+   'a' TypeError: must be real number, not str
+   'ab' TypeError: must be real number, not str
+   None TypeError: must be real number, not NoneType
+   (1+2j) TypeError: must be real number, not complex
+   True 1.0
+   1e+300 inf
+   17 00000000000080bf0000004300008043000001c300000047
+d 8 array('d')
+   0 0.0
+   -1 -1.0
+   128 128.0
+   256 256.0
+   -129 -129.0
+   32768 32768.0
+   65536 65536.0
+   -32769 -32769.0
+   2147483648 2147483648.0
+   4294967296 4294967296.0
+   -2147483649 -2147483649.0
+   922337203685 9.223372036854776e+18
+   184467440737 1.8446744073709552e+19
+   -92233720368 -9.223372036854776e+18
+   1.5 1.5
+   'a' TypeError: must be real number, not str
+   'ab' TypeError: must be real number, not str
+   None TypeError: must be real number, not NoneType
+   (1+2j) TypeError: must be real number, not complex
+   True 1.0
+   1e+300 1e+300
+   17 0000000000000000000000000000f0bf0000000000006040
+Zf 8 array('Zf')
+   0 0j
+   -1 (-1+0j)
+   128 (128+0j)
+   256 (256+0j)
+   -129 (-129+0j)
+   32768 (32768+0j)
+   65536 (65536+0j)
+   -32769 (-32769+0j)
+   2147483648 (2147483648+0j)
+   4294967296 (4294967296+0j)
+   -2147483649 (-2147483648+0j)
+   922337203685 (9.223372036854776e+18+0j)
+   184467440737 (1.8446744073709552e+19+0j)
+   -92233720368 (-9.223372036854776e+18+0j)
+   1.5 (1.5+0j)
+   'a' TypeError: must be real number, not str
+   'ab' TypeError: must be real number, not str
+   None TypeError: must be real number, not NoneType
+   (1+2j) (1+2j)
+   True (1+0j)
+   1e+300 (inf+0j)
+   18 0000000000000000000080bf000000000000004300000000
+Zd 16 array('Zd')
+   0 0j
+   -1 (-1+0j)
+   128 (128+0j)
+   256 (256+0j)
+   -129 (-129+0j)
+   32768 (32768+0j)
+   65536 (65536+0j)
+   -32769 (-32769+0j)
+   2147483648 (2147483648+0j)
+   4294967296 (4294967296+0j)
+   -2147483649 (-2147483649+0j)
+   922337203685 (9.223372036854776e+18+0j)
+   184467440737 (1.8446744073709552e+19+0j)
+   -92233720368 (-9.223372036854776e+18+0j)
+   1.5 (1.5+0j)
+   'a' TypeError: must be real number, not str
+   'ab' TypeError: must be real number, not str
+   None TypeError: must be real number, not NoneType
+   (1+2j) (1+2j)
+   True (1+0j)
+   1e+300 (1e+300+0j)
+   18 00000000000000000000000000000000000000000000f0bf
+array('i', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) 2 9 array('i', [2, 3, 4]) array('i', [0, 3, 6, 9]) array('i', [9, 7, 5, 3, 1]) array('i')
+array('i', [0, 100, 200, 300, 3, 4, 5, 6, 7, 8, 9])
+array('i', [7, 100, 7, 300, 7, 4, 7, 6, 7, 8, 7])
+array('i', [100, 7, 7, 4, 6, 7, 7])
+array('i', [100, 4, 6, 7, 7])
+ValueError attempt to assign array of size 1 to extended slice of size 3
+TypeError can only assign array (not "list") to array slice
+TypeError bad argument type for built-in operation
+TypeError array indices must be integers
+IndexError array index out of range
+IndexError array assignment index out of range
+TypeError can only append array (not "list") to array
+TypeError bad argument type for built-in operation
+TypeError can't multiply sequence by non-int of type 'str'
+IndexError pop index out of range
+IndexError pop from empty array
+ValueError array.index(x): x not in array
+ValueError array.remove(x): x not in array
+TypeError arg must be list
+ValueError bytes length not a multiple of item size
+ValueError tounicode() may only be called on unicode type arrays ('u' or 'w')
+ValueError fromunicode() may only be called on unicode type arrays ('u' or 'w')
+ValueError bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, e, f, d, Zf or Zd)
+TypeError cannot use a str to initialize an array with typecode 'i'
+TypeError cannot use a unicode array to initialize an array with typecode 'i'
+TypeError array() takes at least 1 argument (0 given)
+TypeError array() takes at most 2 arguments (3 given)
+TypeError array.array() takes no keyword arguments
+TypeError can only extend with array of same kind
+ValueError bytes length not a multiple of item size
+AttributeError 'array.array' object has no attribute 'color' and no __dict__ for setting new attributes
+AttributeError attribute 'typecode' of 'array.array' objects is not writable
+OverflowError float too large to pack with e format
+array('i', [100, 4, 6, 7, 7])
+array('h', [5, 1, 4, 8, 9, 2, 6, 6, 7, 0]) 2 7 8 True False 1 -3
+array('h', [0, 7, 6, 2, 9, 8, 4, 1, 5]) 9 [0, 7, 6, 2, 9, 8, 4, 1, 5] [5, 1, 4, 8, 9, 2, 6, 7, 0]
+36 array('b', [1, 1, 1]) True True True False
+True False
+000000070006000200090008000400010005
+3f800000400000004040000000000000
+array('h') 0
+array('w', 'héllo €') héllo € é 68000000e9000000
+array('w', 'héllo €!') 4 array('u', 'ab')
+ValueError chr() arg not in range(0x110000)
+array('d', [1.5, -2.25, 1e+100]) True array('d', [1.5, -2.25, 1e+100]) array('d', [1.5, -2.25, 1e+100])
+EOFError read() didn't return enough bytes array('d', [1.5, -2.25, 1e+100, 0.0])
+array('e', [1.0, 65504.0, 0.0999755859375]) array('f', [0.10000000149011612, inf]) array('Zd', [1j, (2+0j)])
+i 4 12 [1, 2, 3] 2 010000000200000003000000
+array('i', [1, 50, 3]) bytearray(b'\x01\x00\x00\x002\x00\x00\x00\x03\x00\x00\x00') b'\x01\x02'
+12 array('i', [9, 8, 7])
+Zf 8 [(1+2j)] w 4 b'a\x00\x00\x00'
+NotImplementedError memoryview: format w not supported
+(<class 'array.array'>, ('i', [1]), None) (<built-in function _array_reconstructor>, (<class 'array.array'>, 'i', 8, b'\x01\x00\x00\x00'), None)
+array('q', [7])
+array('d', [1.875])
+TypeError list is not a subtype of array.array
+ValueError second argument must be a valid type code
+ValueError third argument must be a valid machine format code.
+TypeError fourth argument should be bytes, not str
+ValueError string length not a multiple of item size
+Sub Sub('i', [1, 2]) red Sub('i', [1, 2]) array array
+arrayiterator [2, 3] 1
+[1, 2, 3] []
+array.array[int] True
+array('q', [4611686018427387904]) True
+--- exit 0

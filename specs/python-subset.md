@@ -401,9 +401,8 @@ Golden tests (`tests/cases/*.py`) and differential fuzzers
 
 - `__del__` is never called, and `gc` collects nothing (deviation 34). Weak
   references never expire (deviation 18).
-- The buffer protocol covers `bytes`, `bytearray`, `memoryview`, `mmap`
-  and classes with `__buffer__` (PEP 688); there is no `array` (section 4
-  of the plan, C-library-sized work). An exporter's `__release_buffer__`
+- The buffer protocol covers `bytes`, `bytearray`, `memoryview`, `mmap`,
+  `array` and classes with `__buffer__` (PEP 688). An exporter's `__release_buffer__`
   runs when its memoryview is released (`release()`, `with`) or after a
   copy (`bytes(obj)`), not when an unreleased memoryview is garbage
   (nothing is freed, deviation 34).
@@ -587,6 +586,7 @@ own `json` package (library on disk) runs over it unmodified; importing
 | `termios` | `tcgetattr`, `tcsetattr`, `tcsendbreak`, `tcdrain`, `tcflush`, `tcflow`, `tcgetwinsize`, `tcsetwinsize`, `error` and Darwin's constants; CPython's `tty`, `pty` and `getpass` run on it unmodified | |
 | `mmap` | `mmap` over files and anonymous memory: `read`, `write`, `find`, `rfind`, `seek`, `readline`, `move`, `flush`, `madvise`, slices, `ACCESS_*`, `trackfd`, and Darwin's constants | Deviation 39. |
 | `syslog` | `openlog`, `syslog`, `closelog`, `setlogmask`, `LOG_MASK`, `LOG_UPTO`, the constants | |
+| `array` | CPython 3.15's `array` module (`lib/array.py`): every typecode (`'Zf'` and `'Zd'` included) with the C module's conversions, errors and machine sizes (`'l'` and `'L'` are 8 bytes, `'u'` is a 4-byte `wchar_t`), slices, `byteswap`, bytes, files, unicode, pickling through `_array_reconstructor` (every machine format), iterators, `typecodes`, and the buffer: `memoryview(a)` is a live view, so `readinto()` and writes through it change the array. memoryview takes the formats `'w'`, `'Zf'` and `'Zd'` of array's buffers | Deviation 39 (no `BufferError` when resizing an exporting array). An `array.array` instance has a `__dict__` holding its storage, and the unhashable-type message names it `array`, not `array.array`. |
 | `zlib` | Every function and constant of CPython 3.15's `zlib` over the system's libz (`src/zlibnative.loup`): `compress`, `decompress`, `compressobj` and `decompressobj` with every option (`zdict`, raw, zlib and gzip containers, `max_length`, `unused_data`, `unconsumed_tail`, `copy`), `_ZlibDecompressor`, `crc32`, `adler32` and their `_combine` functions, with the C module's errors. The output is CPython's, byte for byte, when both use the same zlib (1.2.12 on macOS). CPython's `gzip`, `zipfile`, `tarfile` and the `zlib_codec` run on it | Not under `loup run` (importing it raises `ImportError`, as on a CPython built without zlib). |
 | `readline` | The history (`add_history`, `get_history_item`, `remove_history_item`, `replace_history_item`, `read_history_file` and `write_history_file` in libedit's format, `set_history_length`), the completer and its delimiters, the hooks, `backend` (`'editline'`) | Deviation 39. |
 | `_imp` | What importlib and `test.support` call: the import lock (a no-op: a thread importing a module another thread is importing waits for it, per module, deviation 19), `is_builtin`, `create_builtin`, `source_hash` (SipHash-1-3, as CPython's), `check_hash_based_pycs`, the frozen-module calls (there are none), `extension_suffixes` (`[]`) | |
@@ -937,9 +937,9 @@ give the details.
 39. `mmap`, `memoryview` and `readline`. A `memoryview` (or another
     buffer) of an `mmap` holds a copy of its bytes: writing through it does
     not change the mapping. Because loup-python frees no object (deviation
-    34), a `memoryview` never pins its object: resizing a `bytearray` or
-    `io.BytesIO` with live views, or closing an `mmap`, never raises
-    `BufferError`. `memoryview.cast` takes the native single-character
+    34), a `memoryview` never pins its object: resizing a `bytearray`, an
+    `array` or `io.BytesIO` with live views, or closing an `mmap`, never
+    raises `BufferError`. `memoryview.cast` takes the native single-character
     formats; a multi-dimensional view supports `tolist`, `tobytes`, `hex`,
     `==` and indexing by a tuple, as in CPython, but not item assignment. `readline` is loup-python's own module without libedit:
     `input()` reads a plain line, with no editing, completion or

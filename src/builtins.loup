@@ -3337,6 +3337,12 @@ pub class Builtins : TypeMethods {
     ## The size of a native struct format memoryview.cast accepts, or 0.
     pub safe modifier func viewFormatSize(fmt: string): int {
         let f = if (fmt.startsWith("@")) { fmt.slice(1) } else { fmt };
+        # The formats of array's buffers beyond struct's single characters:
+        # Py_UCS4 ('w', for the 'u' and 'w' arrays) and the complex 'Zf'
+        # and 'Zd' (lib/array.py).
+        if (f == "w") { return 4; }
+        if (f == "Zf") { return 8; }
+        if (f == "Zd") { return 16; }
         if (f.len() != 1) {
             return 0;
         }
@@ -3361,8 +3367,25 @@ pub class Builtins : TypeMethods {
         if (count == 0) {
             return [];
         }
+        if (fmt == "w") {
+            this.raiseErr("NotImplementedError", "memoryview: format w not supported");
+            return [];
+        }
         let unpack = this.getAttr(this.importModuleValue("struct"), "unpack");
-        return this.toList(this.callValue(unpack, [Value.VStr(s_ = intText(count) + fmt), Value.VBytes(b_ = raw)], {}));
+        let sfmt = this.structFormat(fmt);
+        return this.toList(this.callValue(unpack, [Value.VStr(s_ = intText(count) + sfmt), Value.VBytes(b_ = raw)], {}));
+    }
+
+    ## The struct format of a view format: struct names the complex formats
+    ## 'Zf' and 'Zd' 'F' and 'D'.
+    pub func structFormat(fmt: string): string {
+        if (fmt == "Zf") {
+            return "F";
+        }
+        if (fmt == "Zd") {
+            return "D";
+        }
+        return fmt;
     }
 
     ## items as nested lists of the given shape.
@@ -3404,7 +3427,10 @@ pub class Builtins : TypeMethods {
             return this.typeError("memoryview: casts are restricted to C-contiguous views");
         }
         let newSize = this.viewFormatSize(fmt0);
-        if (newSize == 0) {
+        # CPython cannot cast to 'w'; lib/array.py makes its views of 'u' and
+        # 'w' arrays that way, with the private keyword _loup_wide.
+        let wideOk = vget(kwargs, "_loup_wide") != None;
+        if (newSize == 0 or ((fmt0 == "w" or fmt0 == "@w") and !wideOk)) {
             return this.raiseErr("ValueError", "memoryview: destination format must be a native single character format prefixed with an optional '@'");
         }
         let fmt = if (fmt0.startsWith("@")) { fmt0.slice(1) } else { fmt0 };
@@ -3573,12 +3599,16 @@ pub class Builtins : TypeMethods {
                     values.push(args[1]);
                 },
             }
+            if (fmt == "w") {
+                return Some(this.raiseErr("NotImplementedError", "memoryview: format w not supported"));
+            }
             let pack = this.getAttr(this.importModuleValue("struct"), "pack");
+            let sfmt = this.structFormat(fmt);
             var j = 0;
             while (j < positions.len()) {
                 var packed = "";
                 try {
-                    match this.callValue(pack, [Value.VStr(s_ = fmt), values[j]], {}) {
+                    match this.callValue(pack, [Value.VStr(s_ = sfmt), values[j]], {}) {
                         VBytes(pb) => { packed = pb; },
                         _ => {},
                     }

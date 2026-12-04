@@ -379,7 +379,9 @@ Unlocks 32 modules (173 cumulative): `asyncio` (also needs `ssl`), `ssl`,
     `_md5`, `_sha1`, `_sha2`, `_sha3` and `_blake2` builtins);
   - SQLite, expat, ncurses, dbm;
   - libffi, for `_ctypes`.
-- **Loup:** `array`, `_csv`, `_multibytecodec` and the CJK codecs.
+- **Loup:** `array`, `_csv`, `_multibytecodec` and the CJK codecs (`array`
+  done 2026-12-04 in Python, `lib/array.py`, a port of arraymodule.c over
+  `struct`, its buffer a live view of a `bytearray`).
 - **Fallbacks:** `_zoneinfo`, `_elementtree`.
 
 Exit: the modules marked 4 import; CPython's tests pass for `zlib`,
