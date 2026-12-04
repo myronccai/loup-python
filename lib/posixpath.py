@@ -4,13 +4,19 @@
 """
 
 import _os
+import sys
 
 __all__ = ["normcase", "isabs", "join", "splitdrive", "splitroot", "split", "splitext",
            "basename", "dirname", "commonprefix", "getsize", "exists", "lexists",
            "isdir", "isfile", "islink", "ismount", "expanduser", "expandvars",
            "normpath", "abspath", "realpath", "relpath", "commonpath", "samestat", "sep",
            "curdir", "pardir", "extsep", "altsep", "pathsep", "defpath", "devnull",
-           "ALL_BUT_LAST", "ALLOW_MISSING"]
+           "ALL_BUT_LAST", "ALLOW_MISSING", "getatime", "getctime", "getmtime",
+           "isdevdrive", "isjunction", "samefile", "sameopenfile",
+           "supports_unicode_filenames"]
+
+# True on macOS, as in CPython (its file systems store Unicode names).
+supports_unicode_filenames = sys.platform == "darwin"
 
 curdir = "."
 pardir = ".."
@@ -299,12 +305,66 @@ def ismount(path: str) -> bool:
 
 def getsize(filename: str) -> int:
     """
-        Size of a file in bytes.
+        Size of a file in bytes, from os.stat (natively a stat call, so a
+        file of any size; under loup run the file's bytes are counted).
 
-        :raises: FileNotFoundError
+        :raises: OSError
     """
-    result = _os.getsize(_text(path=filename))
+    if not _os.native():
+        result = _os.getsize(_text(path=filename))
+        return result
+    import os
+    result = os.stat(filename).st_size
     return result
+
+
+def getmtime(filename: str) -> float:
+    """
+        The last modification time of a file, from os.stat.
+
+        :raises: OSError
+    """
+    import os
+    result = os.stat(filename).st_mtime
+    return result
+
+
+def getatime(filename: str) -> float:
+    """
+        The last access time of a file, from os.stat.
+
+        :raises: OSError
+    """
+    import os
+    result = os.stat(filename).st_atime
+    return result
+
+
+def getctime(filename: str) -> float:
+    """
+        The metadata change time of a file, from os.stat.
+
+        :raises: OSError
+    """
+    import os
+    result = os.stat(filename).st_ctime
+    return result
+
+
+def isjunction(path: object) -> bool:
+    """
+        Always False: junctions are a Windows thing (genericpath's).
+    """
+    _fspath(path=path)
+    return False
+
+
+def isdevdrive(path: object) -> bool:
+    """
+        Always False: dev drives are a Windows thing (genericpath's).
+    """
+    _fspath(path=path)
+    return False
 
 
 def expanduser(path: str) -> str:
@@ -660,7 +720,30 @@ def samestat(s1: object, s2: object) -> bool:
 
 def samefile(f1: str, f2: str) -> bool:
     """
-        True when both paths name the same file (compared by absolute path).
+        True when both paths name the same file: the same device and inode
+        natively; under loup run, which has no inodes, the same absolute
+        path.
+
+        :raises: OSError
     """
-    result = abspath(path=f1) == abspath(path=f2)
+    if not _os.native():
+        result = abspath(path=f1) == abspath(path=f2)
+        return result
+    import os
+    s1 = os.stat(f1)
+    s2 = os.stat(f2)
+    result = samestat(s1=s1, s2=s2)
+    return result
+
+
+def sameopenfile(fp1: int, fp2: int) -> bool:
+    """
+        True when two file descriptors refer to the same file.
+
+        :raises: OSError
+    """
+    import os
+    s1 = os.fstat(fp1)
+    s2 = os.fstat(fp2)
+    result = samestat(s1=s1, s2=s2)
     return result

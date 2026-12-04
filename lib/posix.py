@@ -2870,6 +2870,23 @@ def setpriority(which: int, who: int, priority: int) -> None:
     return
 
 
+if _NATIVE and _DARWIN:
+    _COPYFILE_ACL = 1
+    _COPYFILE_STAT = 2
+    _COPYFILE_XATTR = 4
+    _COPYFILE_DATA = 8
+
+    def _fcopyfile(in_fd: int, out_fd: int, flags: int, /) -> None:
+        """Efficiently copy content or metadata of 2 regular file descriptors (macOS)."""
+        source = _index(in_fd)
+        target = _index(out_fd)
+        mode = _index(flags)
+        code, _, _ = _os.ccall("fcopyfile", source, target, mode)
+        if code != 0:
+            raise OSError(code, strerror(code))
+        return
+
+
 def sendfile(out_fd: int, in_fd: int, offset: int, count: int, headers: object = (), trailers: object = (),
              flags: int = 0) -> int:
     """Copy count bytes from file descriptor in_fd to file descriptor out_fd."""

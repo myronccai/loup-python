@@ -629,6 +629,17 @@ pub class PosixExtra {
     safe modifier func callPosix(edits p: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
         var r = CallResult();
         let buf = p.bufFor(256);
+        if (name == "fcopyfile") {
+            # fcopyfile(in_fd, out_fd, flags) (macOS): the kernel copies,
+            # with the GIL released as in CPython.
+            let held = gilRelease();
+            let rc = cFcopyfile(c32(ints[0]), c32(ints[1]), 0, ints[2] as uint32) as int;
+            gilReacquire(held);
+            if (rc < 0) {
+                return failed(p.errno());
+            }
+            return r;
+        }
         if (name == "wait4") {
             let wb = p.callBuf(256);
             let held = gilRelease();
@@ -1229,6 +1240,7 @@ pub class PosixExtra {
 
 @symbol("strlen") extern native "c" func cStrlenX(p: int): int;
 @symbol("malloc") extern native "c" func cMallocX(n: int): int;
+@symbol("fcopyfile") extern native "c" func cFcopyfile(src: int32, dst: int32, state: int, flags: uint32): int32;
 @symbol("__error") extern native "c" func cErrorX(): int;
 @symbol("_NSGetEnviron") extern native "c" func cNSGetEnvironX(): int;
 
