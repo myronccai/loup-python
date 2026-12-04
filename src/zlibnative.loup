@@ -1,0 +1,408 @@
+@mode(host.native)
+
+## The zlib calls behind loup-python's zlib module (lib/zlib.py), reached
+## from Python through _os.ccall(name, *args) as the "zl_" calls
+## (Builtins.osCall). They bind the system's libz through `extern native`
+## and move data in and out of C memory through PosixNative's scratch file
+## (usersguide/loup-notes.md #26).
+##
+## A stream is a z_stream from calloc() (its zalloc, zfree and opaque stay
+## NULL: zlib's own allocator); its address is the handle Python keeps.
+## zl_run feeds one buffer through deflate() or inflate() and collects the
+## output in chunks until the input is used up, the stream ends, an error
+## stops it or the output limit is reached. The Python side turns the
+## return codes into CPython's results and zlib.error messages.
+##
+## The z_stream layout is the LP64 one (Darwin arm64 and Linux x86-64):
+## next_in 0, avail_in 8, total_in 16, next_out 24, avail_out 32, total_out
+## 40, msg 48, ..., 112 bytes in all.
+
+from posixnative import (PosixNative, le32, le64, le64Bytes, pushU32);
+from posixextra import (CallResult);
+
+@symbol("zlibVersion") extern native "z" func zVersion(): int;
+@symbol("deflateInit2_") extern native "z" func zDeflateInit2(strm: int, level: int32, method: int32, wbits: int32,
+    memLevel: int32, strategy: int32, version: int, size: int32): int32;
+@symbol("inflateInit2_") extern native "z" func zInflateInit2(strm: int, wbits: int32, version: int, size: int32): int32;
+@symbol("deflate") extern native "z" func zDeflate(strm: int, flush: int32): int32;
+@symbol("inflate") extern native "z" func zInflate(strm: int, flush: int32): int32;
+@symbol("deflateEnd") extern native "z" func zDeflateEnd(strm: int): int32;
+@symbol("inflateEnd") extern native "z" func zInflateEnd(strm: int): int32;
+@symbol("deflateSetDictionary") extern native "z" func zDeflateSetDictionary(strm: int, dict: int, n: int32): int32;
+@symbol("inflateSetDictionary") extern native "z" func zInflateSetDictionary(strm: int, dict: int, n: int32): int32;
+@symbol("deflateCopy") extern native "z" func zDeflateCopy(dst: int, src: int): int32;
+@symbol("inflateCopy") extern native "z" func zInflateCopy(dst: int, src: int): int32;
+@symbol("crc32") extern native "z" func zCrc32(crc: int, buf: int, n: int32): int;
+@symbol("adler32") extern native "z" func zAdler32(adler: int, buf: int, n: int32): int;
+@symbol("crc32_combine") extern native "z" func zCrc32Combine(a: int, b: int, len2: int): int;
+@symbol("adler32_combine") extern native "z" func zAdler32Combine(a: int, b: int, len2: int): int;
+@symbol("calloc") extern native "c" func zCalloc(n: int, size: int): int;
+@symbol("malloc") extern native "c" func zMalloc(n: int): int;
+@symbol("free") extern native "c" func zFree(p: int): void;
+@symbol("strlen") extern native "c" func zStrlen(p: int): int;
+
+## sizeof(z_stream) and the offsets of the fields this module uses.
+const ZSTREAM_SIZE: int = 112;
+const ZS_NEXT_IN: int = 0;
+const ZS_NEXT_OUT: int = 24;
+const ZS_HEAD: int = 56;
+const ZS_AVAIL_IN: int = 8;
+const ZS_AVAIL_OUT: int = 32;
+const ZS_MSG: int = 48;
+## zlib's return codes this module tests for.
+const Z_OK: int = 0;
+const Z_STREAM_END: int = 1;
+const Z_NEED_DICT: int = 2;
+const Z_BUF_ERROR: int = -5;
+const Z_MEM_ERROR: int = -4;
+## The most bytes one crc32() or adler32() call takes (its length is a
+## C unsigned int).
+const CHECKSUM_STEP: int = 1073741824;
+## The stream kinds: zl_* calls take 0 for a deflate stream, 1 for inflate.
+const KIND_DEFLATE: int = 0;
+
+## A result that is only a return code.
+func code(rc: int): CallResult {
+    let r = CallResult();
+    safe {
+        r.err = rc;
+    }
+    return r;
+}
+
+pub class ZlibNative {
+    new() {}
+
+    ## One "zl_" call: ints and blobs are its arguments in order. The
+    ## result's err is zlib's return code (Z_OK is 0).
+    pub safe modifier func call(pn: PosixNative, name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        var p = pn;
+        if (name == "zl_version") {
+            return this.version(edits: p);
+        }
+        if (name == "zl_deflate_new") {
+            return this.deflateNew(edits: p, ints);
+        }
+        if (name == "zl_inflate_new") {
+            return this.inflateNew(edits: p, ints);
+        }
+        if (name == "zl_set_dict") {
+            return this.setDict(edits: p, ints, blobs);
+        }
+        if (name == "zl_run") {
+            return this.run(edits: p, ints, blobs);
+        }
+        if (name == "zl_end") {
+            return this.end(ints);
+        }
+        if (name == "zl_copy") {
+            return this.copy(ints);
+        }
+        if (name == "zl_crc32" or name == "zl_adler32") {
+            return this.checksum(edits: p, name == "zl_crc32", ints, blobs);
+        }
+        if (name == "zl_crc32_combine") {
+            let r = CallResult();
+            let v = zCrc32Combine(ints[0], ints[1], ints[2]);
+            safe {
+                r.ints.push(v);
+            }
+            return r;
+        }
+        if (name == "zl_adler32_combine") {
+            let r = CallResult();
+            let v = zAdler32Combine(ints[0], ints[1], ints[2]);
+            safe {
+                r.ints.push(v);
+            }
+            return r;
+        }
+        throw ValueError("unknown zlib call: " + name);
+    }
+
+    ## zl_version: blobs [zlibVersion()].
+    safe func version(edits p: PosixNative): CallResult {
+        let ptr = zVersion();
+        let n = zStrlen(ptr);
+        let text = p.read(ptr, n);
+        let r = CallResult();
+        safe {
+            r.blobs.push(text);
+        }
+        return r;
+    }
+
+    ## The text of strm->msg (empty when it is NULL).
+    safe func message(edits p: PosixNative, strm: int): bytes {
+        let head = p.read(strm, ZS_HEAD);
+        let ptr = le64(head, ZS_MSG);
+        if (ptr == 0) {
+            let empty = bytesFromInts([]);
+            return empty;
+        }
+        let n = zStrlen(ptr);
+        let text = p.read(ptr, n);
+        return text;
+    }
+
+    ## A failed init: its return code and message, with the stream freed.
+    safe func initFailed(edits p: PosixNative, strm: int, rc: int): CallResult {
+        let msg = this.message(edits: p, strm);
+        zFree(strm);
+        let r = code(rc);
+        safe {
+            r.blobs.push(msg);
+        }
+        return r;
+    }
+
+    ## zl_deflate_new(level, method, wbits, memLevel, strategy): ints
+    ## [handle], or the return code of deflateInit2() and blobs [msg].
+    safe func deflateNew(edits p: PosixNative, ints: list[int]): CallResult {
+        let level = ints[0];
+        let method = ints[1];
+        let wbits = ints[2];
+        let memLevel = ints[3];
+        let strategy = ints[4];
+        let strm = zCalloc(1, ZSTREAM_SIZE);
+        if (strm == 0) {
+            let oom = code(Z_MEM_ERROR);
+            return oom;
+        }
+        let rc = zDeflateInit2(strm, level as int32, method as int32, wbits as int32, memLevel as int32,
+            strategy as int32, zVersion(), ZSTREAM_SIZE as int32) as int;
+        if (rc != Z_OK) {
+            let failure = this.initFailed(edits: p, strm, rc);
+            return failure;
+        }
+        let r = CallResult();
+        safe {
+            r.ints.push(strm);
+        }
+        return r;
+    }
+
+    ## zl_inflate_new(wbits): ints [handle], or the return code of
+    ## inflateInit2() and blobs [msg].
+    safe func inflateNew(edits p: PosixNative, ints: list[int]): CallResult {
+        let wbits = ints[0];
+        let strm = zCalloc(1, ZSTREAM_SIZE);
+        if (strm == 0) {
+            let oom = code(Z_MEM_ERROR);
+            return oom;
+        }
+        let rc = zInflateInit2(strm, wbits as int32, zVersion(), ZSTREAM_SIZE as int32) as int;
+        if (rc != Z_OK) {
+            let failure = this.initFailed(edits: p, strm, rc);
+            return failure;
+        }
+        let r = CallResult();
+        safe {
+            r.ints.push(strm);
+        }
+        return r;
+    }
+
+    ## A copy of data in memory from malloc (at least one byte), or 0.
+    safe func cCopy(edits p: PosixNative, data: bytes): int {
+        let n = data.length();
+        let mem = zMalloc(if (n < 1) { 1 } else { n });
+        if (mem == 0) {
+            return 0;
+        }
+        if (!p.poke(mem, data)) {
+            zFree(mem);
+            return 0;
+        }
+        return mem;
+    }
+
+    ## zl_set_dict(handle, kind; dict): the return code of
+    ## deflateSetDictionary() or inflateSetDictionary(), and blobs [msg].
+    safe func setDict(edits p: PosixNative, ints: list[int], blobs: list[bytes]): CallResult {
+        let strm = ints[0];
+        let kind = ints[1];
+        let dict = blobs[0];
+        let mem = this.cCopy(edits: p, dict);
+        if (mem == 0) {
+            let oom = code(Z_MEM_ERROR);
+            return oom;
+        }
+        let n = dict.length() as int32;
+        let rc = if (kind == KIND_DEFLATE) {
+            zDeflateSetDictionary(strm, mem, n) as int
+        } else {
+            zInflateSetDictionary(strm, mem, n) as int
+        };
+        zFree(mem);
+        let r = code(rc);
+        if (rc != Z_OK) {
+            let msg = this.message(edits: p, strm);
+            safe {
+                r.blobs.push(msg);
+            }
+        }
+        return r;
+    }
+
+    ## zl_run(handle, kind, flush, limit, chunk; data): runs deflate() or
+    ## inflate() over data with the given flush mode, in output chunks of
+    ## `chunk` bytes, until the input is used and the output pending is
+    ## out (the output buffer is not filled), the stream ends, a call fails
+    ## or `limit` bytes came out (limit < 0: no limit). The result: err the
+    ## last return code (Z_OK when the limit stopped it before a call), ints
+    ## [bytes of data not used], blobs [msg, output pieces...].
+    safe func run(edits p: PosixNative, ints: list[int], blobs: list[bytes]): CallResult {
+        let strm = ints[0];
+        let kind = ints[1];
+        let flush = ints[2];
+        let limit = ints[3];
+        let chunk = ints[4];
+        let data = blobs[0];
+        let inMem = this.cCopy(edits: p, data);
+        let outMem = zMalloc(chunk);
+        if (inMem == 0 or outMem == 0) {
+            if (inMem != 0) {
+                zFree(inMem);
+            }
+            if (outMem != 0) {
+                zFree(outMem);
+            }
+            let oom = code(Z_MEM_ERROR);
+            return oom;
+        }
+        var inHead = le64Bytes(inMem);
+        pushU32(edits: inHead, data.length());
+        pushU32(edits: inHead, 0);
+        let okIn = p.poke(strm + ZS_NEXT_IN, bytesFromInts(inHead));
+        var pieces: list[bytes] = [];
+        var produced = 0;
+        var rc = Z_OK;
+        var availIn = data.length();
+        var head = bytesFromInts([]);
+        while (true) {
+            var room = chunk;
+            if (limit >= 0 and limit - produced < room) {
+                room = limit - produced;
+            }
+            if (room <= 0) {
+                break;
+            }
+            var outHead = le64Bytes(outMem);
+            pushU32(edits: outHead, room);
+            pushU32(edits: outHead, 0);
+            let okOut = p.poke(strm + ZS_NEXT_OUT, bytesFromInts(outHead));
+            rc = if (kind == KIND_DEFLATE) {
+                zDeflate(strm, flush as int32) as int
+            } else {
+                zInflate(strm, flush as int32) as int
+            };
+            head = p.read(strm, ZS_HEAD);
+            availIn = le32(head, ZS_AVAIL_IN);
+            let availOut = le32(head, ZS_AVAIL_OUT);
+            let got = room - availOut;
+            if (got > 0) {
+                pieces.push(p.read(outMem, got));
+                produced += got;
+            }
+            # As in CPython's loops: Z_BUF_ERROR with the output buffer full
+            # (inflate() with Z_FINISH) goes on; with room left it means no
+            # progress was possible.
+            if (rc != Z_OK and rc != Z_BUF_ERROR) {
+                break;
+            }
+            if (availOut != 0) {
+                break;
+            }
+        }
+        zFree(inMem);
+        zFree(outMem);
+        var msg = bytesFromInts([]);
+        if (rc != Z_OK and rc != Z_STREAM_END and rc != Z_NEED_DICT) {
+            msg = this.message(edits: p, strm);
+        }
+        let r = code(rc);
+        safe {
+            r.ints.push(availIn);
+            r.blobs.push(msg);
+            for (piece in pieces) {
+                r.blobs.push(piece);
+            }
+        }
+        return r;
+    }
+
+    ## zl_end(handle, kind): deflateEnd() or inflateEnd(); the return code.
+    ## The z_stream itself stays allocated, so a later call on the ended
+    ## stream fails with Z_STREAM_ERROR as it does in CPython.
+    safe func end(ints: list[int]): CallResult {
+        let strm = ints[0];
+        let kind = ints[1];
+        let rc = if (kind == KIND_DEFLATE) {
+            zDeflateEnd(strm) as int
+        } else {
+            zInflateEnd(strm) as int
+        };
+        let r = code(rc);
+        return r;
+    }
+
+    ## zl_copy(handle, kind): ints [a new stream in the same state], or the
+    ## return code of deflateCopy() or inflateCopy().
+    safe func copy(ints: list[int]): CallResult {
+        let strm = ints[0];
+        let kind = ints[1];
+        let dst = zCalloc(1, ZSTREAM_SIZE);
+        if (dst == 0) {
+            let oom = code(Z_MEM_ERROR);
+            return oom;
+        }
+        let rc = if (kind == KIND_DEFLATE) {
+            zDeflateCopy(dst, strm) as int
+        } else {
+            zInflateCopy(dst, strm) as int
+        };
+        if (rc != Z_OK) {
+            zFree(dst);
+            let failure = code(rc);
+            return failure;
+        }
+        let r = CallResult();
+        safe {
+            r.ints.push(dst);
+        }
+        return r;
+    }
+
+    ## zl_crc32(value; data) and zl_adler32(value; data): ints [the
+    ## checksum of data, starting from value].
+    safe func checksum(edits p: PosixNative, crc: bool, ints: list[int], blobs: list[bytes]): CallResult {
+        let data = blobs[0];
+        var value = ints[0];
+        let mem = this.cCopy(edits: p, data);
+        if (mem == 0) {
+            let oom = code(Z_MEM_ERROR);
+            return oom;
+        }
+        var at = 0;
+        let n = data.length();
+        while (at < n) {
+            var step = n - at;
+            if (step > CHECKSUM_STEP) {
+                step = CHECKSUM_STEP;
+            }
+            value = if (crc) {
+                zCrc32(value, mem + at, step as int32)
+            } else {
+                zAdler32(value, mem + at, step as int32)
+            };
+            at += step;
+        }
+        zFree(mem);
+        let r = CallResult();
+        safe {
+            r.ints.push(value);
+        }
+        return r;
+    }
+}

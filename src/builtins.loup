@@ -42,7 +42,8 @@ from system.text import (parseFloat, toBytes);
 from io.fs import (appendText, isFile, isDir, listDir, remove, createDir, removeDir, rename, readBytes);
 from pylib import (libSource);
 from posixnative import (PosixNative, SIG_BUDGET);
-from posixextra import (PosixExtra);
+from posixextra import (PosixExtra, CallResult);
+from zlibnative import (ZlibNative);
 from values import (IT_LIST, IT_CALLABLE, IT_DONE, IT_LONGRANGE, PyFuncCode, PyCell, BK_CELL);
 from gil import (GilBox, gilActive, gilCheck, gilIsMain, gilRelease, gilReacquire, gilSetSwitchNs);
 from pythread import (PyThreadState);
@@ -164,6 +165,8 @@ pub class Builtins : TypeMethods {
     pub var sigBudget: int = 0;
     ## The C library calls behind _os.ccall (posixextra.loup).
     pub var px: PosixExtra = PosixExtra();
+    ## The zlib calls behind lib/zlib.py (_os.ccall's "zl_" calls).
+    pub var zl: ZlibNative = ZlibNative();
     ## The hooks sys.addaudithook added, which sys.audit calls.
     pub var auditHooks: list[Value] = [];
     ## Loup extension modules (extapi.loup): every registered function,
@@ -9670,6 +9673,20 @@ pub class Builtins : TypeMethods {
         return this.raiseErr("AttributeError", i"module 'os' has no attribute '{$ fname $}'");
     }
 
+    ## A "zl_" call of _os.ccall (zlibnative.loup): Z_VERSION_ERROR (-6)
+    ## under `loup run`, which cannot call libz.
+    pub safe modifier func zlibCall(name: string, ints: list[int], blobs: list[bytes]): CallResult {
+        if (!this.pn.available()) {
+            let none = CallResult();
+            safe {
+                none.err = -6;
+            }
+            return none;
+        }
+        let r = this.zl.call(this.pn, name, ints, blobs);
+        return r;
+    }
+
     ## _os.ccall(name, *args): a call of PosixExtra (posixextra.loup), for
     ## pwd, grp, termios, mmap, syslog and the rest of posix. The int and
     ## the bytes (or str) arguments go in two lists, each in order; the
@@ -9694,7 +9711,11 @@ pub class Builtins : TypeMethods {
             }
             i += 1;
         }
-        let r = this.px.call(this.pn, name, ints, blobs);
+        let r = if (name.startsWith("zl_")) {
+            this.zlibCall(name, ints, blobs)
+        } else {
+            this.px.call(this.pn, name, ints, blobs)
+        };
         var iv: list[Value] = [];
         for (n in r.ints) {
             iv.push(Value.VInt(i_ = n));

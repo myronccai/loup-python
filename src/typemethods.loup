@@ -29,7 +29,7 @@ from strutil import (strRepr, asciiRepr, asciiEscape, codeOf, charOf, isSpaceCha
     rsplitWhitespace, splitSep, rsplitSep, stripChars, titleCase, capitalizeStr,
     swapCase, countSub, findFrom, rfind, expandTabs, splitLines, MAX_INT, findSub);
 from bigint import (floatToHex, floatFromHex, bigFromInt, bigToIntOpt, bigToBase, bigAbs, floatParts,
-    bigFromFloat, bigCmp, bigMul, bigPow, bigDivmod);
+    bigFromFloat, bigCmp, bigMul, bigPow, bigDivmod, magToBytesLE, magFromBytesLE, bigNorm);
 from core.math import (floor, ceil, trunc);
 import unicodedb as udb;
 
@@ -1662,13 +1662,24 @@ pub class TypeMethods : PyRuntime {
         } else if (this.truthy(this.richCompare(CMP_GE, v, span))) {
             return this.raiseErr("OverflowError", "int too big to convert");
         }
+        # x is now in [0, 256**length): its bytes, from its limbs (a shift
+        # per byte made this quadratic in big ints).
         var little: list[int] = [];
-        var k = 0;
-        while (k < length) {
-            let b = this.binop(OP_BITAND, x, Value.VInt(i_ = 255));
-            little.push(this.toIndex(b));
-            x = this.binop(OP_RSHIFT, x, Value.VInt(i_ = 8));
-            k += 1;
+        match x {
+            VBig(big) => { little = magToBytesLE(big.limbs); },
+            _ => {
+                var small = this.toIndex(x);
+                while (small > 0) {
+                    little.push(small & 255);
+                    small = small >> 8;
+                }
+            },
+        }
+        while (little.len() > length) {
+            little.pop();
+        }
+        while (little.len() < length) {
+            little.push(0);
         }
         var out: list[int] = [];
         if (order == "little") {
@@ -1707,14 +1718,18 @@ pub class TypeMethods : PyRuntime {
                 }
             },
         }
-        var acc = Value.VInt(i_ = 0);
         let n = bs.len();
-        var i = 0;
-        while (i < n) {
-            let b = if (order == "big") { bs[i] } else { bs[n - 1 - i] };
-            acc = this.binop(OP_ADD, this.binop(OP_LSHIFT, acc, Value.VInt(i_ = 8)), Value.VInt(i_ = b));
-            i += 1;
+        var little: list[int] = [];
+        if (order == "little") {
+            little = bs;
+        } else {
+            var i = n - 1;
+            while (i >= 0) {
+                little.push(bs[i]);
+                i -= 1;
+            }
         }
+        var acc = this.bigValue(bigNorm(1, magFromBytesLE(little)));
         if (signed and n > 0) {
             let top = if (order == "big") { bs[0] } else { bs[n - 1] };
             if (top >= 128) {

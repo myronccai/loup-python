@@ -1,0 +1,29 @@
+1.2.12 20037614 371748311 871334697
+441 789cedcf57430d000080d14a45c34e8a 2042974237
+0 24811 1045847174
+1 534 1020012139
+9 441 3787092531
+True
+1f8b08 True True
+True
+452 24993435
+100 381 False
+True True b'EXTRA' b''
+432 True
+E Error 2 while decompressing data
+E Error -3 while decompressing data: incorrect header check
+E Error -5 while decompressing data: incomplete or truncated stream
+E Error -5 while decompressing data: incomplete or truncated stream
+E Bad compression level
+V Invalid initialization option
+T a bytes-like object is required, not 'str'
+True
+E Error -2 while compressing data: inconsistent stream state
+True
+V Inconsistent stream state
+1000 False False
+24800 False True b'junk'
+EOF End of stream already reached
+True True
+--- exit 1
+AttributeError: module 'zlib' has no attribute 'Compress'. Did you mean '.compress' instead of '.Compress'?

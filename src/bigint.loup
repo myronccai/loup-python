@@ -472,22 +472,99 @@ pub func bigIsOdd(a: BigInt): bool {
     return a.limbs[0] % 2 == 1;
 }
 
-## Digits of |a| in base 2, 8 or 16.
+## The little-endian bytes of a magnitude (base 10^9 limbs), with no
+## more trailing zero bytes than the last 24-bit group leaves: repeated
+## division of the limbs by 2^24 in native ints, quadratic in the limbs but
+## with a small constant (int.to_bytes, hex(), bin() and oct()).
+pub func magToBytesLE(limbs: list[int]): list[int] {
+    var work = limbs;
+    var top = work.len();
+    var out: list[int] = [];
+    while (top > 0) {
+        var rem = 0;
+        var i = top - 1;
+        while (i >= 0) {
+            let cur = rem * BASE + work[i];
+            work[i] = cur / 16777216;
+            rem = cur % 16777216;
+            i -= 1;
+        }
+        out.push(rem & 255);
+        out.push((rem >> 8) & 255);
+        out.push((rem >> 16) & 255);
+        while (top > 0 and work[top - 1] == 0) {
+            top -= 1;
+        }
+    }
+    return out;
+}
+
+## The magnitude (base 10^9 limbs) of little-endian bytes: Horner's rule
+## over 24-bit groups from the most significant end (int.from_bytes).
+pub func magFromBytesLE(bs: list[int]): list[int] {
+    var mag: list[int] = [];
+    let n = bs.len();
+    var hi = n;
+    let first = n % 3;
+    while (hi > 0) {
+        let size = if (hi == n and first != 0) { first } else { 3 };
+        let lo = hi - size;
+        var group = 0;
+        var k = hi - 1;
+        while (k >= lo) {
+            group = group * 256 + bs[k];
+            k -= 1;
+        }
+        var carry = group;
+        var j = 0;
+        let count = mag.len();
+        while (j < count) {
+            let cur = mag[j] * 16777216 + carry;
+            mag[j] = cur % BASE;
+            carry = cur / BASE;
+            j += 1;
+        }
+        while (carry > 0) {
+            mag.push(carry % BASE);
+            carry = carry / BASE;
+        }
+        hi = lo;
+    }
+    let result = trimMag(mag);
+    return result;
+}
+
+## Digits of |a| in base 2, 8 or 16, read from its bytes.
 pub func bigToBase(a: BigInt, base: int): string {
     if (a.sign == 0) {
         return "0";
     }
     let alphabet = "0123456789abcdef";
+    let bits = if (base == 2) { 1 } else if (base == 8) { 3 } else { 4 };
+    let mask = base - 1;
+    let bs = magToBytesLE(a.limbs);
     var out: list[string] = [];
-    var mag = a.limbs;
-    while (mag.len() > 0) {
-        let (q, r) = divmodMag(mag, [base]);
-        let d = if (r.len() == 0) { 0 } else { r[0] };
-        out.push(alphabet.slice(d, d + 1));
-        mag = q;
+    var acc = 0;
+    var have = 0;
+    for (b in bs) {
+        acc = acc + (b << have);
+        have += 8;
+        while (have >= bits) {
+            let d = acc & mask;
+            out.push(alphabet.slice(d, d + 1));
+            acc = acc >> bits;
+            have -= bits;
+        }
     }
-    let rev = reversedStrings(out);
-    return rev.join("");
+    if (have > 0) {
+        out.push(alphabet.slice(acc, acc + 1));
+    }
+    var n = out.len();
+    while (n > 1 and out[n - 1] == "0") {
+        n -= 1;
+    }
+    let digits = reversedStrings(out.slice(0, n));
+    return digits.join("");
 }
 
 ## Splits a finite float f > 0 into (m, e) with f == m * 2^e exactly and m < 2^53.

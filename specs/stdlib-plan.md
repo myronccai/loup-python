@@ -371,7 +371,10 @@ Unlocks 32 modules (173 cumulative): `asyncio` (also needs `ssl`), `ssl`,
 `ftplib`, `poplib`, `plistlib`, `venv` and `ensurepip`.
 
 - **Bound through `extern native`:**
-  - zlib, libbz2, liblzma, libzstd;
+  - zlib, libbz2, liblzma, libzstd (zlib done 2026-12-04:
+    `src/zlibnative.loup` binds the system's libz, moving data through
+    PosixNative's scratch file, and `lib/zlib.py` keeps CPython's loops
+    and errors, with output identical to CPython's);
   - OpenSSL, for `_ssl`, `_hashlib` and `_hmac` (or HACL* for the
     `_md5`, `_sha1`, `_sha2`, `_sha3` and `_blake2` builtins);
   - SQLite, expat, ncurses, dbm;
