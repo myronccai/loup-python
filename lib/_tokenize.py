@@ -25,6 +25,10 @@ _INDENT = 5
 _DEDENT = 6
 _OP = 55
 _ENDMARKER = 0
+# FSTRING_START, FSTRING_MIDDLE and FSTRING_END are 59, 60 and 61, the
+# TSTRING ones 62, 63 and 64: a frame keeps the START number.
+_FSTRING_START = 59
+_TSTRING_START = 62
 
 
 def _group(*choices):
@@ -56,7 +60,9 @@ def _all_string_prefixes():
 
 _Whitespace = r'[ \f\t]*'
 _Comment = r'#[^\r\n]*'
-_Name = r'\w+'
+# CPython's tokenizer reads any non-ASCII character as part of a name (a
+# combining accent included; the parser checks identifiers later).
+_Name = r'(?:\w|[^\x00-\x7f])+'
 
 _Hexnumber = r'0[xX](?:_?[0-9a-fA-F])+'
 _Binnumber = r'0[bB](?:_?[01])+'
@@ -116,6 +122,11 @@ for _t in _all_string_prefixes():
         _triple_quoted.add(_u)
 del _t, _u
 
+# The start of an f-string or a t-string (PEP 701, PEP 750): its prefix
+# and opening quotes.
+_FStringStart = r'([rRfFtTbBuU]{1,2})(\'\'\'|"""|\'|")'
+_FSTRING_PREFIXES = {'f', 't', 'fr', 'rf', 'tr', 'rt'}
+
 _TABSIZE = 8
 _compiled = {}
 
@@ -153,6 +164,158 @@ def _syntax_error(msg, lineno, offset):
     return error
 
 
+def _in_text(frame):
+    """
+        True when an f-string frame is reading text (its body or a format
+        spec), False when it is inside a replacement field's expression.
+
+        :param frame: The frame.
+
+        :returns: Whether it reads text.
+    """
+    modes = frame["modes"]
+    if len(modes) == 0:
+        return True
+    result = modes[-1][0] == "spec"
+    return result
+
+
+def _add_text(frame, text, line, lnum, col):
+    """
+        Adds text to the frame's pending FSTRING_MIDDLE, which starts at
+        the first text added.
+
+        :param frame: The frame.
+        :param text: The text.
+        :param line: The current line.
+        :param lnum: Its number.
+        :param col: The text's column.
+    """
+    if frame["tstart"] is None:
+        frame["tstart"] = (lnum, col)
+        frame["tlines"] = line
+    frame["text"] += text
+    return
+
+
+def _middle(frame, line, lnum, col, force):
+    """
+        The pending FSTRING_MIDDLE (or TSTRING_MIDDLE) token, ending at
+        col, or None when it is empty and not forced (CPython gives an
+        empty one only before the closing brace of a format spec). Its line
+        is every line it spans.
+
+        :param frame: The frame.
+        :param line: The current line.
+        :param lnum: Its number.
+        :param col: The end column.
+        :param force: Whether an empty one is given.
+
+        :returns: The token or None.
+    """
+    text = frame["text"]
+    start = frame["tstart"]
+    token_line = frame["tlines"]
+    frame["text"] = ""
+    frame["tstart"] = None
+    frame["tlines"] = ""
+    if start is None:
+        if not force:
+            return None
+        start = (lnum, col)
+        token_line = line
+    token = (frame["base"] + 1, text, start, (lnum, col), token_line)
+    return token
+
+
+def _scan_text(frame, line, pos, lnum):
+    """
+        Reads an f-string's text (its body, or a format spec) from pos,
+        yielding its tokens, until a replacement field opens, a format
+        spec's field closes, the string ends or the line does.
+
+        :param frame: The frame.
+        :param line: The line.
+        :param pos: Where to start.
+        :param lnum: The line's number.
+
+        :returns: (the position after, "field", "close", "end" or "eol").
+        :raises: SyntaxError
+    """
+    quote = frame["quote"]
+    raw = frame["raw"]
+    spec = len(frame["modes"]) > 0
+    letter = "f" if frame["base"] == _FSTRING_START else "t"
+    n = len(line)
+    i = pos
+    while i < n:
+        ch = line[i]
+        if line.startswith(quote, i):
+            if spec:
+                raise _syntax_error(f"{letter}-string: expecting '}}'", lnum, i + 1)
+            token = _middle(frame, line, lnum, i, False)
+            if token is not None:
+                yield token
+            yield (frame["base"] + 2, quote, (lnum, i), (lnum, i + len(quote)), line)
+            return i + len(quote), "end"
+        if ch == "\\":
+            following = line[i + 1:i + 2]
+            if not raw and following == "N" and line[i + 2:i + 3] == "{":
+                # A named escape, \N{...}: its braces are not a field.
+                close = line.find("}", i + 3)
+                if close < 0:
+                    close = n - 1
+                _add_text(frame, line[i:close + 1], line, lnum, i)
+                i = close + 1
+                token = _middle(frame, line, lnum, i, False)
+                if token is not None:
+                    yield token
+                continue
+            if following in ("{", "}", ""):
+                _add_text(frame, ch, line, lnum, i)
+                i += 1
+                continue
+            # An escape, a backslash-newline included.
+            _add_text(frame, line[i:i + 2], line, lnum, i)
+            i += 2
+            continue
+        if ch in "\r\n":
+            if len(quote) == 1:
+                start_line, start_col = frame["start"]
+                raise _syntax_error(f"unterminated {letter}-string literal (detected at line {lnum})",
+                                    start_line, start_col + 1)
+            _add_text(frame, line[i:], line, lnum, i)
+            i = n
+            break
+        if ch == "{":
+            if not spec and line[i + 1:i + 2] == "{":
+                _add_text(frame, "{", line, lnum, i)
+                yield _middle(frame, line, lnum, i + 1, True)
+                i += 2
+                continue
+            token = _middle(frame, line, lnum, i, False)
+            if token is not None:
+                yield token
+            yield (_OP, "{", (lnum, i), (lnum, i + 1), line)
+            frame["modes"].append(["expr", 0])
+            return i + 1, "field"
+        if ch == "}":
+            if spec:
+                yield _middle(frame, line, lnum, i, True)
+                yield (_OP, "}", (lnum, i), (lnum, i + 1), line)
+                frame["modes"].pop()
+                return i + 1, "close"
+            if line[i + 1:i + 2] == "}":
+                _add_text(frame, "}", line, lnum, i)
+                yield _middle(frame, line, lnum, i + 1, True)
+                i += 2
+                continue
+            raise _syntax_error(f"{letter}-string: single '}}' is not allowed", lnum, i + 1)
+        _add_text(frame, ch, line, lnum, i)
+        i += 1
+    return i, "eol"
+
+
 def _generate(readline, encoding):
     """
         The tokens of the source readline gives, as 5-tuples (type, string,
@@ -167,6 +330,8 @@ def _generate(readline, encoding):
     indents = [0]
     last_line = ''
     line = ''
+    # The f-strings and t-strings being read, innermost last.
+    fstack = []
     while True:
         try:
             last_line = line
@@ -197,6 +362,19 @@ def _generate(readline, encoding):
                 contstr = contstr + line
                 contline = contline + line
                 continue
+
+        elif len(fstack) > 0 and _in_text(fstack[-1]):
+            # More of an f-string's text (a triple-quoted one, or one
+            # continued with a backslash).
+            frame = fstack[-1]
+            if not line:
+                letter = "f" if frame["base"] == _FSTRING_START else "t"
+                start_line, start_col = frame["start"]
+                raise _syntax_error(f"unterminated triple-quoted {letter}-string literal (detected at line {lnum - 1})",
+                                    start_line, start_col + 1)
+            if frame["tstart"] is not None:
+                frame["tlines"] += line
+            continued = 0
 
         elif parenlev == 0 and not continued:
             if not line:
@@ -240,6 +418,15 @@ def _generate(readline, encoding):
             continued = 0
 
         while pos < maximum:
+            if len(fstack) > 0 and _in_text(fstack[-1]):
+                pos, state = yield from _scan_text(fstack[-1], line, pos, lnum)
+                if state == "field":
+                    parenlev += 1
+                elif state == "close":
+                    parenlev -= 1
+                elif state == "end":
+                    fstack.pop()
+                continue
             pseudomatch = _compile(_PseudoToken).match(line, pos)
             if pseudomatch:
                 start, end = pseudomatch.span(1)
@@ -247,6 +434,37 @@ def _generate(readline, encoding):
                 if start == end:
                     continue
                 token, initial = line[start:end], line[start]
+
+                fstart = _compile(_FStringStart).match(line, start)
+                if fstart is not None and fstart.group(1).lower() in _FSTRING_PREFIXES:
+                    prefix, quote = fstart.group(1), fstart.group(2)
+                    lowered = prefix.lower()
+                    base = _TSTRING_START if "t" in lowered else _FSTRING_START
+                    pos = fstart.end(0)
+                    fstack.append({"base": base, "quote": quote, "raw": "r" in lowered, "modes": [],
+                                   "text": "", "tstart": None, "tlines": "", "start": (lnum, start)})
+                    yield (base, prefix + quote, spos, (lnum, pos), line)
+                    continue
+
+                if len(fstack) > 0:
+                    # Inside a replacement field: its closing brace and a
+                    # format spec's colon are the f-string's (at bracket
+                    # depth 0, where ":=" is a colon too).
+                    mode = fstack[-1]["modes"][-1]
+                    if initial == "}" and mode[1] == 0:
+                        yield (_OP, "}", spos, epos, line)
+                        fstack[-1]["modes"].pop()
+                        parenlev -= 1
+                        continue
+                    if initial == ":" and mode[1] == 0:
+                        pos = start + 1
+                        yield (_OP, ":", spos, (lnum, pos), line)
+                        mode[0] = "spec"
+                        continue
+                    if initial in "([{":
+                        mode[1] += 1
+                    elif initial in ")]}":
+                        mode[1] -= 1
 
                 if (initial in numchars or
                         (initial == '.' and token != '.' and token != '...')):
@@ -283,7 +501,7 @@ def _generate(readline, encoding):
                         break
                     else:
                         yield (_STRING, token, spos, epos, line)
-                elif initial.isidentifier():
+                elif initial.isidentifier() or ord(initial) >= 128:
                     yield (_NAME, token, spos, epos, line)
                 elif initial == '\\':
                     continued = 1
@@ -302,6 +520,13 @@ def _generate(readline, encoding):
                 if ch in ' \t\f':
                     pos += 1
                     continue
+                if ch in '"\'':
+                    # A string with no closing quote on its line (one that
+                    # ends an f-string's field early is the field's error).
+                    if len(fstack) > 0 and fstack[-1]["quote"][0] == ch:
+                        letter = "f" if fstack[-1]["base"] == _FSTRING_START else "t"
+                        raise _syntax_error(f"{letter}-string: expecting '}}'", lnum, pos + 1)
+                    raise _syntax_error(f"unterminated string literal (detected at line {lnum})", lnum, pos + 1)
                 if ord(ch) >= 128:
                     end = pos + 1
                     while end < maximum and (ord(line[end]) >= 128 or line[end].isalnum() or line[end] == '_'):
