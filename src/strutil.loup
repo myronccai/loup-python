@@ -563,6 +563,53 @@ pub func floatSyntax(text: string, ascii: bool): string {
     return body;
 }
 
+## text with its Unicode decimal digits as ASCII digits and its Unicode
+## spaces as ASCII spaces, as CPython reads a str before int() parses it;
+## other characters are left as they are.
+pub func asciiDigitsAndSpaces(text: string): string {
+    var out: list[string] = [];
+    var changed = false;
+    for (c in text.chars()) {
+        if (c <= "~") {
+            out.push(c);
+            continue;
+        }
+        if (isSpaceChar(c)) {
+            out.push(" ");
+            changed = true;
+            continue;
+        }
+        let dv = udb.decimalValue(codeOf(c), false);
+        if (dv >= 0) {
+            out.push(charOf(48 + dv));
+            changed = true;
+            continue;
+        }
+        out.push(c);
+    }
+    if (!changed) {
+        return text;
+    }
+    return out.join("");
+}
+
+## s without the ASCII spaces (Py_ISSPACE) around it.
+pub func stripAsciiSpace(s: string): string {
+    let cs = s.chars();
+    var a = 0;
+    var b = cs.len();
+    while (a < b and isAsciiSpaceChar(cs[a])) {
+        a += 1;
+    }
+    while (b > a and isAsciiSpaceChar(cs[b - 1])) {
+        b -= 1;
+    }
+    if (a == 0 and b == cs.len()) {
+        return s;
+    }
+    return cs.slice(a, b).join("");
+}
+
 ## Whether c is an ASCII space as Py_ISSPACE reads it.
 pub func isAsciiSpaceChar(c: string): bool {
     return c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{b}" or c == "\u{c}";

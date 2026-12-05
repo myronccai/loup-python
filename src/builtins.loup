@@ -29,7 +29,7 @@ from strutil import (strRepr, asciiRepr, asciiEscape, codeOf, charOf, intToBase,
 from bigint import (floatNextUp, floatNextDown, bigFromInt, bigToIntOpt, bigToFloat, bigToBase, bigAbs, bigCmp,
     bigFromDigits, bigFromFloat, bigDivmod, bigMul, bigAdd, bigPow, floatParts,
     exactDigits);
-from strutil import (roundDigits, isSpaceChar, intText, nameIndex, floatSyntax);
+from strutil import (roundDigits, isSpaceChar, intText, nameIndex, floatSyntax, asciiDigitsAndSpaces, stripAsciiSpace);
 from startup import (normJoin);
 from parser import (sortStrings);
 from regex import (RxProg, RxVM, RxSubject, RegexSyntaxError, rxCompile, rxErrorPos);
@@ -4635,15 +4635,38 @@ pub class Builtins : TypeMethods {
         let x = if (args.len() > 0) { args[0] } else { Value.VInt(i_ = 0) };
         match this.argOpt(args, kwargs, 1, "base") {
             Some(bv) => {
-                let base = this.toIndex(bv);
+                # A base too big for a C int is out of range too.
+                let base = match bv {
+                    VBig(_) => -1,
+                    _ => this.toIndex(bv),
+                };
                 if (base != 0 and (base < 2 or base > 36)) {
                     return this.raiseErr("ValueError", "int() base must be >= 2 and <= 36, or 0");
                 }
-                match x {
-                    VStr(s) => { return this.parseIntStr(s, base); },
-                    _ => {},
+                let text: Option[string] = match x {
+                    VStr(s) => Some(s),
+                    VInst(o) => match o.native {
+                        VStr(s) => Some(s),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match text {
+                    Some(s) => { return this.parseIntStr(s, base); },
+                    None => {},
                 }
-                match this.bytesLike(x) {
+                # Only bytes and bytearray (and their subclasses) with a base.
+                let raw: Option[string] = match x {
+                    VBytes(b) => Some(b),
+                    VByteArray(_) => this.bytesLike(x),
+                    VInst(o) => match o.native {
+                        VBytes(b) => Some(b),
+                        VByteArray(_) => this.bytesLike(o.native),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match raw {
                     Some(b) => { return this.parseIntShown(b, base, bytesRepr(b)); },
                     None => { return this.typeError("int() can't convert non-string with explicit base"); },
                 }
@@ -4662,19 +4685,29 @@ pub class Builtins : TypeMethods {
                 return this.parseIntShown(b, 10, bytesRepr(b));
             },
             VInst(o) => {
-                if (o.cls.kind == BK_MEMVIEW) {
-                    let b = this.bytesLike(x) ?? "";
-                    return this.parseIntShown(b, 10, bytesRepr(b));
+                match this.userMethod(o.cls, "__int__") {
+                    Some(m) => { return this.intResult(this.callValueBound(m, x, []), o.cls.name, "__int__"); },
+                    None => {},
                 }
-                for (dn in ["__int__", "__index__", "__trunc__"]) {
-                    match this.userMethod(o.cls, dn) {
-                        Some(m) => { return this.intValueOf(this.callValueBound(m, x, [])); },
-                        None => {},
-                    }
+                match o.native {
+                    VInt(_) => { return o.native; },
+                    VBig(_) => { return o.native; },
+                    VBool(b) => { return Value.VInt(i_ = if (b) { 1 } else { 0 }); },
+                    _ => {},
+                }
+                match this.userMethod(o.cls, "__index__") {
+                    Some(m) => { return this.intResult(this.callValueBound(m, x, []), o.cls.name, "__index__"); },
+                    None => {},
                 }
                 match o.native {
                     VNone => {},
                     _ => { return this.intCtor([o.native], {}); },
+                }
+                # Any other object with the buffer protocol (memoryview,
+                # array.array) is parsed as bytes.
+                match this.bytesLike(x) {
+                    Some(b) => { return this.parseIntShown(b, 10, bytesRepr(b)); },
+                    None => {},
                 }
             },
             _ => {},
@@ -4682,15 +4715,46 @@ pub class Builtins : TypeMethods {
         return this.typeError(i"int() argument must be a string, a bytes-like object or a real number, not '{$ this.typeName(x) $}'");
     }
 
+    ## What __int__ or __index__ (dunder) of a cls instance returned, as an
+    ## int: an int subclass (bool included) is deprecated, anything else a
+    ## TypeError, as in CPython.
+    pub safe modifier func intResult(r: Value, cls: string, dunder: string): Value {
+        match r {
+            VInt(_) => { return r; },
+            VBig(_) => { return r; },
+            _ => {},
+        }
+        let msg = i"{$ cls $}.{$ dunder $}() must return an int, not {$ this.typeName(r) $}";
+        let native: Option[Value] = match r {
+            VBool(b) => Some(Value.VInt(i_ = if (b) { 1 } else { 0 })),
+            VInst(ro) => match ro.native {
+                VInt(_) => Some(ro.native),
+                VBig(_) => Some(ro.native),
+                _ => None,
+            },
+            _ => None,
+        };
+        match native {
+            Some(v) => {
+                this.warnDeprecated(msg + ".  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python.");
+                return v;
+            },
+            None => {},
+        }
+        return this.typeError(msg);
+    }
+
+    ## int(text, base) for a str: its Unicode digits and spaces count as
+    ## ASCII ones; an error shows the str given.
     pub safe modifier func parseIntStr(text: string, base: int): Value {
-        return this.parseIntShown(text, base, strRepr(text));
+        return this.parseIntShown(asciiDigitsAndSpaces(text), base, strRepr(text));
     }
 
     ## int(text, base), where an error shows the argument as shown (the
     ## repr of the str or bytes given).
     pub safe modifier func parseIntShown(text: string, base: int, shown: string): Value {
         let errMsg = i"invalid literal for int() with base {$ base $}: {$ shown $}";
-        var s = stripChars(text, "", true, true, true);
+        var s = stripAsciiSpace(text);
         var neg = false;
         if (s.startsWith("+") or s.startsWith("-")) {
             neg = s.startsWith("-");
@@ -4820,8 +4884,13 @@ pub class Builtins : TypeMethods {
                     },
                     None => {},
                 }
+                # A float subclass's own value comes before a user __index__.
+                match o.native {
+                    VFloat(_) => { return o.native; },
+                    _ => {},
+                }
                 match this.userMethod(o.cls, "__index__") {
-                    Some(m) => { return this.floatCtor(this.callValueBound(m, x, [])); },
+                    Some(m) => { return this.floatCtor(this.intResult(this.callValueBound(m, x, []), o.cls.name, "__index__")); },
                     None => {},
                 }
                 match o.native {
