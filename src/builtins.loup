@@ -831,7 +831,20 @@ pub class Builtins : TypeMethods {
             return this.dirOf(sv);
         }
         if (name == "object.__sizeof__") {
-            return Value.VInt(i_ = 32);
+            # The type's basic size; an int (subclass) adds its digits.
+            match sv {
+                VInst(o) => {
+                    match o.native {
+                        VNone => {
+                            let (basic, _) = this.typeSizes(o.cls);
+                            return Value.VInt(i_ = basic);
+                        },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+            return Value.VInt(i_ = this.sizeofValue(sv));
         }
         if (name == "object.__reduce_ex__") {
             this.needArgs(name, args, 1, 1);
@@ -4828,7 +4841,47 @@ pub class Builtins : TypeMethods {
     }
 
     ## warnings.warn(msg, DeprecationWarning, stacklevel=1).
-    pub safe modifier func warnDeprecated(msg: string): void {
+    ## sys.getsizeof(obj): what its __sizeof__ gives, plus, for an instance
+    ## of a class written in Python, its GC header (16 bytes) and the
+    ## pre-header of a managed __dict__ or __weakref__ (16 more), as in
+    ## CPython 3.15. Builtin values other than ints have no layout to
+    ## measure (sizeofValue).
+    pub safe modifier func sysGetSizeOf(obj: Value): Value {
+        match obj {
+            VInst(o) => {
+                let (_, hasDict, hasWeak) = this.layoutOf(o.cls);
+                let overhead = if (hasDict or hasWeak) { 32 } else { 16 };
+                match this.userMethod(o.cls, "__sizeof__") {
+                    Some(m) => {
+                        let r = this.callValueBound(m, obj, []);
+                        let n = match r {
+                            VInt(i) => i,
+                            VBool(b) => if (b) { 1 } else { 0 },
+                            _ => {
+                                this.typeError("an integer is required");
+                                0
+                            },
+                        };
+                        if (n < 0) {
+                            return this.raiseErr("ValueError", "__sizeof__() should return >= 0");
+                        }
+                        return Value.VInt(i_ = n + overhead);
+                    },
+                    None => {},
+                }
+                let (basic, _) = this.typeSizes(o.cls);
+                let own = match o.native {
+                    VNone => basic,
+                    _ => this.sizeofValue(obj),
+                };
+                return Value.VInt(i_ = own + overhead);
+            },
+            _ => {},
+        }
+        return Value.VInt(i_ = this.sizeofValue(obj));
+    }
+
+    pub safe modifier override func warnDeprecated(msg: string): void {
         let w = this.importNamed("warnings");
         match this.getAttrOpt(w, "warn") {
             Some(f) => {
@@ -8662,7 +8715,8 @@ pub class Builtins : TypeMethods {
             return Value.VNone;
         }
         if (fname == "getsizeof") {
-            return Value.VInt(i_ = 64);
+            this.needArgs("getsizeof", args, 1, 2);
+            return this.sysGetSizeOf(args[0]);
         }
         if (fname == "_getframe") {
             return this.sysGetFrame(args, None);

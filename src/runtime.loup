@@ -24,7 +24,7 @@ from values import (Value, vget, DK_DEAD, OK_PYWRAP, OK_SCOPED, OK_EXT, ExtObjec
 from values import (BK_TRACEBACK);
 from bytesutil import (bytesRepr, latin1FromInts, intsFromLatin1, byteHex, escapeCodePoint);
 from unicodedb import (hasSurrogate);
-from typedicts import (TYPE_DICT_NAMES, TYPE_DICT_NONE, TYPE_DICT_DESCR, TYPE_LAYOUT);
+from typedicts import (TYPE_DICT_NAMES, TYPE_DICT_NONE, TYPE_DICT_DESCR, TYPE_LAYOUT, TYPE_SIZES);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
     CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
@@ -1906,6 +1906,51 @@ pub class PyRuntime {
 
     ## The base whose layout c extends (CPython's best_base): the first
     ## base, unless it is laid out as object and a later one is not.
+    ## A class's (__basicsize__, __itemsize__) as CPython 3.15 gives them
+    ## on 64-bit platforms: a builtin type's from TYPE_SIZES; a class
+    ## written in Python has its solid base's, plus a pointer for each name
+    ## its __slots__ adds (the __dict__ and __weakref__ are managed, so
+    ## they take no room).
+    pub safe modifier func typeSizes(c: PyClass): (int, int) {
+        if (c.module == "builtins" and c.kind != BK_USER) {
+            let key = ";" + c.name + ":";
+            let table = ";" + TYPE_SIZES;
+            let at = table.indexOf(key);
+            if (at < 0) {
+                return (16, 0);
+            }
+            let rest = table.slice(at + key.len(), table.len());
+            let entry = rest.slice(0, rest.indexOf(";"));
+            let parts = entry.split(",");
+            return (parts[0].toInt(), parts[1].toInt());
+        }
+        if (c.bases.len() == 0) {
+            return (16, 0);
+        }
+        let (baseBasic, baseItem) = this.typeSizes(this.bestBase(c));
+        var added = 0;
+        match vget(c.attrs, "__slots__") {
+            Some(sv) => {
+                let names: list[Value] = match sv {
+                    VStr(_) => [sv],
+                    _ => this.toList(sv),
+                };
+                for (nv in names) {
+                    match nv {
+                        VStr(s) => {
+                            if (s != "__dict__" and s != "__weakref__") {
+                                added += 1;
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            },
+            None => {},
+        }
+        return (baseBasic + 8 * added, baseItem);
+    }
+
     pub safe modifier func bestBase(c: PyClass): PyClass {
         var base = this.types["object"];
         var baseKey = "object";
@@ -3859,6 +3904,11 @@ pub class PyRuntime {
         return this.typeError(i"unsupported operand type(s) for {$ opName(op) $}: 'int' and 'int'");
     }
 
+    ## warnings.warn(msg, DeprecationWarning); Builtins issues it.
+    pub safe modifier func warnDeprecated(msg: string): void {
+        return;
+    }
+
     ## strerror(ERANGE), which the C library words per platform.
     pub safe modifier func erangeText(): string {
         return "Numerical result out of range";
@@ -3889,7 +3939,8 @@ pub class PyRuntime {
             return Value.VFloat(f_ = m);
         }
         if (op == OP_POW) {
-            if (a == 0.0 and b < 0.0) {
+            # (+-0)**-inf is inf; only a finite negative power raises.
+            if (a == 0.0 and b < 0.0 and b - b == 0.0) {
                 return this.raiseErr("ZeroDivisionError", "zero to a negative power");
             }
             if (a < 0.0 and b != floor(b) and a - a == 0.0 and b - b == 0.0) {
@@ -4291,6 +4342,21 @@ pub class PyRuntime {
         if (changed) {
             return this.binop(op, na, nb);
         }
+        # seq * n and n * seq take any n with __index__ (sq_repeat).
+        if (op == OP_MUL) {
+            if (this.isRepeatable(a)) {
+                match this.repeatCount(b) {
+                    Some(n) => { return this.binop(op, a, Value.VInt(i_ = n)); },
+                    None => {},
+                }
+            }
+            if (this.isRepeatable(b)) {
+                match this.repeatCount(a) {
+                    Some(n) => { return this.binop(op, b, Value.VInt(i_ = n)); },
+                    None => {},
+                }
+            }
+        }
         if (op == OP_BITOR and this.isUnionOperand(a) and this.isUnionOperand(b)
                 and !(this.isNoneValue(a) and this.isNoneValue(b))) {
             # PEP 604: X | Y of classes is a typing.Union (one type since 3.14).
@@ -4311,6 +4377,61 @@ pub class PyRuntime {
             return this.typeError(i"can't multiply sequence by non-int of type '{$ tb $}'");
         }
         return this.typeError(i"unsupported operand type(s) for {$ opName(op) $}: '{$ ta $}' and '{$ tb $}'");
+    }
+
+    ## Whether v is a builtin sequence that repeats with `*` (str, bytes,
+    ## bytearray, list, tuple).
+    pub func isRepeatable(v: Value): bool {
+        match v {
+            VStr(_) => { return true; },
+            VBytes(_) => { return true; },
+            VByteArray(_) => { return true; },
+            VList(_) => { return true; },
+            VTuple(_) => { return true; },
+            _ => { return false; },
+        }
+    }
+
+    ## The count of a sequence repeat when n is not a plain int: a bool,
+    ## an object with __index__, or an int beyond Py_ssize_t, which raises
+    ## OverflowError as PyNumber_AsSsize_t(n, PyExc_OverflowError) does.
+    ## None when n cannot be a count.
+    pub safe modifier func repeatCount(n: Value): Option[int] {
+        var iv = n;
+        var fromIndex = false;
+        match n {
+            VBool(b) => { return Some(if (b) { 1 } else { 0 }); },
+            VInst(o) => {
+                match o.native {
+                    VInt(i) => { return Some(i); },
+                    VBig(_) => { iv = o.native; },
+                    _ => {
+                        match this.instUserMethod(n, "__index__") {
+                            Some(m) => {
+                                iv = this.callValueBound(m, n, []);
+                                fromIndex = true;
+                            },
+                            None => { return None; },
+                        }
+                    },
+                }
+            },
+            VBig(_) => {},
+            _ => { return None; },
+        }
+        match iv {
+            VBig(_) => {
+                this.raiseErr("OverflowError", "cannot fit 'int' into an index-sized integer");
+                return Some(0);
+            },
+            _ => {},
+        }
+        if (fromIndex) {
+            let checked = this.indexResult(n, iv);
+            return Some(checked);
+        }
+        let count = this.toIndex(iv);
+        return Some(count);
     }
 
     ## `a op= b`: in-place dunder or list extension, else the binary op.
@@ -4344,7 +4465,12 @@ pub class PyRuntime {
                             ob.replace(out);
                             return a;
                         },
-                        _ => {},
+                        _ => {
+                            match this.repeatCount(b) {
+                                Some(k) => { return this.inplaceOpSlow(op, a, Value.VInt(i_ = k)); },
+                                None => {},
+                            }
+                        },
                     }
                 }
             },
@@ -4366,7 +4492,12 @@ pub class PyRuntime {
                             l.replace(items);
                             return a;
                         },
-                        _ => {},
+                        _ => {
+                            match this.repeatCount(b) {
+                                Some(k) => { return this.inplaceOpSlow(op, a, Value.VInt(i_ = k)); },
+                                None => {},
+                            }
+                        },
                     }
                 }
             },
@@ -4455,7 +4586,11 @@ pub class PyRuntime {
                     Some(r) => { return r; },
                     None => {
                         let nv = this.nativeOf(v);
-                        if (this.isNumber(nv)) {
+                        let isComplex = match nv {
+                            VComplex(_, _) => true,
+                            _ => false,
+                        };
+                        if (this.isNumber(nv) or isComplex) {
                             return this.negate(nv);
                         }
                         return this.typeError(i"bad operand type for unary -: '{$ this.typeName(v) $}'");
@@ -4475,7 +4610,18 @@ pub class PyRuntime {
             _ => {
                 match this.callDunder(v, "__pos__", []) {
                     Some(r) => { return r; },
-                    None => { return this.typeError(i"bad operand type for unary +: '{$ this.typeName(v) $}'"); },
+                    None => {
+                        # A number subclass gives its value, of the exact type.
+                        let nv = this.nativeOf(v);
+                        let isComplex = match nv {
+                            VComplex(_, _) => true,
+                            _ => false,
+                        };
+                        if (this.isNumber(nv) or isComplex) {
+                            return this.positive(nv);
+                        }
+                        return this.typeError(i"bad operand type for unary +: '{$ this.typeName(v) $}'");
+                    },
                 }
             },
         }
@@ -4484,12 +4630,24 @@ pub class PyRuntime {
     pub safe modifier func invert(v: Value): Value {
         match v {
             VInt(i) => { return Value.VInt(i_ = 0 - i - 1); },
-            VBool(b) => { return Value.VInt(i_ = if (b) { -2 } else { -1 }); },
+            VBool(b) => {
+                this.warnDeprecated("Bitwise inversion '~' on bool is deprecated and will be removed in Python 3.16. This returns the bitwise inversion of the underlying int object and is usually not what you expect from negating a bool. Use the 'not' operator for boolean negation or ~int(x) if you really want the bitwise inversion of the underlying int.");
+                return Value.VInt(i_ = if (b) { -2 } else { -1 });
+            },
             VBig(b) => { return this.bigValue(bigSub(bigNeg(b), bigFromInt(1))); },
             _ => {
                 match this.callDunder(v, "__invert__", []) {
                     Some(r) => { return r; },
-                    None => { return this.typeError(i"bad operand type for unary ~: '{$ this.typeName(v) $}'"); },
+                    None => {
+                        # An int subclass gives the inversion of its value.
+                        let nv = this.nativeOf(v);
+                        match nv {
+                            VInt(_) => { return this.invert(nv); },
+                            VBig(_) => { return this.invert(nv); },
+                            _ => {},
+                        }
+                        return this.typeError(i"bad operand type for unary ~: '{$ this.typeName(v) $}'");
+                    },
                 }
             },
         }
@@ -4542,24 +4700,20 @@ pub class PyRuntime {
             VInst(o) => {
                 match this.userMethod(o.cls, "__bool__") {
                     Some(m) => {
-                        match this.callValueBound(m, v, []) {
+                        let r = this.callValueBound(m, v, []);
+                        match r {
                             VBool(b) => { return b; },
                             _ => {
-                                this.typeError("__bool__ should return bool");
+                                this.typeError(i"{$ o.cls.name $}.__bool__() must return a bool, not {$ this.typeName(r) $}");
                                 return false;
                             },
                         }
                     },
                     None => {},
                 }
+                # __len__ as len() reads it: an index, >= 0 (slot_sq_length).
                 match this.userMethod(o.cls, "__len__") {
-                    Some(m) => {
-                        match this.callValueBound(m, v, []) {
-                            VInt(n) => { return n != 0; },
-                            VBool(b) => { return b; },
-                            _ => { return true; },
-                        }
-                    },
+                    Some(_) => { return this.length(v) != 0; },
                     None => {},
                 }
                 match o.native {
@@ -6531,14 +6685,48 @@ pub class PyRuntime {
                 this.raiseErr("IndexError", "cannot fit 'int' into an index-sized integer");
                 return 0;
             },
-            VInst(_) => {
+            VInst(o) => {
+                # PyNumber_Index: an int subclass is its own value, without
+                # calling __index__.
+                match o.native {
+                    VInt(i) => { return i; },
+                    VBool(b) => { return if (b) { 1 } else { 0 }; },
+                    VBig(_) => { return this.toIndex(o.native); },
+                    _ => {},
+                }
                 match this.callDunder(v, "__index__", []) {
-                    Some(r) => { return this.toIndex(r); },
+                    Some(r) => { return this.indexResult(v, r); },
                     None => {},
                 }
-                let nv = this.nativeOf(v);
-                match nv {
-                    VInt(i) => { return i; },
+            },
+            _ => {},
+        }
+        this.typeError(msg);
+        return 0;
+    }
+
+    ## What v's __index__ returned (r), as an index: an int subclass (bool
+    ## included) is deprecated, anything else a TypeError, as in
+    ## CPython's _PyNumber_Index.
+    pub safe modifier func indexResult(v: Value, r: Value): int {
+        let msg = i"{$ this.typeName(v) $}.__index__() must return an int, not {$ this.typeName(r) $}";
+        match r {
+            VInt(i) => { return i; },
+            VBig(_) => { return this.toIndex(r); },
+            VBool(b) => {
+                this.warnDeprecated(msg + ".  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python.");
+                return if (b) { 1 } else { 0 };
+            },
+            VInst(ro) => {
+                match ro.native {
+                    VInt(_) => {
+                        this.warnDeprecated(msg + ".  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python.");
+                        return this.toIndex(ro.native);
+                    },
+                    VBig(_) => {
+                        this.warnDeprecated(msg + ".  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python.");
+                        return this.toIndex(ro.native);
+                    },
                     _ => {},
                 }
             },
@@ -6558,10 +6746,22 @@ pub class PyRuntime {
     pub safe modifier func clampIndex(v: Value): int {
         var iv = v;
         match v {
-            VInst(_) => {
-                match this.callDunder(v, "__index__", []) {
-                    Some(r) => { iv = r; },
-                    None => {},
+            VInst(o) => {
+                match o.native {
+                    VInt(_) => { iv = o.native; },
+                    VBig(_) => { iv = o.native; },
+                    VBool(_) => { iv = o.native; },
+                    _ => {
+                        match this.callDunder(v, "__index__", []) {
+                            Some(r) => {
+                                match r {
+                                    VBig(_) => { iv = r; },
+                                    _ => { return this.indexResult(v, r); },
+                                }
+                            },
+                            None => {},
+                        }
+                    },
                 }
             },
             _ => {},
@@ -7794,8 +7994,10 @@ pub class PyRuntime {
                             VBig(b) => {
                                 if (b.sign < 0) {
                                     this.raiseErr("ValueError", "__len__() should return >= 0");
+                                    return 0;
                                 }
                                 this.raiseErr("OverflowError", "cannot fit 'int' into an index-sized integer");
+                                return 0;
                             },
                             _ => {},
                         }
@@ -8453,6 +8655,10 @@ pub class PyRuntime {
                 }
                 if (name == "__flags__") {
                     return Some(Value.VInt(i_ = this.typeFlags(c)));
+                }
+                if (name == "__basicsize__" or name == "__itemsize__") {
+                    let (basic, item) = this.typeSizes(c);
+                    return Some(Value.VInt(i_ = if (name == "__basicsize__") { basic } else { item }));
                 }
                 if (name == "__annotations__" or name == "__annotate__") {
                     # PEP 649: a builtin type has neither.

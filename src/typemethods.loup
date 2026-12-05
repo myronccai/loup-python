@@ -947,7 +947,7 @@ pub class TypeMethods : PyRuntime {
             "__divmod__" => this.mkTuple([this.binop(OP_FLOORDIV, sv, a0), this.binop(OP_MOD, sv, a0)]),
             "__rdivmod__" => this.mkTuple([this.binop(OP_FLOORDIV, a0, sv), this.binop(OP_MOD, a0, sv)]),
             "__reversed__" => this.callBuiltinType(this.types["reversed"], [sv], {}),
-            "__sizeof__" => Value.VInt(i_ = 64),
+            "__sizeof__" => Value.VInt(i_ = this.sizeofValue(sv)),
             "__getattribute__" => this.getAttr(sv, this.attrNameOf(a0)),
             "__setattr__" => {
                 this.setAttr(sv, this.attrNameOf(a0), args[1]);
@@ -3270,6 +3270,28 @@ pub class TypeMethods : PyRuntime {
     }
 
     # ---------------------------------------------------------- numbers
+
+    ## sv.__sizeof__(): an int's is CPython's, its basic size and four
+    ## bytes for each 30-bit digit, one at least (0 has one); other values
+    ## have no layout to measure and give 64.
+    pub safe modifier func sizeofValue(sv: Value): int {
+        let nv = this.nativeOrSelf(sv);
+        let isInt = match nv {
+            VInt(_) => true,
+            VBool(_) => true,
+            VBig(_) => true,
+            _ => false,
+        };
+        if (!isInt) {
+            return 64;
+        }
+        let bits = this.toIndex(this.intMethodC1("bit_length", nv, [], {}));
+        var digits = (bits + 29) / 30;
+        if (digits < 1) {
+            digits = 1;
+        }
+        return 24 + 4 * digits;
+    }
 
     pub safe modifier func intMethod(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         let v = match sv {

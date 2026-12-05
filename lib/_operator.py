@@ -172,6 +172,49 @@ def _text_signature(func: object) -> str:
     return text
 
 
+def _index(a: object) -> int:
+    """
+        Same as a.__index__()
+
+        This is CPython's PyNumber_Index: an int (or an instance of an int
+        subclass) is returned as it is, without calling __index__; any
+        other object's __index__ must return an int.
+
+        :param a: The object.
+
+        :returns: a as an int.
+        :raises: TypeError if a has no __index__ or it returns no int.
+    """
+    if isinstance(a, int):
+        return a
+    method = getattr(type(a), "__index__", None)
+    if method is None:
+        err_msg = "'{}' object cannot be interpreted as an integer".format(type(a).__name__)
+        raise TypeError(err_msg)
+    result = method(a)
+    if type(result) is int:
+        return result
+    if isinstance(result, int):
+        warn_msg_lines = [
+            "{}.__index__() must return an int, not {}.".format(type(a).__name__, type(result).__name__),
+            "The ability to return an instance of a strict subclass of int is deprecated,",
+            "and may be removed in a future version of Python.",
+        ]
+        first_line = warn_msg_lines[0]
+        rest = " ".join(warn_msg_lines[1:])
+        warn_msg = first_line + "  " + rest
+        import warnings
+        warnings.warn(warn_msg, DeprecationWarning, stacklevel=2)
+        return result
+    err_msg = "{}.__index__() must return an int, not {}".format(type(a).__name__, type(result).__name__)
+    raise TypeError(err_msg)
+
+
+_index.__name__ = "index"
+_index.__qualname__ = "index"
+_index.__doc__ = "Same as a.__index__()"
+
+
 def _wrap_operator() -> None:
     """
         Replaces operator.py's pure-Python functions, in operator and here,
@@ -184,6 +227,10 @@ def _wrap_operator() -> None:
     if operator is None:
         import operator
     function_type = type(_text_signature)
+    # index is PyNumber_Index, not operator.py's a.__index__().
+    operator.index = _index
+    if "__index__" in vars(operator):
+        operator.__index__ = _index
     made = {}
     for name, value in list(vars(operator).items()):
         if not isinstance(value, function_type):
