@@ -76,7 +76,7 @@ loup-python parses 694 of 694 library source files.
 | `code` |  | imports |  | `_contextvars`, `_imp`, `_tokenize`, `_warnings`, `fcntl`, `grp`, `pwd` | works |
 | `codecs` | Python | imports |  |  | works |
 | `codeop` |  | imports |  | `_contextvars`, `_warnings` | works |
-| `collections` | Python | imports |  |  | works |
+| `collections` |  | imports |  |  | works |
 | `colorsys` |  | imports |  |  | works |
 | `compileall` |  | imports |  | `_contextvars`, `_imp`, `_struct`, `_tokenize`, `_warnings`, `fcntl`, `grp`, `pwd` | works |
 | `compression` |  | imports |  |  | works |
@@ -162,7 +162,7 @@ loup-python parses 694 of 694 library source files.
 | `plistlib` |  | needs `pyexpat` |  | `_datetime`, `_struct`, `binascii`, `pyexpat` | 4 |
 | `poplib` |  | imports, but without `_ssl` |  | `_contextvars`, `_socket`, `_ssl`, `_warnings`, `binascii` | 4 |
 | `posix` | Python | imports |  |  | works |
-| `posixpath` | Python | imports |  |  | works |
+| `posixpath` |  | imports |  |  | works |
 | `pprint` |  | imports |  |  | works |
 | `profile` |  | imports |  | `_contextvars`, `_imp`, `_tokenize`, `_warnings`, `marshal` | works |
 | `profiling` |  | imports |  |  | works |
