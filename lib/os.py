@@ -82,7 +82,17 @@ def fspath(path_obj: object) -> str:
         :returns: The path.
         :raises: TypeError
     """
-    result = path._fspath(path=path_obj)
+    if isinstance(path_obj, (str, bytes)):
+        return path_obj
+    method = getattr(type(path_obj), "__fspath__", None)
+    if method is None:
+        err_msg = f"expected str, bytes or os.PathLike object, not {type(path_obj).__name__}"
+        raise TypeError(err_msg)
+    result = method(path_obj)
+    if not isinstance(result, (str, bytes)):
+        err_msg = (f"expected {type(path_obj).__name__}.__fspath__() to return str or bytes, "
+                   f"not {type(result).__name__}")
+        raise TypeError(err_msg)
     return result
 
 
