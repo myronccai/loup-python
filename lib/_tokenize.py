@@ -294,7 +294,22 @@ def _generate(readline, encoding):
                         parenlev -= 1
                     yield (_OP, token, spos, epos, line)
             else:
-                yield (_ERRORTOKEN, line[pos], (lnum, pos), (lnum, pos + 1), line)
+                # A character no token starts with. CPython 3.15's C
+                # tokenizer (extra_tokens) skips the blanks before it,
+                # gives a run of non-ASCII characters as a NAME ("€") and
+                # anything else as a one-character OP ("$", "?", "`").
+                ch = line[pos]
+                if ch in ' \t\f':
+                    pos += 1
+                    continue
+                if ord(ch) >= 128:
+                    end = pos + 1
+                    while end < maximum and (ord(line[end]) >= 128 or line[end].isalnum() or line[end] == '_'):
+                        end += 1
+                    yield (_NAME, line[pos:end], (lnum, pos), (lnum, end), line)
+                    pos = end
+                    continue
+                yield (_OP, ch, (lnum, pos), (lnum, pos + 1), line)
                 pos += 1
 
     # An implicit NEWLINE when the input does not end with one.

@@ -619,6 +619,27 @@ pub class PyRuntime {
         return Value.VNone;
     }
 
+    ## A builtin by name, as CPython's _PyEval_GetBuiltin: the builtins
+    ## dict's entry, looked up as Python does when the fast table has none
+    ## (a key equal to the name, such as a str subclass), else
+    ## AttributeError(name).
+    pub safe modifier func builtinRef(name: string): Value {
+        match vget(this.builtinsDict, name) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        match this.builtinsDictValue() {
+            VDict(d) => {
+                match this.dictGet(d, Value.VStr(s_ = name)) {
+                    Some(v) => { return v; },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return this.raiseErr("AttributeError", name);
+    }
+
     ## A generator's frame object and code object (gi_frame, gi_code; Interp
     ## overrides them).
     pub safe modifier func genFrameObj(g: PyGen): Value {
@@ -1575,7 +1596,8 @@ pub class PyRuntime {
             return this.getAttrOpt(b.selfv, "__doc__");
         }
         if (name == "__text_signature__") {
-            return Some(Value.VNone);
+            # The wrapped function's, when it was given one (_operator's).
+            return Some(this.getAttrOpt(b.selfv, "__text_signature__") ?? Value.VNone);
         }
         return None;
     }
@@ -7863,7 +7885,18 @@ pub class PyRuntime {
                     return None;
                 }
                 if (k == IT_SENTINEL) {
-                    let v = this.callValue(it.fnv, [], {});
+                    # As CPython's calliter_iternext: a StopIteration from
+                    # the callable ends the iteration too.
+                    var v = Value.VNone;
+                    try {
+                        v = this.callValue(it.fnv, [], {});
+                    } catch (PyExc as e) {
+                        if (this.excIs(excValue(e), "StopIteration")) {
+                            it.setKind(IT_DONE);
+                            return None;
+                        }
+                        throw PyExc(excValue(e), e.tb);
+                    }
                     if (this.pyEq(v, it.subs[0])) {
                         it.setKind(IT_DONE);
                         return None;
@@ -8992,6 +9025,27 @@ pub class PyRuntime {
     ## __builtins__); Interp keeps one.
     pub safe modifier func builtinsDictValue(): Value {
         return Value.VNone;
+    }
+
+    ## A builtin by name, as CPython's _PyEval_GetBuiltin: the builtins
+    ## dict's entry, looked up as Python does when the fast table has none
+    ## (a key equal to the name, such as a str subclass), else
+    ## AttributeError(name).
+    pub safe modifier func builtinRef(name: string): Value {
+        match vget(this.builtinsDict, name) {
+            Some(v) => { return v; },
+            None => {},
+        }
+        match this.builtinsDictValue() {
+            VDict(d) => {
+                match this.dictGet(d, Value.VStr(s_ = name)) {
+                    Some(v) => { return v; },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return this.raiseErr("AttributeError", name);
     }
 
     ## A function's __closure__: a tuple of cells for its free variables,

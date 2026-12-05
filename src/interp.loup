@@ -7760,7 +7760,7 @@ pub class Interp : Builtins implements GilClient {
             return Value.VInt(i_ = this.length(m));
         }
         if (name == "__reversed__") {
-            return this.callValue(this.builtinsDict["reversed"], [m], {});
+            return this.callValue(this.builtinRef("reversed"), [m], {});
         }
         if (name == "keys" or name == "values" or name == "items" or name == "copy") {
             if (args.len() > 0) {
@@ -10021,7 +10021,7 @@ pub class Interp : Builtins implements GilClient {
                 k += 1;
             }
         }
-        return this.callValue(this.builtinsDict["iter"], [this.mkList(out)], {});
+        return this.callValue(this.builtinRef("iter"), [this.mkList(out)], {});
     }
 
     ## The packed position of instruction i of compiled code (just its

@@ -8,10 +8,14 @@ used for special methods; variants without leading and trailing
 
 # loup-python's stand-in for CPython's _operator C module. The docstring
 # above is the C module's, which operator.py takes as its own. The
-# operator functions themselves stay operator.py's pure-Python ones
-# (`from _operator import *` imports nothing: __all__ is empty); only
-# `_compare_digest`, which hmac imports from here when OpenSSL's _hashlib
-# is missing, is defined.
+# operator functions are operator.py's pure-Python ones made builtin
+# functions (see _wrap_operator below), so that, as in CPython, one stored
+# on a class does not bind as a method (glob's `concat_path =
+# operator.add`). `_compare_digest` is for hmac, which imports it from here
+# when OpenSSL's _hashlib is missing.
+
+import sys as _sys
+from _loup import builtin_function as _builtin_function
 
 __all__ = []
 
@@ -133,3 +137,69 @@ class _BuiltinFunction:
 
 
 _compare_digest = _BuiltinFunction(_compare_digest_impl, "_compare_digest")
+
+
+def _text_signature(func: object) -> str:
+    """
+        A C function's __text_signature__ for a pure-Python operator
+        function: its parameters positional-only, after $module.
+
+        :param func: The function.
+
+        :returns: The signature, such as "($module, a, b, /)".
+    """
+    code = func.__code__
+    names = code.co_varnames[:code.co_argcount]
+    defaults = func.__defaults__
+    if defaults is None:
+        defaults = ()
+    first_default = len(names) - len(defaults)
+    parts = ["$module"]
+    for index, name in enumerate(names):
+        if index >= first_default:
+            value = defaults[index - first_default]
+            parts.append("{}={!r}".format(name, value))
+        else:
+            parts.append(name)
+    parts.append("/")
+    at = code.co_argcount + code.co_kwonlyargcount
+    if code.co_flags & 0x04:
+        parts.append("*" + code.co_varnames[at])
+        at += 1
+    if code.co_flags & 0x08:
+        parts.append("**" + code.co_varnames[at])
+    text = "(" + ", ".join(parts) + ")"
+    return text
+
+
+def _wrap_operator() -> None:
+    """
+        Replaces operator.py's pure-Python functions, in operator and here,
+        with builtin functions named _operator.<name> (one object for a
+        function and its __dunder__ alias). Runs when operator.py imports
+        this module, before it makes the aliases, or, when this module is
+        imported first, after operator has been imported whole.
+    """
+    operator = _sys.modules.get("operator")
+    if operator is None:
+        import operator
+    function_type = type(_text_signature)
+    made = {}
+    for name, value in list(vars(operator).items()):
+        if not isinstance(value, function_type):
+            continue
+        if name.startswith("_") and not (name.startswith("__") and name.endswith("__")):
+            continue
+        wrapped = made.get(id(value))
+        if wrapped is None:
+            value.__text_signature__ = _text_signature(func=value)
+            wrapped = _builtin_function(value, "_operator." + value.__name__)
+            made[id(value)] = wrapped
+        globals()[name] = wrapped
+        setattr(operator, name, wrapped)
+        if not name.startswith("_"):
+            __all__.append(name)
+    return
+
+
+_wrap_operator()

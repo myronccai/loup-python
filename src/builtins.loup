@@ -2857,10 +2857,10 @@ pub class Builtins : TypeMethods {
         match sv {
             VRange(r) => {
                 let (a, b, c) = this.rangeBounds(r);
-                return this.mkTuple([this.builtinsDict["range"], this.mkTuple([a, b, c])]);
+                return this.mkTuple([this.builtinRef("range"), this.mkTuple([a, b, c])]);
             },
             VSlice(s) => {
-                return this.mkTuple([this.builtinsDict["slice"], this.mkTuple([s.start, s.stop, s.step])]);
+                return this.mkTuple([this.builtinRef("slice"), this.mkTuple([s.start, s.stop, s.step])]);
             },
             VNotImpl => { return Value.VStr(s_ = "NotImplemented"); },
             VEllipsis => { return Value.VStr(s_ = "Ellipsis"); },
@@ -2886,10 +2886,10 @@ pub class Builtins : TypeMethods {
                     let owner = if (parts.len() > 1) { parts[0] } else { this.kindName(b.ownerKind) };
                     target = vget(this.builtinsDict, owner) ?? Value.VNone;
                 }
-                return this.mkTuple([this.builtinsDict["getattr"], this.mkTuple([target, short])]);
+                return this.mkTuple([this.builtinRef("getattr"), this.mkTuple([target, short])]);
             },
             VMethod(m) => {
-                return this.mkTuple([this.builtinsDict["getattr"], this.mkTuple([m.selfv, this.getAttr(m.fnv, "__name__")])]);
+                return this.mkTuple([this.builtinRef("getattr"), this.mkTuple([m.selfv, this.getAttr(m.fnv, "__name__")])]);
             },
             _ => {},
         }
@@ -2919,7 +2919,7 @@ pub class Builtins : TypeMethods {
     ## for a sequence iterator and (iter, (remaining_list,)) for a dict or
     ## set iterator.
     pub safe modifier func iterReduce(it: PyIter): Value {
-        let iterF = this.builtinsDict["iter"];
+        let iterF = this.builtinRef("iter");
         let tn = it.typeName;
         let k = it.kind;
         let done = k == IT_DONE;
@@ -2951,13 +2951,13 @@ pub class Builtins : TypeMethods {
             return this.mkTuple([iterF, this.mkTuple([r]), Value.VNone]);
         }
         if (tn == "enumerate") {
-            return this.mkTuple([this.builtinsDict["enumerate"], this.mkTuple([it.subs[0], Value.VInt(i_ = it.pos)])]);
+            return this.mkTuple([this.builtinRef("enumerate"), this.mkTuple([it.subs[0], Value.VInt(i_ = it.pos)])]);
         }
         if (tn == "zip") {
             let zt = this.mkTuple(it.subs);
             match it.fnv {
-                VBool(_) => { return this.mkTuple([this.builtinsDict["zip"], zt, Value.VBool(b_ = true)]); },
-                _ => { return this.mkTuple([this.builtinsDict["zip"], zt]); },
+                VBool(_) => { return this.mkTuple([this.builtinRef("zip"), zt, Value.VBool(b_ = true)]); },
+                _ => { return this.mkTuple([this.builtinRef("zip"), zt]); },
             }
         }
         if (tn == "map") {
@@ -2966,12 +2966,12 @@ pub class Builtins : TypeMethods {
                 margs.push(s);
             }
             if (it.strict) {
-                return this.mkTuple([this.builtinsDict["map"], this.mkTuple(margs), Value.VBool(b_ = true)]);
+                return this.mkTuple([this.builtinRef("map"), this.mkTuple(margs), Value.VBool(b_ = true)]);
             }
-            return this.mkTuple([this.builtinsDict["map"], this.mkTuple(margs)]);
+            return this.mkTuple([this.builtinRef("map"), this.mkTuple(margs)]);
         }
         if (tn == "filter") {
-            return this.mkTuple([this.builtinsDict["filter"], this.mkTuple([it.fnv, it.subs[0]])]);
+            return this.mkTuple([this.builtinRef("filter"), this.mkTuple([it.fnv, it.subs[0]])]);
         }
         if (tn == "callable_iterator") {
             if (done) {
@@ -2987,7 +2987,7 @@ pub class Builtins : TypeMethods {
         }
         if (tn == "list_reverseiterator" or tn == "reversed") {
             let n = it.items.len();
-            let revF = this.builtinsDict["reversed"];
+            let revF = this.builtinRef("reversed");
             if (done or it.pos >= n) {
                 let empty = if (tn == "reversed") { this.mkTuple([]) } else { this.mkList([]) };
                 return this.mkTuple([revF, this.mkTuple([empty])]);
@@ -6609,7 +6609,7 @@ pub class Builtins : TypeMethods {
         var hook = Value.VNone;
         var found = false;
         try {
-            let m = this.callValue(this.builtinsDict["__import__"], [Value.VStr(s_ = modPath), Value.VNone, Value.VNone,
+            let m = this.callValue(this.builtinRef("__import__"), [Value.VStr(s_ = modPath), Value.VNone, Value.VNone,
                 this.mkList([Value.VStr(s_ = "__name__")])], {});
             hook = this.getAttr(m, attr);
             found = true;
