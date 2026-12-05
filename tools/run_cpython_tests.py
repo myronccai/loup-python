@@ -202,8 +202,11 @@ def run_module(interpreter: list, driver: str, library: str, name: str, timeout:
     proc.stdout = stdout
     proc.stderr = stderr
     for line in proc.stdout.splitlines():
-        if line.startswith(RESULT_TAG) is True:
-            result = json.loads(line[len(RESULT_TAG):])
+        # A test that prints without a final newline (test_format's
+        # verbose output) leaves the tag in the middle of a line.
+        at = line.rfind(RESULT_TAG)
+        if at >= 0:
+            result = json.loads(line[at + len(RESULT_TAG):])
             return result
     tail = [line for line in (proc.stderr or proc.stdout).strip().splitlines() if line.strip()]
     detail = tail[-1].strip()[:200] if len(tail) > 0 else f"exit status {proc.returncode}"

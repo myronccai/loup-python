@@ -971,6 +971,27 @@ func specDigit(acc: int, d: int): int {
     return acc * 10 + d;
 }
 
+## A format code as CPython's "Unknown format code" error shows it: a
+## code past ASCII as \\x and its hex digits.
+pub func formatCodeText(code: string): string {
+    let n = codeOf(code);
+    if (n > 127) {
+        return "\\x" + intToBase(n, 16, "");
+    }
+    return code;
+}
+
+## CPython's error for a second grouping character after `first`.
+func checkSecondGrouping(cs: list[string], i: int, first: string): void {
+    if (i >= cs.len() or (cs[i] != "," and cs[i] != "_")) {
+        return;
+    }
+    if (cs[i] == first) {
+        throw FormatError(i"Cannot specify '{$ first $}' with '{$ first $}'.");
+    }
+    throw FormatError("Cannot specify both ',' and '_'.");
+}
+
 pub func parseSpec(spec: string): FmtSpec {
     let cs = spec.chars();
     let n = cs.len();
@@ -1014,6 +1035,7 @@ pub func parseSpec(spec: string): FmtSpec {
     if (i < n and (cs[i] == "," or cs[i] == "_")) {
         grouping = cs[i];
         i += 1;
+        checkSecondGrouping(cs, i, grouping);
     }
     var precision = -1;
     var fracSep = "";
@@ -1030,6 +1052,7 @@ pub func parseSpec(spec: string): FmtSpec {
         if (i < n and (cs[i] == "," or cs[i] == "_")) {
             fracGrouping = cs[i];
             i += 1;
+            checkSecondGrouping(cs, i, fracGrouping);
         }
         if (!any and fracGrouping == "") {
             throw FormatError("Format specifier missing precision");
@@ -1098,7 +1121,7 @@ pub func padFormatted(sign: string, body: string, spec: FmtSpec, defaultAlign: s
 
 pub func formatStrSpec(s: string, spec: FmtSpec): string {
     if (spec.ftype != "" and spec.ftype != "s") {
-        throw FormatError(i"Unknown format code '{$ spec.ftype $}' for object of type 'str'");
+        throw FormatError(i"Unknown format code '{$ formatCodeText(spec.ftype) $}' for object of type 'str'");
     }
     if (spec.sign != "") {
         throw FormatError("Sign not allowed in string format specifier");
@@ -1134,34 +1157,76 @@ pub func formatIntSpec(n: int, spec: FmtSpec): string {
     if (t == "c") {
         return padFormatted("", charOf(n), spec, "<");
     }
-    let neg = n < 0;
-    var digits = "";
-    var prefix = "";
+    let base = intSpecBase(t);
+    let digits = intDigits(n, base, t == "X");
+    return formatIntDigits(n < 0, digits, spec);
+}
+
+## The base of an integer presentation type, with CPython's error for one
+## an int does not have.
+pub func intSpecBase(t: string): int {
     if (t == "" or t == "d" or t == "n") {
-        digits = intDigits(n, 10, false);
-    } else if (t == "x" or t == "X") {
-        digits = intDigits(n, 16, t == "X");
-        if (spec.alt) {
-            prefix = if (t == "X") { "0X" } else { "0x" };
-        }
-    } else if (t == "o") {
-        digits = intDigits(n, 8, false);
-        if (spec.alt) {
+        return 10;
+    }
+    if (t == "x" or t == "X") {
+        return 16;
+    }
+    if (t == "o") {
+        return 8;
+    }
+    if (t == "b") {
+        return 2;
+    }
+    throw FormatError(i"Unknown format code '{$ formatCodeText(t) $}' for object of type 'int'");
+}
+
+## An integer's digits (of its magnitude, in the spec's base) with its
+## sign, "#" prefix, grouping and padding.
+pub func formatIntDigits(neg: bool, digitsIn: string, spec: FmtSpec): string {
+    let t = spec.ftype;
+    if (spec.negzero) {
+        throw FormatError("Negative zero coercion (z) not allowed in integer format specifier");
+    }
+    var digits = digitsIn;
+    var prefix = "";
+    if (spec.alt) {
+        if (t == "x") {
+            prefix = "0x";
+        } else if (t == "X") {
+            prefix = "0X";
+        } else if (t == "o") {
             prefix = "0o";
-        }
-    } else if (t == "b") {
-        digits = intDigits(n, 2, false);
-        if (spec.alt) {
+        } else if (t == "b") {
             prefix = "0b";
         }
-    } else {
-        throw FormatError(i"Unknown format code '{$ t $}' for object of type 'int'");
     }
+    let head = signPrefix(neg, spec.sign) + prefix;
     if (spec.grouping != "") {
         let every = if (t == "" or t == "d" or t == "n") { 3 } else { 4 };
-        digits = groupDigits(digits, spec.grouping, every);
+        if (spec.zero and spec.align == "") {
+            digits = zeroGroup(digits, spec.grouping, every, spec.width - head.len());
+        } else {
+            digits = groupDigits(digits, spec.grouping, every);
+        }
     }
-    return padFormatted(signPrefix(neg, spec.sign) + prefix, digits, spec, ">");
+    return padFormatted(head, digits, spec, ">");
+}
+
+## Digits grouped by `every` with sep and zero-filled to at least
+## minWidth, as CPython fills a "0" format with grouping: the padding is
+## grouped too and never starts with a separator.
+pub func zeroGroup(digits: string, sep: string, every: int, minWidth: int): string {
+    var grouped = groupDigits(digits, sep, every);
+    var count = digits.len();
+    while (grouped.len() < minWidth) {
+        if (count % every == 0) {
+            grouped = "0" + sep + grouped;
+        } else {
+            grouped = "0" + grouped;
+        }
+        count += 1;
+    }
+    return grouped;
 }
 
 pub func pow10(k: int): float {
@@ -1388,7 +1453,7 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
             body = m + expSuffix(e0, t == "G");
         }
     } else {
-        throw FormatError(i"Unknown format code '{$ t $}' for object of type 'float'");
+        throw FormatError(i"Unknown format code '{$ formatCodeText(t) $}' for object of type 'float'");
     }
     if (spec.grouping != "") {
         let dot = body.index_of(".");
@@ -1401,7 +1466,12 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
             intPart = body.slice(0, body.len() - 1);
             rest = "%";
         }
-        body = groupDigits(intPart, spec.grouping, 3) + rest;
+        if (spec.zero and spec.align == "") {
+            let minWidth = spec.width - signPrefix(neg, spec.sign).len() - rest.len();
+            body = zeroGroup(intPart, spec.grouping, 3, minWidth) + rest;
+        } else {
+            body = groupDigits(intPart, spec.grouping, 3) + rest;
+        }
     }
     if (spec.fracGrouping != "") {
         body = groupFraction(body, spec.fracGrouping);

@@ -32,9 +32,10 @@ from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
 from complexmath import (complexRepr, complexHash, complexPartRepr, cProd, cQuot, cPow, cAbs,
     CX_OK, CX_EDOM, CX_ERANGE);
 from strutil import (floatRepr, strRepr, intToBase, parseSpec, FmtSpec, FormatError,
-    formatStrSpec, formatIntSpec, formatFloatSpec, isNanF, isInfF, charOf, codeOf, MAX_INT, intText, asciiEscape, padFormatted, containsSub);
+    formatStrSpec, formatIntSpec, formatFloatSpec, isNanF, isInfF, charOf, codeOf, MAX_INT, intText, asciiEscape, padFormatted, containsSub,
+    isPrintableCode, formatCodeText, intSpecBase, formatIntDigits);
 from bigint import (pyHashInt, pyHashBig, pyHashFloat, pyHashTuple, bigBitOp, bigFromFloat, bigFromInt, bigToIntOpt, bigToFloat, bigCmp, bigAdd, bigSub,
-    bigMul, bigDivmod, bigPow, bigToString, bigNeg, bigAbs, bigIsOdd, bigBitLenApprox, pow2Float);
+    bigMul, bigDivmod, bigPow, bigToString, bigToBase, bigNeg, bigAbs, bigIsOdd, bigBitLenApprox, pow2Float);
 from core.math import (floor, pow, isNan);
 from startup import (StartConfig);
 
@@ -3519,7 +3520,7 @@ pub class PyRuntime {
         if (spec == "") {
             return complexRepr(r, i);
         }
-        let fs = this.parseFmtSpec(spec);
+        let fs = this.parseFmtSpec(spec, "complex");
         if (fs.zero) {
             this.raiseErr("ValueError", "Zero padding is not allowed in complex format specifier");
         }
@@ -3541,7 +3542,7 @@ pub class PyRuntime {
             t = "g";
         }
         if (t.len() != 1 or !"eEfFgGr".contains(t)) {
-            this.raiseErr("ValueError", i"Unknown format code '{$ t $}' for object of type 'complex'");
+            this.raiseErr("ValueError", i"Unknown format code '{$ formatCodeText(t) $}' for object of type 'complex'");
         }
         var reText = "";
         var imText = "";
@@ -3579,10 +3580,13 @@ pub class PyRuntime {
     }
 
     ## The parsed format spec, with CPython's error for a malformed one.
-    pub safe modifier func parseFmtSpec(spec: string): FmtSpec {
+    pub safe modifier func parseFmtSpec(spec: string, tn: string): FmtSpec {
         try {
             return parseSpec(spec);
         } catch (FormatError as e) {
+            if (e.message == "Invalid format specifier") {
+                this.raiseErr("ValueError", i"Invalid format specifier '{$ spec $}' for object of type '{$ tn $}'");
+            }
             this.raiseErr("ValueError", e.message);
         }
         return parseSpec("");
@@ -6020,20 +6024,26 @@ pub class PyRuntime {
                     return formatIntSpec(i, fs);
                 },
                 VBig(b) => {
-                    if (fs.ftype == "" or fs.ftype == "d") {
-                        let digits = this.bigDecimal(bigAbs(b));
-                        let sign = if (b.sign < 0) { "-" } else if (fs.sign == "+") { "+" } else { "" };
-                        let fs2 = FmtSpec(fill = fs.fill, align = fs.align, sign = "", alt = false, zero = fs.zero,
-                            width = fs.width - sign.len(), grouping = fs.grouping, precision = -1, ftype = "s",
-                            negzero = false, fracGrouping = "");
-                        let _u = fs2;
-                        return sign + digits;
+                    if ("eEfFgG%".contains(fs.ftype) and fs.ftype != "") {
+                        return formatFloatSpec(this.bigAsFloat(b), fs);
                     }
-                    return formatFloatSpec(this.bigAsFloat(b), fs);
+                    if (fs.precision >= 0) {
+                        this.raiseErr("ValueError", "Precision not allowed in integer format specifier");
+                    }
+                    if (fs.ftype == "c") {
+                        this.raiseErr("OverflowError", "Python int too large to convert to C long");
+                    }
+                    let base = intSpecBase(fs.ftype);
+                    let mag = bigAbs(b);
+                    var digits = if (base == 10) { this.bigDecimal(mag) } else { bigToBase(mag, base) };
+                    if (fs.ftype == "X") {
+                        digits = digits.toUpperCase();
+                    }
+                    return formatIntDigits(b.sign < 0, digits, fs);
                 },
                 VFloat(f) => {
                     if (fs.ftype == "d" or fs.ftype == "x" or fs.ftype == "o" or fs.ftype == "b" or fs.ftype == "c") {
-                        this.raiseErr("ValueError", i"Unknown format code '{$ fs.ftype $}' for object of type 'float'");
+                        this.raiseErr("ValueError", i"Unknown format code '{$ formatCodeText(fs.ftype) $}' for object of type 'float'");
                     }
                     return formatFloatSpec(f, fs);
                 },
@@ -6043,6 +6053,9 @@ pub class PyRuntime {
                 },
             }
         } catch (FormatError as e) {
+            if (e.message == "Invalid format specifier") {
+                this.raiseErr("ValueError", i"Invalid format specifier '{$ spec $}' for object of type '{$ this.typeName(v) $}'");
+            }
             this.raiseErr("ValueError", e.message);
             return "";
         }
@@ -6146,6 +6159,13 @@ pub class PyRuntime {
             }
             var width = "";
             if (i < cs.len() and cs[i] == "*") {
+                if (keyArg.is_some()) {
+                    this.raiseErr("ValueError", i"* cannot be used with a parenthesised mapping key at position {$ pctPos $}");
+                }
+                if (!isTuple) {
+                    # A * takes its value from a tuple of arguments only.
+                    this.typeError(i"not enough arguments for format string (got {$ argList.len() $})");
+                }
                 if (ai >= argList.len()) {
                     this.typeError(i"not enough arguments for format string (got {$ argList.len() $})");
                 }
@@ -6156,6 +6176,9 @@ pub class PyRuntime {
                 while (i < cs.len() and cs[i] >= "0" and cs[i] <= "9") {
                     width = width + cs[i];
                     i += 1;
+                }
+                if (width.len() > 18 and (width.len() > 19 or width > "9223372036854775807")) {
+                    this.raiseErr("ValueError", i"width too big at position {$ pctPos $}");
                 }
             }
             if (width.startsWith("-")) {
@@ -6168,6 +6191,13 @@ pub class PyRuntime {
                 hasPrec = true;
                 i += 1;
                 if (i < cs.len() and cs[i] == "*") {
+                    if (keyArg.is_some()) {
+                        this.raiseErr("ValueError", i"* cannot be used with a parenthesised mapping key at position {$ pctPos $}");
+                    }
+                    if (!isTuple) {
+                        # A * takes its value from a tuple of arguments only.
+                        this.typeError(i"not enough arguments for format string (got {$ argList.len() $})");
+                    }
                     if (ai >= argList.len()) {
                         this.typeError(i"not enough arguments for format string (got {$ argList.len() $})");
                     }
@@ -6179,6 +6209,9 @@ pub class PyRuntime {
                     while (i < cs.len() and cs[i] >= "0" and cs[i] <= "9") {
                         prec = prec + cs[i];
                         i += 1;
+                    }
+                    if (prec.len() > 9 and (prec.len() > 10 or prec > "2147483647")) {
+                        this.raiseErr("ValueError", i"precision too big at position {$ pctPos $}");
                     }
                 }
             }
@@ -6198,7 +6231,8 @@ pub class PyRuntime {
             match keyArg {
                 Some(k) => {
                     arg = k;
-                    argName = "format argument '" + keyName + "'";
+                    let keyShown = if (this.pctBytes) { bytesRepr(keyName) } else { strRepr(keyName) };
+                    argName = "format argument " + keyShown;
                 },
                 None => {
                     if (usedKey) {
@@ -6241,6 +6275,9 @@ pub class PyRuntime {
                 let text = if (conv == "s") { this.pyStr(arg) } else if (conv == "r") { this.pyRepr(arg) } else { asciiEscape(this.pyRepr(arg)) };
                 spec = align + width + (if (hasPrec) { "." + prec } else { "" });
                 out.push(this.formatValue(Value.VStr(s_ = text), if (align == "" and width != "") { ">" + spec } else { spec }));
+            } else if (hasPrec and (conv == "d" or conv == "i" or conv == "u" or conv == "x" or conv == "X" or conv == "o")) {
+                let nv = this.pctInt(arg, argName, conv, conv == "d" or conv == "i" or conv == "u");
+                out.push(this.pctIntPrecision(nv, conv, prec, width, align, sign, zero, alt == "#"));
             } else if (conv == "d" or conv == "i" or conv == "u") {
                 let nv = this.pctInt(arg, argName, conv, true);
                 spec = align + sign + (if (zero) { "0" } else { "" }) + width;
@@ -6258,7 +6295,7 @@ pub class PyRuntime {
                 spec = align + width;
                 out.push(this.formatValue(Value.VStr(s_ = ch), if (align == "" and width != "") { ">" + spec } else { spec }));
             } else {
-                this.raiseErr("ValueError", i"unsupported format %{$ conv $} at position {$ pctPos $}");
+                this.raiseErr("ValueError", this.pctUnsupported(conv, pctPos, i - 1));
             }
         }
         match mapping {
@@ -6274,10 +6311,82 @@ pub class PyRuntime {
         return out.join("");
     }
 
+    ## CPython's error for a conversion character % does not know: a
+    ## printable ASCII one is named, others are shown by code point.
+    pub safe modifier func pctUnsupported(conv: string, pctPos: int, at: int): string {
+        let n = codeOf(conv);
+        if ((n >= 65 and n <= 90) or (n >= 97 and n <= 122)) {
+            return i"unsupported format %{$ conv $} at position {$ pctPos $}";
+        }
+        if (n >= 32 and n < 127) {
+            return i"stray % at position {$ pctPos $} or unexpected format character {$ strRepr(conv) $} at position {$ at $}";
+        }
+        if (this.pctBytes) {
+            var hex = intToBase(n, 16, "");
+            if (hex.len() < 2) {
+                hex = "0" + hex;
+            }
+            return i"stray % at position {$ pctPos $} or unexpected format character with code 0x{$ hex $} at position {$ at $}";
+        }
+        var code = intToBase(n, 16, "").toUpperCase();
+        while (code.len() < 4) {
+            code = "0" + code;
+        }
+        if (isPrintableCode(n)) {
+            return i"stray % at position {$ pctPos $} or unexpected format character {$ strRepr(conv) $} (U+{$ code $}) at position {$ at $}";
+        }
+        return i"stray % at position {$ pctPos $} or unexpected format character U+{$ code $} at position {$ at $}";
+    }
+
+    ## %d, %x or %o with a precision: the digits padded with zeros to it,
+    ## then the sign and prefix, then the width, as CPython's formatlong.
+    pub safe modifier func pctIntPrecision(nv: Value, conv: string, prec: string, width: string, align: string,
+            sign: string, zero: bool, alt: bool): string {
+        let neg = this.lessThan(nv, Value.VInt(i_ = 0));
+        let mag = if (neg) { this.negate(nv) } else { nv };
+        let code = if (conv == "x" or conv == "X" or conv == "o") { conv } else { "d" };
+        var digits = this.formatValue(mag, code);
+        let want = if (prec == "") { 0 } else { prec.toInt() };
+        if (want > 2147483644) {
+            this.raiseErr("OverflowError", "precision too large");
+        }
+        if (digits.len() < want) {
+            digits = "0".repeat(want - digits.len()) + digits;
+        }
+        var head = if (neg) { "-" } else { sign };
+        if (alt and conv == "x") {
+            head = head + "0x";
+        } else if (alt and conv == "X") {
+            head = head + "0X";
+        } else if (alt and conv == "o") {
+            head = head + "0o";
+        }
+        let total = if (width == "") { 0 } else { width.toInt() };
+        let size = head.len() + digits.len();
+        if (size >= total) {
+            return head + digits;
+        }
+        if (align == "<") {
+            return head + digits + " ".repeat(total - size);
+        }
+        if (zero) {
+            return head + "0".repeat(total - size) + digits;
+        }
+        return " ".repeat(total - size) + head + digits;
+    }
+
     ## The int a `*` width or precision takes from argument k.
     pub safe modifier func pctStarArg(v: Value, k: int, what: string): int {
         match v {
-            VInt(n) => { return n; },
+            VInt(n) => {
+                # A width is a Py_ssize_t that can be negated, a precision a
+                # C int, as in CPython.
+                let tooBig = if (what == "precision") { n > 2147483647 or n < -2147483648 } else { n == 0 - 9223372036854775807 - 1 };
+                if (tooBig) {
+                    this.raiseErr("OverflowError", i"format argument {$ k + 1 $}: too big for {$ what $}");
+                }
+                return n;
+            },
             VBool(b) => { return if (b) { 1 } else { 0 }; },
             VBig(_) => {
                 this.raiseErr("OverflowError", i"format argument {$ k + 1 $}: too big for {$ what $}");
@@ -6870,6 +6979,7 @@ pub class PyRuntime {
                 if (s.len() == 1) {
                     return s;
                 }
+                this.typeError(i"{$ argName $}: %c requires an integer in range(256) or a single byte, not a {$ this.typeName(v) $} object of length {$ s.len() $}");
             },
             None => {},
         }
@@ -6878,6 +6988,9 @@ pub class PyRuntime {
                 if (n >= 0 and n < 256) {
                     return charOf(n);
                 }
+                this.raiseErr("OverflowError", i"{$ argName $}: %c argument not in range(256)");
+            },
+            VBig(_) => {
                 this.raiseErr("OverflowError", i"{$ argName $}: %c argument not in range(256)");
             },
             VBool(b) => { return charOf(if (b) { 1 } else { 0 }); },
