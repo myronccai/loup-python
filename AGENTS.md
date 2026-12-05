@@ -108,7 +108,7 @@ usersguide/ architecture, Loup notes, testing, coding standards
   import (about 4 µs per line natively) and read from its cache file in
   `__pycache__` after that, but running its body costs every time. Don't
   add imports to commonly used modules without measuring; load rarely used
-  parts lazily (see how `collections` loads `UserDict` through a module
+  parts lazily (see how `zlib` computes `__version__` in a module
   `__getattr__`).
 
 ## Coding standards

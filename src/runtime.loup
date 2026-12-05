@@ -28,7 +28,7 @@ from typedicts import (TYPE_DICT_NAMES, TYPE_DICT_NONE, TYPE_DICT_DESCR, TYPE_LA
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
     CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
-    Param, PARAM_KWONLY);
+    Param, PARAM_KWONLY, PARAM_NORMAL);
 from complexmath import (complexRepr, complexHash, complexPartRepr, cProd, cQuot, cPow, cAbs,
     CX_OK, CX_EDOM, CX_ERANGE);
 from strutil import (floatRepr, strRepr, intToBase, parseSpec, FmtSpec, FormatError,
@@ -9510,6 +9510,10 @@ pub class PyRuntime {
                     this.raiseErr("AttributeError", "readonly attribute");
                     return;
                 }
+                if (name == "__defaults__" or name == "__kwdefaults__") {
+                    this.setFuncDefaults(f, name, v);
+                    return;
+                }
                 f.setAttr(name, v);
                 return;
             },
@@ -9539,6 +9543,95 @@ pub class PyRuntime {
             }
         }
         this.raiseErr("AttributeError", i"'{$ this.typeName(obj) $}' object has no attribute '{$ name $}'");
+    }
+
+    ## function.__defaults__ = tuple or None (the last positional
+    ## parameters take the values) and function.__kwdefaults__ = dict or
+    ## None (keyword-only parameters named in it), as CPython's setters;
+    ## the other kind of default is kept.
+    pub safe modifier func setFuncDefaults(f: PyFunction, name: string, v: Value): void {
+        let positional = name == "__defaults__";
+        var items: list[Value] = [];
+        var kw: Option[PyDict] = None;
+        match v {
+            VNone => {},
+            VTuple(t) => {
+                if (!positional) {
+                    this.typeError("__kwdefaults__ must be set to a dict object");
+                    return;
+                }
+                items = t.items;
+            },
+            VDict(d) => {
+                if (positional) {
+                    this.typeError("__defaults__ must be set to a tuple object");
+                    return;
+                }
+                kw = Some(d);
+            },
+            _ => {
+                let what = if (positional) { "__defaults__ must be set to a tuple object" } else { "__kwdefaults__ must be set to a dict object" };
+                this.typeError(what);
+                return;
+            },
+        }
+        var names: list[string] = [];
+        var kinds: list[int] = [];
+        for (p in f.fd.params) {
+            match p {
+                Param.P(pn, _, pk) => {
+                    names.push(pn);
+                    kinds.push(pk);
+                },
+            }
+        }
+        var out: dict[string, Value] = {};
+        # The kind not being set keeps its values.
+        var i = 0;
+        while (i < names.len()) {
+            let keep = if (positional) { kinds[i] == PARAM_KWONLY } else { kinds[i] == PARAM_NORMAL };
+            if (keep) {
+                match vget(f.defaults, names[i]) {
+                    Some(dv) => { out[names[i]] = dv; },
+                    None => {},
+                }
+            }
+            i += 1;
+        }
+        if (positional) {
+            var normal: list[string] = [];
+            for (j in 0..names.len()) {
+                if (kinds[j] == PARAM_NORMAL) {
+                    normal.push(names[j]);
+                }
+            }
+            # Extra values (more than parameters) are kept by CPython but
+            # bind nothing.
+            var k = items.len() - 1;
+            var at = normal.len() - 1;
+            while (k >= 0 and at >= 0) {
+                out[normal[at]] = items[k];
+                k -= 1;
+                at -= 1;
+            }
+        } else {
+            match kw {
+                Some(d) => {
+                    for (j in 0..names.len()) {
+                        if (kinds[j] == PARAM_KWONLY) {
+                            match this.dictGet(d, Value.VStr(s_ = names[j])) {
+                                Some(dv) => { out[names[j]] = dv; },
+                                None => {},
+                            }
+                        }
+                    }
+                },
+                None => {},
+            }
+        }
+        var target = f;
+        target.setDefaults(out);
+        return;
     }
 
     ## A module's __annotations__ when its namespace has none (PEP 649, as

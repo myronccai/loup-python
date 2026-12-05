@@ -658,7 +658,7 @@ pub class PyFunction {
     pub let fd: FuncDef;
     pub let closure: Scope;
     pub let globals: Scope;
-    pub let defaults: dict[string, Value];
+    pub var defaults: dict[string, Value];
     pub let filename: string;
     pub var owner: Option[PyClass] = None;
     pub var name: string;
@@ -680,6 +680,12 @@ pub class PyFunction {
         this.filename = filename;
         this.name = fd.name;
         this.qualname = qualname;
+    }
+
+    ## Replaces the defaults (an assignment to __defaults__ or
+    ## __kwdefaults__).
+    pub modifier func setDefaults(d: dict[string, Value]): void {
+        this.defaults = d;
     }
 
     pub modifier func setSimple(b: bool): void {

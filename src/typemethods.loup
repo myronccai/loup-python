@@ -318,12 +318,20 @@ pub class TypeMethods : PyRuntime {
                     _ => false,
                 };
             },
+            VDict(_) => {
+                comparable = match na {
+                    VDict(_) => true,
+                    _ => false,
+                };
+            },
             _ => {},
         }
         if (!comparable) {
             return Value.VNotImpl;
         }
-        return Value.VBool(b_ = this.pyEq(sv, a0));
+        # The builtin values: through sv itself a subclass's own __eq__
+        # (which may be what called this, as OrderedDict's does) would run.
+        return Value.VBool(b_ = this.pyEq(nv, na));
     }
 
     ## A builtin type's __ne__ called directly: the inverse of __eq__ (a
@@ -331,8 +339,21 @@ pub class TypeMethods : PyRuntime {
     ## NotImplemented.
     pub safe modifier func dunderNe(sv: Value, a0: Value): Value {
         var r = Value.VNotImpl;
+        var plain = false;
+        match this.nativeOrSelf(sv) {
+            VInst(_) => { plain = true; },
+            _ => {},
+        }
+        # object.__ne__ inverts the class's __eq__; a builtin's own __ne__
+        # (dict.__ne__ on a dict subclass) compares the builtin values.
         match this.instUserMethod(sv, "__eq__") {
-            Some(m) => { r = this.callValueBound(m, sv, [a0]); },
+            Some(m) => {
+                if (plain) {
+                    r = this.callValueBound(m, sv, [a0]);
+                } else {
+                    r = this.dunderEq(sv, a0);
+                }
+            },
             None => { r = this.dunderEq(sv, a0); },
         }
         match r {

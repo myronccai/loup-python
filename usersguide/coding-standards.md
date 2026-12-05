@@ -100,7 +100,7 @@ Other rules for `lib/`:
 - Keep imports minimal at module level. Every module is parsed on every run
   that imports it (about 0.3 ms per line), so a heavy dependency belongs
   inside the function that needs it or behind a module `__getattr__`
-  (`collections` loads `UserDict` that way).
+  (`zlib` computes `__version__` that way).
 - After any change, run `python3 tools/embed_pylib.py`.
 - Record anything that still differs from CPython in
   `specs/python-subset.md`.
