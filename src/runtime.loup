@@ -6057,7 +6057,7 @@ pub class PyRuntime {
                 if (ai >= argList.len()) {
                     this.typeError(i"not enough arguments for format string (got {$ argList.len() $})");
                 }
-                width = intText(this.pctStarArg(argList[ai], ai));
+                width = intText(this.pctStarArg(argList[ai], ai, "width"));
                 ai += 1;
                 i += 1;
             } else {
@@ -6079,7 +6079,7 @@ pub class PyRuntime {
                     if (ai >= argList.len()) {
                         this.typeError(i"not enough arguments for format string (got {$ argList.len() $})");
                     }
-                    let pv = this.pctStarArg(argList[ai], ai);
+                    let pv = this.pctStarArg(argList[ai], ai, "precision");
                     prec = intText(if (pv < 0) { 0 } else { pv });
                     ai += 1;
                     i += 1;
@@ -6183,10 +6183,14 @@ pub class PyRuntime {
     }
 
     ## The int a `*` width or precision takes from argument k.
-    pub safe modifier func pctStarArg(v: Value, k: int): int {
+    pub safe modifier func pctStarArg(v: Value, k: int, what: string): int {
         match v {
             VInt(n) => { return n; },
             VBool(b) => { return if (b) { 1 } else { 0 }; },
+            VBig(_) => {
+                this.raiseErr("OverflowError", i"format argument {$ k + 1 $}: too big for {$ what $}");
+                return 0;
+            },
             _ => {},
         }
         this.typeError(i"format argument {$ k + 1 $}: * requires int, not {$ this.typeName(v) $}");
@@ -6312,6 +6316,13 @@ pub class PyRuntime {
     # ------------------------------------------------------------ sequences
 
     pub safe modifier func toIndex(v: Value): int {
+        let msg = i"'{$ this.typeName(v) $}' object cannot be interpreted as an integer";
+        return this.toIndexMsg(v, msg);
+    }
+
+    ## toIndex, raising TypeError(msg) when v has no __index__ (a sequence
+    ## names its own type in that message).
+    pub safe modifier func toIndexMsg(v: Value, msg: string): int {
         match v {
             VInt(i) => { return i; },
             VBool(b) => { return if (b) { 1 } else { 0 }; },
@@ -6332,7 +6343,7 @@ pub class PyRuntime {
             },
             _ => {},
         }
-        this.typeError(i"'{$ this.typeName(v) $}' object cannot be interpreted as an integer");
+        this.typeError(msg);
         return 0;
     }
 
@@ -6608,7 +6619,8 @@ pub class PyRuntime {
                 this.typeError(i"{$ what $} indices must be integers or slices, not {$ this.typeName(idx) $}");
             },
         }
-        var k = this.toIndex(idx);
+        let kind = if (tn == "bytes") { "byte" } else { tn };
+        var k = this.toIndexMsg(idx, i"{$ kind $} indices must be integers or slices, not {$ this.typeName(idx) $}");
         if (k < 0) {
             k += length;
         }
@@ -7137,7 +7149,7 @@ pub class PyRuntime {
                             VInst(_) => {},
                             _ => { return this.typeError(i"list indices must be integers or slices, not {$ this.typeName(idx) $}"); },
                         }
-                        return l.items[this.normIndex(this.toIndex(idx), l.items.len(), "list")];
+                        return l.items[this.normIndex(this.toIndexMsg(idx, i"list indices must be integers or slices, not {$ this.typeName(idx) $}"), l.items.len(), "list")];
                     },
                 }
             },
@@ -7151,7 +7163,7 @@ pub class PyRuntime {
                             VInst(_) => {},
                             _ => { return this.typeError(i"tuple indices must be integers or slices, not {$ this.typeName(idx) $}"); },
                         }
-                        return t.items[this.normIndex(this.toIndex(idx), t.items.len(), "tuple")];
+                        return t.items[this.normIndex(this.toIndexMsg(idx, i"tuple indices must be integers or slices, not {$ this.typeName(idx) $}"), t.items.len(), "tuple")];
                     },
                 }
             },
@@ -7208,7 +7220,7 @@ pub class PyRuntime {
                     VStr(_) => { return this.typeError("string indices must be integers, not 'str'"); },
                     _ => {
                         let n = s.len();
-                        let k = this.normIndex(this.toIndex(idx), n, "string");
+                        let k = this.normIndex(this.toIndexMsg(idx, i"string indices must be integers, not '{$ this.typeName(idx) $}'"), n, "string");
                         return Value.VStr(s_ = s[k]);
                     },
                 }

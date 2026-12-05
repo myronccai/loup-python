@@ -421,6 +421,9 @@ pub func splitSep(s: string, sep: string, maxsplit: int): list[string] {
 }
 
 pub func rsplitSep(s: string, sep: string, maxsplit: int): list[string] {
+    if (hasBorder(sep)) {
+        return rsplitOverlapping(s, sep, maxsplit);
+    }
     if (maxsplit < 0) {
         return s.split(sep);
     }
@@ -436,6 +439,37 @@ pub func rsplitSep(s: string, sep: string, maxsplit: int): list[string] {
         i += 1;
     }
     return out;
+}
+
+## Whether a proper prefix of sep is also its suffix ("aa", "abab"): then
+## matches found from the left and from the right can differ.
+pub func hasBorder(sep: string): bool {
+    let m = sep.len();
+    var k = 1;
+    while (k < m) {
+        if (sep.slice(0, k) == sep.slice(m - k)) {
+            return true;
+        }
+        k += 1;
+    }
+    return false;
+}
+
+## str.rsplit(sep) for a separator that can overlap itself: matches are
+## taken from the right, as CPython does.
+func rsplitOverlapping(s: string, sep: string, maxsplit: int): list[string] {
+    var tail: list[string] = [];
+    var rest = s;
+    while (maxsplit < 0 or tail.len() < maxsplit) {
+        let at = rfind(rest, sep);
+        if (at < 0) {
+            break;
+        }
+        tail.push(rest.slice(at + sep.len()));
+        rest = rest.slice(0, at);
+    }
+    tail.push(rest);
+    return reversedStrings(tail);
 }
 
 pub func stripChars(s: string, chars: string, left: bool, right: bool, whitespace: bool): string {
@@ -689,7 +723,16 @@ pub func rfind(s: string, sub: string): int {
         return if (sub.len() == 0) { s.len() } else { -1 };
     }
     let last = parts[parts.len() - 1];
-    return s.len() - last.len() - sub.len();
+    let at = s.len() - last.len() - sub.len();
+    if (!hasBorder(sub)) {
+        return at;
+    }
+    # The last match overlaps the last one split found: it starts within
+    # sub.len() of it.
+    let stop = if (at + 2 * sub.len() - 1 < s.len()) { at + 2 * sub.len() - 1 } else { s.len() };
+    let window = s.slice(at, stop);
+    let offs = kmpOffsets(window, sub, true, true);
+    return at + charIndexOfByte(window, offs[offs.len() - 1]);
 }
 
 pub func expandTabs(s: string, size: int): string {
