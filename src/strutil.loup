@@ -472,6 +472,107 @@ func rsplitOverlapping(s: string, sep: string, maxsplit: int): list[string] {
     return reversedStrings(tail);
 }
 
+## The text float() parses, as CPython reads it: Unicode spaces and
+## decimal digits become ASCII ones (not for bytes: ascii true), ASCII
+## spaces around it are dropped, and an underscore must stand between two
+## digits; the result is "" when the text is not a float literal, inf,
+## infinity or nan.
+pub func floatSyntax(text: string, ascii: bool): string {
+    var cs: list[string] = [];
+    for (c in text.chars()) {
+        if (c <= "~") {
+            cs.push(c);
+            continue;
+        }
+        if (ascii) {
+            return "";
+        }
+        if (isSpaceChar(c)) {
+            cs.push(" ");
+            continue;
+        }
+        let dv = udb.decimalValue(codeOf(c), false);
+        if (dv < 0) {
+            return "";
+        }
+        cs.push(charOf(48 + dv));
+    }
+    var a = 0;
+    var b = cs.len();
+    while (a < b and isAsciiSpaceChar(cs[a])) {
+        a += 1;
+    }
+    while (b > a and isAsciiSpaceChar(cs[b - 1])) {
+        b -= 1;
+    }
+    var out: list[string] = [];
+    var i = a;
+    while (i < b) {
+        let c = cs[i];
+        if (c == "_") {
+            if (i == a or i + 1 >= b or !isAsciiDigitChar(cs[i - 1]) or !isAsciiDigitChar(cs[i + 1])) {
+                return "";
+            }
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    let body = out.join("");
+    let n = out.len();
+    var j = 0;
+    if (j < n and (out[j] == "+" or out[j] == "-")) {
+        j += 1;
+    }
+    let word = body.slice(j).toLowerCase();
+    if (word == "inf" or word == "infinity" or word == "nan") {
+        return body;
+    }
+    var digits = 0;
+    while (j < n and isAsciiDigitChar(out[j])) {
+        j += 1;
+        digits += 1;
+    }
+    if (j < n and out[j] == ".") {
+        j += 1;
+        while (j < n and isAsciiDigitChar(out[j])) {
+            j += 1;
+            digits += 1;
+        }
+    }
+    if (digits == 0) {
+        return "";
+    }
+    if (j < n and (out[j] == "e" or out[j] == "E")) {
+        j += 1;
+        if (j < n and (out[j] == "+" or out[j] == "-")) {
+            j += 1;
+        }
+        var expDigits = 0;
+        while (j < n and isAsciiDigitChar(out[j])) {
+            j += 1;
+            expDigits += 1;
+        }
+        if (expDigits == 0) {
+            return "";
+        }
+    }
+    if (j != n) {
+        return "";
+    }
+    return body;
+}
+
+## Whether c is an ASCII space as Py_ISSPACE reads it.
+pub func isAsciiSpaceChar(c: string): bool {
+    return c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{b}" or c == "\u{c}";
+}
+
+## Whether c is an ASCII digit.
+pub func isAsciiDigitChar(c: string): bool {
+    return c >= "0" and c <= "9" and c.len() == 1;
+}
+
 pub func stripChars(s: string, chars: string, left: bool, right: bool, whitespace: bool): string {
     let cs = s.chars();
     var a = 0;
@@ -855,6 +956,8 @@ pub struct FmtSpec {
     pub grouping: string;
     pub precision: int;
     pub ftype: string;
+    pub negzero: bool;
+    pub fracGrouping: string;
 }
 
 pub class FormatError : Exception {}
@@ -887,6 +990,11 @@ pub func parseSpec(spec: string): FmtSpec {
         sign = cs[i];
         i += 1;
     }
+    var negzero = false;
+    if (i < n and cs[i] == "z") {
+        negzero = true;
+        i += 1;
+    }
     var alt = false;
     if (i < n and cs[i] == "#") {
         alt = true;
@@ -908,6 +1016,7 @@ pub func parseSpec(spec: string): FmtSpec {
         i += 1;
     }
     var precision = -1;
+    var fracSep = "";
     if (i < n and cs[i] == ".") {
         i += 1;
         precision = 0;
@@ -917,9 +1026,15 @@ pub func parseSpec(spec: string): FmtSpec {
             i += 1;
             any = true;
         }
-        if (!any) {
+        var fracGrouping = "";
+        if (i < n and (cs[i] == "," or cs[i] == "_")) {
+            fracGrouping = cs[i];
+            i += 1;
+        }
+        if (!any and fracGrouping == "") {
             throw FormatError("Format specifier missing precision");
         }
+        fracSep = fracGrouping;
     }
     var ftype = "";
     if (i < n) {
@@ -930,7 +1045,8 @@ pub func parseSpec(spec: string): FmtSpec {
         throw FormatError("Invalid format specifier");
     }
     return FmtSpec(fill = fill, align = align, sign = sign, alt = alt, zero = zero,
-        width = width, grouping = grouping, precision = precision, ftype = ftype);
+        width = width, grouping = grouping, precision = precision, ftype = ftype, negzero = negzero,
+        fracGrouping = fracSep);
 }
 
 pub func groupDigits(digits: string, sep: string, every: int): string {
@@ -987,6 +1103,9 @@ pub func formatStrSpec(s: string, spec: FmtSpec): string {
     if (spec.sign != "") {
         throw FormatError("Sign not allowed in string format specifier");
     }
+    if (spec.negzero) {
+        throw FormatError("Negative zero coercion (z) not allowed in string format specifier");
+    }
     var body = s;
     if (spec.precision >= 0 and body.len() > spec.precision) {
         body = body.chars().slice(0, spec.precision).join("");
@@ -1009,6 +1128,9 @@ pub func signPrefix(neg: bool, sign: string): string {
 
 pub func formatIntSpec(n: int, spec: FmtSpec): string {
     let t = spec.ftype;
+    if (spec.negzero) {
+        throw FormatError("Negative zero coercion (z) not allowed in integer format specifier");
+    }
     if (t == "c") {
         return padFormatted("", charOf(n), spec, "<");
     }
@@ -1211,11 +1333,17 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
             body = body + "%";
         }
         let sp = FmtSpec(fill = spec.fill, align = spec.align, sign = spec.sign, alt = spec.alt,
-            zero = false, width = spec.width, grouping = "", precision = spec.precision, ftype = spec.ftype);
+            zero = false, width = spec.width, grouping = "", precision = spec.precision, ftype = spec.ftype,
+            negzero = false, fracGrouping = "");
         return padFormatted(signPrefix(neg and !isNanF(f), spec.sign), body, sp, ">");
     }
     if (t == "" and spec.precision < 0) {
         body = floatRepr(a);
+        if (spec.alt and !body.contains(".")) {
+            # "#" keeps the decimal point: 1e+16 shows as 1.e+16.
+            let e = body.index_of("e");
+            body = if (e >= 0) { body.slice(0, e) + "." + body.slice(e) } else { body + "." };
+        }
     } else if (t == "f" or t == "F" or t == "%") {
         let prec = if (spec.precision < 0) { 6 } else { spec.precision };
         let v = if (t == "%") { a * 100.0 } else { a };
@@ -1236,7 +1364,9 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
             p = 1;
         }
         let (mant0, e0) = expAbs(a, p - 1);
-        if (e0 >= -4 and e0 < p) {
+        # With no type, CPython switches to exponent form at p - 1.
+        let limit = if (t == "") { p - 1 } else { p };
+        if (e0 >= -4 and e0 < limit) {
             body = fixedAbs(a, p - 1 - e0);
             if (!spec.alt) {
                 body = stripTrailingZeros(body);
@@ -1244,10 +1374,16 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
             if (t == "" and !body.contains(".")) {
                 body = body + ".0";
             }
+            if (spec.alt and !body.contains(".")) {
+                # "#" keeps the decimal point.
+                body = body + ".";
+            }
         } else {
             var m = mant0;
             if (!spec.alt) {
                 m = stripTrailingZeros(m);
+            } else if (!m.contains(".")) {
+                m = m + ".";
             }
             body = m + expSuffix(e0, t == "G");
         }
@@ -1267,7 +1403,60 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
         }
         body = groupDigits(intPart, spec.grouping, 3) + rest;
     }
-    return padFormatted(signPrefix(neg, spec.sign), body, spec, ">");
+    if (spec.fracGrouping != "") {
+        body = groupFraction(body, spec.fracGrouping);
+    }
+    var shownNeg = neg;
+    if (spec.negzero and neg and isZeroText(body)) {
+        # "z" turns a negative zero (after rounding) into zero.
+        shownNeg = false;
+    }
+    return padFormatted(signPrefix(shownNeg, spec.sign), body, spec, ">");
+}
+
+## Whether a formatted number has no nonzero digit.
+pub func isZeroText(body: string): bool {
+    var mant = body;
+    let e = body.toLowerCase().index_of("e");
+    if (e >= 0) {
+        mant = body.slice(0, e);
+    }
+    for (c in mant.chars()) {
+        if (c >= "1" and c <= "9") {
+            return false;
+        }
+    }
+    return true;
+}
+
+## Groups the digits after the decimal point of body by threes from the
+## left with sep (a format spec's ".6," part).
+pub func groupFraction(body: string, sep: string): string {
+    let dot = body.index_of(".");
+    if (dot < 0) {
+        return body;
+    }
+    let cs = body.chars();
+    var out: list[string] = [];
+    var i = 0;
+    while (i <= dot) {
+        out.push(cs[i]);
+        i += 1;
+    }
+    var count = 0;
+    while (i < cs.len() and isDigitChar(cs[i])) {
+        if (count > 0 and count % 3 == 0) {
+            out.push(sep);
+        }
+        out.push(cs[i]);
+        count += 1;
+        i += 1;
+    }
+    while (i < cs.len()) {
+        out.push(cs[i]);
+        i += 1;
+    }
+    return out.join("");
 }
 
 ## The position of name in names, -1 when it is not there.

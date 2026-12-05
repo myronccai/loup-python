@@ -2706,8 +2706,20 @@ pub class PyRuntime {
         match v {
             VInt(i) => { return pyHashInt(i); },
             VBool(b) => { return if (b) { 1 } else { 0 }; },
-            VFloat(f) => { return pyHashFloat(f); },
-            VComplex(r, i) => { return complexHash(pyHashFloat(r), pyHashFloat(i)); },
+            VFloat(f) => {
+                if (f != f) {
+                    # A NaN hashes by identity, as object.__hash__ does
+                    # (CPython 3.10+).
+                    return this.identity(v) / 16;
+                }
+                return pyHashFloat(f);
+            },
+            VComplex(r, i) => {
+                let own = if (r != r or i != i) { this.identity(v) / 16 } else { 0 };
+                let rh = if (r != r) { own } else { pyHashFloat(r) };
+                let ih = if (i != i) { own } else { pyHashFloat(i) };
+                return complexHash(rh, ih);
+            },
             VBig(b) => { return pyHashBig(b); },
             VTuple(t) => {
                 var hashes: list[int] = [];
@@ -2897,9 +2909,9 @@ pub class PyRuntime {
         let s = match k {
             VInst(o) => match o.native {
                 VStr(x) => x,
-                _ => { return -1; },
+                _ => { return this.hashMatchStrSlot(d, k, hk); },
             },
-            _ => { return -1; },
+            _ => { return this.hashMatchStrSlot(d, k, hk); },
         };
         let h0 = this.strHash(s);
         let h = if (h0 == -1) { -2 } else { h0 };
@@ -2909,6 +2921,32 @@ pub class PyRuntime {
         let slot = d.findStr(s);
         if (slot >= 0 and slot < d.keys.len() and this.pyEq(d.keys[slot], k)) {
             return slot;
+        }
+        return -1;
+    }
+
+    ## Slot of a str key whose hash is the user hash key hk and that equals
+    ## k, or -1: CPython finds a str key by any object that hashes and
+    ## compares as it does.
+    pub safe modifier func hashMatchStrSlot(d: PyDict, k: Value, hk: string): int {
+        let ver = d.version;
+        for (sk in d.strIdx.keys()) {
+            let h0 = this.strHash(sk);
+            let h = if (h0 == -1) { -2 } else { h0 };
+            if ("h" + intText(h) + ";" != hk) {
+                continue;
+            }
+            let slot = d.findStr(sk);
+            if (slot < 0 or slot >= d.keys.len()) {
+                continue;
+            }
+            let found = this.pyEq(d.keys[slot], k);
+            if (d.version != ver) {
+                return this.dictFind(d, k);
+            }
+            if (found) {
+                return slot;
+            }
         }
         return -1;
     }
@@ -3517,10 +3555,12 @@ pub class PyRuntime {
             }
         } else {
             let partSpec = FmtSpec(fill = " ", align = "", sign = fs.sign, alt = fs.alt, zero = false,
-                width = -1, grouping = fs.grouping, precision = fs.precision, ftype = t);
+                width = -1, grouping = fs.grouping, precision = fs.precision, ftype = t, negzero = fs.negzero,
+                fracGrouping = fs.fracGrouping);
             reText = formatFloatSpec(r, partSpec);
             let imSpec = FmtSpec(fill = " ", align = "", sign = "+", alt = fs.alt, zero = false,
-                width = -1, grouping = fs.grouping, precision = fs.precision, ftype = t);
+                width = -1, grouping = fs.grouping, precision = fs.precision, ftype = t, negzero = fs.negzero,
+                fracGrouping = fs.fracGrouping);
             imText = formatFloatSpec(i, imSpec);
         }
         if (!imText.startsWith("-") and !imText.startsWith("+")) {
@@ -3534,7 +3574,7 @@ pub class PyRuntime {
             body = "(" + body + ")";
         }
         let padSpec = FmtSpec(fill = fs.fill, align = fs.align, sign = "", alt = false, zero = false,
-            width = fs.width, grouping = "", precision = -1, ftype = "");
+            width = fs.width, grouping = "", precision = -1, ftype = "", negzero = false, fracGrouping = "");
         return padFormatted("", body, padSpec, ">");
     }
 
@@ -3815,6 +3855,11 @@ pub class PyRuntime {
         return this.typeError(i"unsupported operand type(s) for {$ opName(op) $}: 'int' and 'int'");
     }
 
+    ## strerror(ERANGE), which the C library words per platform.
+    pub safe modifier func erangeText(): string {
+        return "Numerical result out of range";
+    }
+
     pub safe modifier func floatOp(op: int, a: float, b: float): Value {
         if (op == OP_ADD) { return Value.VFloat(f_ = a + b); }
         if (op == OP_SUB) { return Value.VFloat(f_ = a - b); }
@@ -3843,14 +3888,19 @@ pub class PyRuntime {
             if (a == 0.0 and b < 0.0) {
                 return this.raiseErr("ZeroDivisionError", "zero to a negative power");
             }
-            if (a < 0.0 and b != floor(b)) {
+            if (a < 0.0 and b != floor(b) and a - a == 0.0 and b - b == 0.0) {
                 # As CPython's float_pow: the complex power.
                 match this.complexBinop(OP_POW, Value.VComplex(re_ = a, im_ = 0.0), Value.VComplex(re_ = b, im_ = 0.0)) {
                     Some(r) => { return r; },
                     None => {},
                 }
             }
-            return Value.VFloat(f_ = pow(a, b));
+            let r = pow(a, b);
+            if (r - r != 0.0 and r == r and a - a == 0.0 and b - b == 0.0) {
+                # A finite power too large for a float (CPython's ERANGE).
+                return this.raiseValue(this.makeExcArgs("OverflowError", [Value.VInt(i_ = 34), Value.VStr(s_ = this.erangeText())]));
+            }
+            return Value.VFloat(f_ = r);
         }
         return this.typeError(i"unsupported operand type(s) for {$ opName(op) $}: 'float' and 'float'");
     }
@@ -4034,6 +4084,10 @@ pub class PyRuntime {
                     },
                     VInt(n) => {
                         if (op == OP_MUL) {
+                            if (n == 1) {
+                                # CPython returns the tuple itself.
+                                return a;
+                            }
                             return this.mkTuple(this.repeatItems(x.items, n));
                         }
                     },
@@ -4099,7 +4153,12 @@ pub class PyRuntime {
                             return this.mkBytesLike(if (n > 0) { s.repeat(n) } else { "" }, true);
                         },
                         VList(l) => { return this.mkList(this.repeatItems(l.items, n)); },
-                        VTuple(t) => { return this.mkTuple(this.repeatItems(t.items, n)); },
+                        VTuple(t) => {
+                            if (n == 1) {
+                                return b;
+                            }
+                            return this.mkTuple(this.repeatItems(t.items, n));
+                        },
                         _ => {},
                     }
                 },
@@ -4628,7 +4687,7 @@ pub class PyRuntime {
             },
             VList(x) => {
                 match b {
-                    VList(y) => { return this.seqEq(x.items, y.items); },
+                    VList(y) => { return this.listEq(x, y); },
                     VInst(_) => {},
                     _ => { return false; },
                 }
@@ -4744,6 +4803,35 @@ pub class PyRuntime {
             None => {},
         }
         return None;
+    }
+
+    ## list == list, as CPython's list_richcompare: an item's __eq__ can
+    ## change either list, so the lengths are read live and compared again
+    ## when the items run out.
+    pub safe modifier func listEq(x: PyList, y: PyList): bool {
+        if (x.items.len() != y.items.len()) {
+            return false;
+        }
+        var differ = false;
+        this.enterNative(" in comparison");
+        try {
+            var i = 0;
+            while (i < x.items.len() and i < y.items.len()) {
+                let a = x.items[i];
+                let b = y.items[i];
+                if (!this.identical(a, b) and !this.pyEq(a, b)) {
+                    differ = true;
+                    break;
+                }
+                i += 1;
+            }
+            if (i >= x.items.len() or i >= y.items.len()) {
+                differ = x.items.len() != y.items.len();
+            }
+        } finally {
+            this.nativeDepth -= 1;
+        }
+        return !differ;
     }
 
     pub safe modifier func seqEq(x: list[Value], y: list[Value]): bool {
@@ -5264,8 +5352,11 @@ pub class PyRuntime {
                 this.reprActive.add(l.id);
                 var parts: list[string] = [];
                 try {
-                    for (x in l.items) {
-                        parts.push(this.pyRepr(x));
+                    # An item's __repr__ can change the list: read it live.
+                    var i = 0;
+                    while (i < l.items.len()) {
+                        parts.push(this.pyRepr(l.items[i]));
+                        i += 1;
                     }
                 } finally {
                     this.reprActive.remove(l.id);
@@ -5933,7 +6024,8 @@ pub class PyRuntime {
                         let digits = this.bigDecimal(bigAbs(b));
                         let sign = if (b.sign < 0) { "-" } else if (fs.sign == "+") { "+" } else { "" };
                         let fs2 = FmtSpec(fill = fs.fill, align = fs.align, sign = "", alt = false, zero = fs.zero,
-                            width = fs.width - sign.len(), grouping = fs.grouping, precision = -1, ftype = "s");
+                            width = fs.width - sign.len(), grouping = fs.grouping, precision = -1, ftype = "s",
+                            negzero = false, fracGrouping = "");
                         let _u = fs2;
                         return sign + digits;
                     }
@@ -7246,7 +7338,7 @@ pub class PyRuntime {
                         return this.mkRangeValue(ns, ne, this.binop(OP_MUL, rs, step));
                     },
                     _ => {
-                        let k = this.normIndex(this.toIndex(idx), r.length(), "range object");
+                        let k = this.normIndex(this.toIndexMsg(idx, i"range indices must be integers or slices, not {$ this.typeName(idx) $}"), r.length(), "range object");
                         return Value.VInt(i_ = r.start + k * r.step);
                     },
                 }
@@ -7313,7 +7405,7 @@ pub class PyRuntime {
                         return;
                     },
                     _ => {
-                        let k = this.normIndex(this.toIndex(idx), l.items.len(), "list assignment");
+                        let k = this.normIndex(this.toIndexMsg(idx, i"list indices must be integers or slices, not {$ this.typeName(idx) $}"), l.items.len(), "list assignment");
                         l.setAt(k, v);
                         return;
                     },
@@ -7433,7 +7525,7 @@ pub class PyRuntime {
                         return;
                     },
                     _ => {
-                        let k = this.normIndex(this.toIndex(idx), l.items.len(), "list assignment");
+                        let k = this.normIndex(this.toIndexMsg(idx, i"list indices must be integers or slices, not {$ this.typeName(idx) $}"), l.items.len(), "list assignment");
                         l.removeAt(k);
                         return;
                     },
@@ -8377,7 +8469,7 @@ pub class PyRuntime {
                         Some(names) => {
                             if (names.contains(name)) {
                                 # Class methods (type.__prepare__ as well).
-                                if (name == "fromkeys" or name == "maketrans" or name == "fromhex" or name == "from_bytes"
+                                if (name == "fromkeys" or name == "maketrans" or name == "fromhex" or name == "from_bytes" or name == "from_number"
                                     or name == "__getformat__" or (name == "__prepare__" and builtinKind == BK_TYPE)) {
                                     return Some(this.mkBuiltin(name, v, true, builtinKind));
                                 }
@@ -10492,6 +10584,27 @@ pub class PyRuntime {
         return this.callClassInstance(c, cv, args, kwargs);
     }
 
+    ## Whether CPython's constructor of the builtin type of kind k refuses
+    ## keyword arguments (_PyArg_NoKeywords).
+    pub func ctorTakesNoKeywords(k: int): bool {
+        return k == BK_FLOAT or k == BK_BOOL or k == BK_LIST or k == BK_TUPLE or k == BK_SET
+            or k == BK_FROZENSET or k == BK_RANGE or k == BK_REVERSED or k == BK_FILTER;
+    }
+
+    ## list.__init__ and set.__init__ refuse keywords unless the class
+    ## defines its own __new__, as CPython's do.
+    pub safe modifier func checkInitKeywords(c: PyClass, nk: int, kwargs: dict[string, Value]): void {
+        if (kwargs.len() == 0 or nk == BK_DICT) {
+            return;
+        }
+        match this.userMethod(c, "__new__") {
+            Some(_) => { return; },
+            None => {},
+        }
+        this.typeError(i"{$ this.kindName(nk) $}() takes no keyword arguments");
+        return;
+    }
+
     ## type.__call__ for an ordinary class: __new__, then __init__.
     pub safe modifier func callClassInstance(c: PyClass, cv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (c.kind != BK_USER and c.kind != BK_EXCEPTION) {
@@ -10550,8 +10663,17 @@ pub class PyRuntime {
                     inst.setNative(this.callBuiltinType(this.types[this.kindName(nk)], nargs, {}));
                 } else if (nk != 0) {
                     # An immutable base's __new__ gets every argument, as
-                    # CPython's int.__new__(cls, *args, **kwargs) does.
-                    inst.setNative(this.callBuiltinType(this.types[this.kindName(nk)], args, kwargs));
+                    # CPython's int.__new__(cls, *args, **kwargs) does. One
+                    # that takes no keywords ignores them when the class
+                    # defines its own __init__ (tuple_new and float_new).
+                    var newKwargs = kwargs;
+                    if (kwargs.len() > 0 and this.ctorTakesNoKeywords(nk)) {
+                        match this.classLookup(c, "__init__") {
+                            Some(VFunc(_)) => { newKwargs = {}; },
+                            _ => {},
+                        }
+                    }
+                    inst.setNative(this.callBuiltinType(this.types[this.kindName(nk)], args, newKwargs));
                 }
                 instV = Value.VInst(o_ = inst);
             },
@@ -10574,6 +10696,7 @@ pub class PyRuntime {
                         if (b.name == "object.__init__") {
                             let nk = this.nativeBaseKind(c);
                             if (nk == BK_DICT or nk == BK_LIST or nk == BK_SET) {
+                                this.checkInitKeywords(c, nk, kwargs);
                                 this.callBuiltinNamed(this.kindName(nk) + ".__init__", nk, instV, true, args, kwargs);
                             } else if (nk == 0) {
                                 match this.userMethod(c, "__new__") {
@@ -10603,6 +10726,7 @@ pub class PyRuntime {
             None => {
                 let nk = this.nativeBaseKind(c);
                 if (nk == BK_DICT or nk == BK_LIST or nk == BK_SET) {
+                    this.checkInitKeywords(c, nk, kwargs);
                     this.callBuiltinNamed(this.kindName(nk) + ".__init__", nk, instV, true, args, kwargs);
                 }
             },

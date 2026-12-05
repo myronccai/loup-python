@@ -29,7 +29,7 @@ from strutil import (strRepr, asciiRepr, asciiEscape, codeOf, charOf, intToBase,
 from bigint import (floatNextUp, floatNextDown, bigFromInt, bigToIntOpt, bigToFloat, bigToBase, bigAbs, bigCmp,
     bigFromDigits, bigFromFloat, bigDivmod, bigMul, bigAdd, bigPow, floatParts,
     exactDigits);
-from strutil import (roundDigits, isSpaceChar, intText, nameIndex);
+from strutil import (roundDigits, isSpaceChar, intText, nameIndex, floatSyntax);
 from startup import (normJoin);
 from parser import (sortStrings);
 from regex import (RxProg, RxVM, RxSubject, RegexSyntaxError, rxCompile, rxErrorPos);
@@ -2098,7 +2098,11 @@ pub class Builtins : TypeMethods {
             },
             _ => {},
         }
-        let n = this.toIndex(nd);
+        # CPython clamps an ndigits too big for a Py_ssize_t.
+        let n = match nd {
+            VBig(b) => if (b.sign < 0) { 0 - 4611686018427387904 } else { 4611686018427387904 },
+            _ => this.toIndex(nd),
+        };
         match x {
             VFloat(f) => { return Value.VFloat(f_ = this.roundFloat(f, n)); },
             VInt(_) => { return this.roundInt(x, n); },
@@ -2114,16 +2118,27 @@ pub class Builtins : TypeMethods {
             return f;
         }
         let neg = f < 0.0;
+        if (n < -330) {
+            return if (neg) { -0.0 } else { 0.0 };
+        }
         let a = if (neg) { -f } else { f };
         let (d0, p0) = exactDigits(a);
         let (digits, point) = roundDigits(d0, p0, n);
         let r = parseFloat("0." + digits + "e" + str(point)).unwrap_or(0.0);
+        if (r - r != 0.0) {
+            this.raiseErr("OverflowError", "rounded value too large to represent");
+        }
         return if (neg) { -r } else { r };
     }
 
     pub safe modifier func roundInt(x: Value, n: int): Value {
         if (n >= 0) {
             return x;
+        }
+        # Past the number's digits it rounds to zero.
+        let digitCount = this.pyStr(x).len();
+        if (0 - n > digitCount + 1) {
+            return Value.VInt(i_ = 0);
         }
         let m = this.binop(OP_POW, Value.VInt(i_ = 10), Value.VInt(i_ = 0 - n));
         let q = this.binop(OP_FLOORDIV, x, m);
@@ -2897,6 +2912,45 @@ pub class Builtins : TypeMethods {
     }
 
     ## The number of items left in range(cur, stop, step), as a Python int.
+    ## iterator.__length_hint__(): the items a list, sequence or range
+    ## iterator has left, as CPython's.
+    pub safe modifier override func iterLengthHint(sv: Value): Value {
+        match sv {
+            VIter(it) => {
+                let k = it.kind;
+                if (k == IT_LIST) {
+                    match it.lst {
+                        Some(l) => {
+                            let left = l.items.len() - it.pos;
+                            return Value.VInt(i_ = if (left > 0) { left } else { 0 });
+                        },
+                        None => {},
+                    }
+                }
+                if (k == IT_SEQ) {
+                    match it.srcDict {
+                        Some(sd) => {
+                            if (sd.size != it.srcSize) {
+                                return Value.VInt(i_ = 0);
+                            }
+                        },
+                        None => {},
+                    }
+                    let left = it.items.len() - it.pos;
+                    return Value.VInt(i_ = if (left > 0) { left } else { 0 });
+                }
+                if (k == IT_RANGE) {
+                    return this.rangeLeft(Value.VInt(i_ = it.pos), Value.VInt(i_ = it.stop), Value.VInt(i_ = it.step));
+                }
+                if (k == IT_LONGRANGE and it.subs.len() == 3) {
+                    return this.rangeLeft(it.subs[0], it.subs[1], it.subs[2]);
+                }
+            },
+            _ => {},
+        }
+        return Value.VInt(i_ = 0);
+    }
+
     pub safe modifier func rangeLeft(cur: Value, stop: Value, step: Value): Value {
         let zero = Value.VInt(i_ = 0);
         let one = Value.VInt(i_ = 1);
@@ -3960,6 +4014,9 @@ pub class Builtins : TypeMethods {
 
     pub safe modifier override func callBuiltinType(c: PyClass, args: list[Value], kwargs: dict[string, Value]): Value {
         let k = c.kind;
+        if (kwargs.len() > 0 and this.ctorTakesNoKeywords(k)) {
+            return this.typeError(i"{$ c.name $}() takes no keyword arguments");
+        }
         let chunk = this.dspCallBuiltinType.get(k) ?? 1;
         if (chunk == 2) {
             return this.callBuiltinTypeC2(c, args, kwargs);
@@ -4169,9 +4226,22 @@ pub class Builtins : TypeMethods {
             return this.makeSuper(args[0], args[1]);
         }
         if (k == BK_ENUMERATE) {
-            this.needArgs("enumerate", args, 1, 2);
+            let given = args.len() + kwargs.len();
+            if (given > 2) {
+                return this.typeError(i"enumerate() takes at most 2 arguments ({$ given $} given)");
+            }
+            for (key in kwargs.keys()) {
+                let slot = if (key == "iterable") { 0 } else if (key == "start") { 1 } else { -1 };
+                if (slot < 0 or slot < args.len()) {
+                    return this.typeError(i"'{$ key $}' is an invalid keyword argument for enumerate()");
+                }
+            }
+            let source = this.argOpt(args, kwargs, 0, "iterable");
+            if (source.is_none()) {
+                return this.typeError("enumerate() missing required argument 'iterable'");
+            }
             var it = this.mkIter(IT_ENUM);
-            it.setSubs([this.getIter(args[0])]);
+            it.setSubs([this.getIter(source.unwrap())]);
             it.setPos(this.intArg(this.argOpt(args, kwargs, 1, "start"), 0));
             it.setTypeName("enumerate");
             return Value.VIter(o_ = it);
@@ -4251,7 +4321,7 @@ pub class Builtins : TypeMethods {
             return this.reversedOf(args[0]);
         }
         if (k == BK_OBJECT) {
-            if (args.len() > 0) {
+            if (args.len() > 0 or kwargs.len() > 0) {
                 return this.typeError("object() takes no arguments");
             }
             return Value.VInst(o_ = PyInstance(this.newId(), c));
@@ -4557,7 +4627,12 @@ pub class Builtins : TypeMethods {
         if (args.len() == 0 and kwargs.len() == 0) {
             return Value.VInt(i_ = 0);
         }
-        let x = this.argOr(args, kwargs, 0, "x", Value.VInt(i_ = 0));
+        for (key in kwargs.keys()) {
+            if (key != "base") {
+                return this.typeError(i"int() got an unexpected keyword argument '{$ key $}'");
+            }
+        }
+        let x = if (args.len() > 0) { args[0] } else { Value.VInt(i_ = 0) };
         match this.argOpt(args, kwargs, 1, "base") {
             Some(bv) => {
                 let base = this.toIndex(bv);
@@ -4688,6 +4763,18 @@ pub class Builtins : TypeMethods {
         return Value.VInt(i_ = if (neg) { 0 - value } else { value });
     }
 
+    ## warnings.warn(msg, DeprecationWarning, stacklevel=1).
+    pub safe modifier func warnDeprecated(msg: string): void {
+        let w = this.importNamed("warnings");
+        match this.getAttrOpt(w, "warn") {
+            Some(f) => {
+                this.callValue(f, [Value.VStr(s_ = msg), Value.VClass(o_ = this.types["DeprecationWarning"]), Value.VInt(i_ = 1)], {});
+            },
+            None => {},
+        }
+        return;
+    }
+
     pub safe modifier func floatCtor(x: Value): Value {
         match x {
             VFloat(_) => { return x; },
@@ -4701,23 +4788,35 @@ pub class Builtins : TypeMethods {
                 return Value.VFloat(f_ = f);
             },
             VStr(s) => { return Value.VFloat(f_ = this.parseFloatStr(s)); },
-            VBytes(b) => { return Value.VFloat(f_ = this.parseFloatShown(b, bytesRepr(b))); },
+            VBytes(b) => { return Value.VFloat(f_ = this.parseFloatText(b, bytesRepr(b), true)); },
             VByteArray(_) => {
                 let b = this.bytesLike(x) ?? "";
-                return Value.VFloat(f_ = this.parseFloatShown(b, bytesRepr(b)));
+                return Value.VFloat(f_ = this.parseFloatText(b, bytesRepr(b), true));
             },
             VInst(o) => {
                 if (o.cls.kind == BK_MEMVIEW) {
                     let b = this.bytesLike(x) ?? "";
-                    return Value.VFloat(f_ = this.parseFloatShown(b, bytesRepr(b)));
+                    return Value.VFloat(f_ = this.parseFloatText(b, bytesRepr(b), true));
                 }
                 match this.userMethod(o.cls, "__float__") {
                     Some(m) => {
                         let r = this.callValueBound(m, x, []);
+                        let msg = i"{$ o.cls.name $}.__float__() must return a float, not {$ this.typeName(r) $}";
                         match r {
                             VFloat(_) => { return r; },
-                            _ => { return this.typeError(i"{$ o.cls.name $}.__float__() must return a float, not {$ this.typeName(r) $}"); },
+                            VInst(ro) => {
+                                match ro.native {
+                                    VFloat(_) => {
+                                        # A float subclass: deprecated, as in CPython.
+                                        this.warnDeprecated(msg + ".  The ability to return an instance of a strict subclass of float is deprecated, and may be removed in a future version of Python.");
+                                        return ro.native;
+                                    },
+                                    _ => {},
+                                }
+                            },
+                            _ => {},
                         }
+                        return this.typeError(msg);
                     },
                     None => {},
                 }
@@ -4906,35 +5005,43 @@ pub class Builtins : TypeMethods {
         return this.parseFloatShown(text, strRepr(text));
     }
 
+    pub safe modifier override func erangeText(): string {
+        if (this.pn.available()) {
+            return this.pn.errorText(34);
+        }
+        return "Numerical result out of range";
+    }
+
     ## float(text), where an error shows the argument as shown.
     pub safe modifier func parseFloatShown(text: string, shown: string): float {
+        return this.parseFloatText(text, shown, false);
+    }
+
+    ## float(text) for a str (ascii false) or the bytes of a bytes-like
+    ## object (ascii true), with CPython's grammar.
+    pub safe modifier func parseFloatText(text: string, shown: string, ascii: bool): float {
         let errMsg = i"could not convert string to float: {$ shown $}";
-        var s = stripChars(text, "", true, true, true);
+        let body = floatSyntax(text, ascii);
+        if (body == "") {
+            this.raiseErr("ValueError", errMsg);
+        }
         var neg = false;
-        var body = s;
+        var digits = body;
         if (body.startsWith("+") or body.startsWith("-")) {
             neg = body.startsWith("-");
-            body = body.slice(1);
+            digits = body.slice(1);
         }
-        let low = body.toLowerCase();
+        let low = digits.toLowerCase();
         if (low == "inf" or low == "infinity") {
             return if (neg) { -1.0e308 * 10.0 } else { 1.0e308 * 10.0 };
         }
         if (low == "nan") {
             let z = 1.0e308 * 10.0;
-            return z - z;
+            let raw = z - z;
+            let nan = if (mSignbit(raw)) { -raw } else { raw };
+            return if (neg) { -nan } else { nan };
         }
-        if (body == "" or body.startsWith("_") or body.ends_with("_") or body.contains("__")) {
-            this.raiseErr("ValueError", errMsg);
-        }
-        for (ch in body.chars()) {
-            let ok = (ch >= "0" and ch <= "9") or ch == "." or ch == "e" or ch == "E" or ch == "+" or ch == "-" or ch == "_";
-            if (!ok) {
-                this.raiseErr("ValueError", errMsg);
-            }
-        }
-        let clean = body.replace("_", "");
-        match parseFloat(clean) {
+        match parseFloat(digits) {
             Ok(f) => { return if (neg) { -f } else { f }; },
             Err(_) => {
                 this.raiseErr("ValueError", errMsg);
@@ -7136,8 +7243,8 @@ pub class Builtins : TypeMethods {
             this.needArgs(fname, args, 2, 2);
             let x = this.mathFloatArg(args[0]);
             let y = this.mathFloatArg(args[1]);
-            let ax = if (x < 0.0 or (x == 0.0 and str(x).startsWith("-"))) { -x } else { x };
-            let neg = y < 0.0 or (y == 0.0 and str(y).startsWith("-"));
+            let ax = if (mSignbit(x)) { -x } else { x };
+            let neg = mSignbit(y);
             return Value.VFloat(f_ = if (neg) { -ax } else { ax });
         }
         if (fname == "fmod") {

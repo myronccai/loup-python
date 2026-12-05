@@ -66,7 +66,12 @@ pub func namesToSet(groups: list[list[string]]): set[string] {
     return out;
 }
 
+## CPython's METH_NOARGS and METH_O methods of the builtin containers and
+## strings, generated from CPython 3.15: "type:noargs,...|one,...;...".
+pub const METHOD_ARITY_NAMES: string = "str:capitalize,casefold,isalnum,isalpha,isascii,isdecimal,isdigit,isidentifier,islower,isnumeric,isprintable,isspace,istitle,isupper,lower,swapcase,title,upper|format_map,join,partition,removeprefix,removesuffix,rpartition,translate,zfill;bytes:capitalize,isalnum,isalpha,isascii,isdigit,islower,isspace,istitle,isupper,lower,swapcase,title,upper|join,partition,removeprefix,removesuffix,rpartition,zfill;bytearray:capitalize,clear,copy,isalnum,isalpha,isascii,isdigit,islower,isspace,istitle,isupper,lower,reverse,swapcase,title,upper|append,extend,join,partition,remove,removeprefix,removesuffix,resize,rpartition,zfill;list:clear,copy,reverse|append,count,extend,remove;tuple:|count;dict:clear,copy,items,keys,popitem,values|;set:clear,copy,pop|add,discard,isdisjoint,issubset,issuperset,remove,symmetric_difference,symmetric_difference_update;frozenset:copy|isdisjoint,issubset,issuperset,symmetric_difference";
+
 pub class TypeMethods : PyRuntime {
+    pub var methArity: dict[string, int] = {};
     pub var dspIntMethod: dict[string, int] = {"bit_length": 1, "bit_count": 1, "conjugate": 1, "__index__": 1, "__int__": 1, "__trunc__": 1, "__floor__": 1, "__ceil__": 1, "as_integer_ratio": 1, "is_integer": 2, "to_bytes": 2, "from_bytes": 2};
     pub var dspSetMethod: dict[string, int] = {"add": 1, "remove": 1, "discard": 1, "pop": 1, "clear": 2, "copy": 2, "update": 2, "__init__": 2, "union": 2, "intersection": 2, "difference": 2, "symmetric_difference": 2, "intersection_update": 3, "difference_update": 3, "symmetric_difference_update": 3, "issubset": 3, "issuperset": 3, "isdisjoint": 3, "__iand__": 3, "__ior__": 3, "__ixor__": 3, "__isub__": 3};
     pub var dspDictMethod: dict[string, int] = {"get": 1, "keys": 1, "values": 1, "items": 1, "setdefault": 2, "pop": 2, "popitem": 2, "update": 2, "__init__": 2, "clear": 3, "copy": 3, "fromkeys": 3, "__ior__": 3};
@@ -144,7 +149,7 @@ pub class TypeMethods : PyRuntime {
         this.methodNames["int"] = intNames;
         this.methodNames["bool"] = intNames;
         this.methodNames["float"] = namesToSet([common, number, ["is_integer",
-            "as_integer_ratio", "conjugate", "hex", "fromhex", "__getformat__"]]);
+            "as_integer_ratio", "conjugate", "hex", "fromhex", "from_number", "__getformat__"]]);
         this.methodNames["range"] = namesToSet([common, container, ["count", "index"]]);
         this.methodNames["iterator"] = namesToSet([common, ["__next__", "__iter__",
             "__length_hint__"]]);
@@ -152,7 +157,7 @@ pub class TypeMethods : PyRuntime {
             "throw", "close"]]);
         this.methodNames["complex"] = namesToSet([common, ["__add__", "__radd__", "__sub__",
             "__rsub__", "__mul__", "__rmul__", "__truediv__", "__rtruediv__", "__pow__", "__rpow__",
-            "__neg__", "__pos__", "__abs__", "__complex__", "__getnewargs__", "conjugate"]]);
+            "__neg__", "__pos__", "__abs__", "__complex__", "__getnewargs__", "conjugate", "from_number"]]);
         this.methodNames["coroutine"] = namesToSet([common, ["send", "throw", "close", "__await__"]]);
         this.methodNames["async_generator"] = namesToSet([common, ["__aiter__", "__anext__",
             "asend", "athrow", "aclose"]]);
@@ -421,11 +426,82 @@ pub class TypeMethods : PyRuntime {
 
     # ------------------------------------------------------ dispatching
 
+    ## The type an ownerKind's methods report in arity errors, and its
+    ## place in METHOD_ARITY_NAMES (-1 for other kinds).
+    pub func arityTypeIndex(ownerKind: int): int {
+        if (ownerKind == BK_STR) { return 0; }
+        if (ownerKind == BK_BYTES) { return 1; }
+        if (ownerKind == BK_BYTEARRAY) { return 2; }
+        if (ownerKind == BK_LIST) { return 3; }
+        if (ownerKind == BK_TUPLE) { return 4; }
+        if (ownerKind == BK_DICT) { return 5; }
+        if (ownerKind == BK_SET) { return 6; }
+        if (ownerKind == BK_FROZENSET) { return 7; }
+        return -1;
+    }
+
+    ## Raises CPython's TypeError when a METH_NOARGS method gets arguments
+    ## or a METH_O method does not get exactly one positional argument.
+    ## methArity maps a method name to two bits per type: bit 2i for a
+    ## METH_NOARGS method of type i, bit 2i+1 for a METH_O one.
+    pub safe modifier func checkMethodArity(name: string, ownerKind: int, args: list[Value], kwargs: dict[string, Value]): void {
+        if (this.methArity.len() == 0) {
+            var ti = 0;
+            for (entry in METHOD_ARITY_NAMES.split(";")) {
+                let head = entry.split(":");
+                let groups = head[1].split("|");
+                for (m in groups[0].split(",")) {
+                    if (m != "") {
+                        let bits = this.methArity.get(m) ?? 0;
+                        this.methArity[m] = bits | (1 << (2 * ti));
+                    }
+                }
+                for (m in groups[1].split(",")) {
+                    if (m != "") {
+                        let bits = this.methArity.get(m) ?? 0;
+                        this.methArity[m] = bits | (1 << (2 * ti + 1));
+                    }
+                }
+                ti += 1;
+            }
+        }
+        let bits = this.methArity.get(name) ?? 0;
+        if (bits == 0) {
+            return;
+        }
+        let ti = this.arityTypeIndex(ownerKind);
+        if (ti < 0) {
+            return;
+        }
+        let noargs = (bits >> (2 * ti)) & 1 == 1;
+        let one = (bits >> (2 * ti + 1)) & 1 == 1;
+        if (!noargs and !one) {
+            return;
+        }
+        if (noargs and args.len() == 0 and kwargs.len() == 0) {
+            return;
+        }
+        if (one and args.len() == 1 and kwargs.len() == 0) {
+            return;
+        }
+        let names = ["str", "bytes", "bytearray", "list", "tuple", "dict", "set", "frozenset"];
+        let qual = i"{$ names[ti] $}.{$ name $}";
+        if (kwargs.len() > 0) {
+            this.typeError(i"{$ qual $}() takes no keyword arguments");
+        }
+        if (noargs) {
+            this.typeError(i"{$ qual $}() takes no arguments ({$ args.len() $} given)");
+        }
+        this.typeError(i"{$ qual $}() takes exactly one argument ({$ args.len() $} given)");
+        return;
+    }
+
     pub safe modifier func typeMethod(name: string, ownerKind: int, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         return this.typeMethodSlow(name, ownerKind, sv, args, kwargs);
     }
 
     pub safe modifier func typeMethodSlow(name: string, ownerKind: int, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        this.checkMethodArity(name, ownerKind, args, kwargs);
         if (ownerKind == BK_STR) {
             match sv {
                 VStr(s) => { return this.strMethod(name, s, sv, args, kwargs); },
@@ -530,8 +606,8 @@ pub class TypeMethods : PyRuntime {
             match sv {
                 VFloat(f) => { return this.floatMethod(name, f, sv, args, kwargs); },
                 VClass(_) => {
-                    if (name == "fromhex") {
-                        return this.floatFromHexValue(args);
+                    if (name == "fromhex" or name == "from_number") {
+                        return this.floatClassMethod(name, sv, args, kwargs);
                     }
                     if (name == "__getformat__") {
                         # float.__getformat__(typestr): how C doubles and
@@ -576,6 +652,9 @@ pub class TypeMethods : PyRuntime {
         } else if (ownerKind == BK_BYTES or ownerKind == BK_BYTEARRAY) {
             return this.bytesMethodOf(name, ownerKind, sv, args, kwargs);
         } else if (ownerKind == BK_COMPLEX) {
+            if (name == "from_number") {
+                return this.complexFromNumber(sv, args, kwargs);
+            }
             match sv {
                 VComplex(r, i) => {
                     if (name == "conjugate") {
@@ -849,7 +928,7 @@ pub class TypeMethods : PyRuntime {
                 Some(v) => v,
                 None => this.stopIteration(sv),
             },
-            "__length_hint__" => Value.VInt(i_ = 0),
+            "__length_hint__" => this.iterLengthHint(sv),
             "__bool__" => Value.VBool(b_ = this.truthy(sv)),
             "__format__" => Value.VStr(s_ = this.formatValue(this.nativeOrSelf(sv), this.strOf(a0, "format spec"))),
             "__init__" => Value.VNone,
@@ -2631,10 +2710,29 @@ pub class TypeMethods : PyRuntime {
             if (args.len() > 0) {
                 return this.typeError("sort() takes no positional arguments");
             }
+            for (key in kwargs.keys()) {
+                if (key != "key" and key != "reverse") {
+                    return this.typeError(i"sort() got an unexpected keyword argument '{$ key $}'");
+                }
+            }
             let keyf = vget(kwargs, "key") ?? Value.VNone;
             let rev = this.truthy(vget(kwargs, "reverse") ?? Value.VBool(b_ = false));
-            let sorted = this.sortValues(l.items, keyf, rev);
+            # The list is empty while it sorts, as in CPython; a key or
+            # comparison that adds to it makes the sort fail.
+            let items = l.items;
+            l.clearAll();
+            var sorted: list[Value] = [];
+            try {
+                sorted = this.sortValues(items, keyf, rev);
+            } catch (PyExc as e) {
+                l.replace(items);
+                throw e;
+            }
+            let modified = l.items.len() > 0;
             l.replace(sorted);
+            if (modified) {
+                return this.raiseErr("ValueError", "list modified during sort");
+            }
             return Value.VNone;
         }
         return this.listMethodC3(name, lst, sv, args, kwargs);
@@ -3272,12 +3370,95 @@ pub class TypeMethods : PyRuntime {
         return Value.VFloat(f_ = v);
     }
 
+    ## iterator.__length_hint__() (Builtins counts what is left).
+    pub safe modifier func iterLengthHint(sv: Value): Value {
+        return Value.VInt(i_ = 0);
+    }
+
+    ## complex.from_number(number) called on cls (or an instance): a number,
+    ## never a string; a subclass gets cls(result).
+    pub safe modifier func complexFromNumber(sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (kwargs.len() > 0) {
+            return this.typeError("complex.from_number() takes no keyword arguments");
+        }
+        if (args.len() != 1) {
+            return this.typeError(i"complex.from_number() takes exactly one argument ({$ args.len() $} given)");
+        }
+        let x = args[0];
+        let notNumber = match x {
+            VStr(_) => true,
+            VBytes(_) => true,
+            VByteArray(_) => true,
+            VNone => true,
+            _ => this.isInstanceOf(x, this.types["str"]),
+        };
+        if (notNumber) {
+            return this.typeError(i"must be real number, not {$ this.typeName(x) $}");
+        }
+        let r = this.callBuiltinType(this.types["complex"], [x], {});
+        let cls = match sv {
+            VClass(_) => sv,
+            _ => Value.VClass(o_ = this.typeOf(sv)),
+        };
+        match cls {
+            VClass(c) => {
+                if (c.id != this.types["complex"].id) {
+                    return this.callValue(cls, [r], {});
+                }
+            },
+            _ => {},
+        }
+        return r;
+    }
+
+    ## float.fromhex(string) and float.from_number(number) called on cls: a
+    ## subclass gets cls(result), as in CPython.
+    pub safe modifier func floatClassMethod(name: string, cls: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (kwargs.len() > 0) {
+            return this.typeError(i"float.{$ name $}() takes no keyword arguments");
+        }
+        var r = Value.VNone;
+        if (name == "fromhex") {
+            r = this.floatFromHexValue(args);
+        } else {
+            if (args.len() != 1) {
+                return this.typeError(i"float.from_number() takes exactly one argument ({$ args.len() $} given)");
+            }
+            match args[0] {
+                VStr(_) => { return this.typeError(i"must be real number, not {$ this.typeName(args[0]) $}"); },
+                VBytes(_) => { return this.typeError(i"must be real number, not {$ this.typeName(args[0]) $}"); },
+                VByteArray(_) => { return this.typeError(i"must be real number, not {$ this.typeName(args[0]) $}"); },
+                _ => {},
+            }
+            if (this.isInstanceOf(args[0], this.types["str"])) {
+                return this.typeError(i"must be real number, not {$ this.typeName(args[0]) $}");
+            }
+            try {
+                r = this.callBuiltinType(this.types["float"], args, {});
+            } catch (PyExc as e) {
+                if (this.excIs(excValue(e), "TypeError") and this.excStr(excValue(e)).startsWith("float() argument must be")) {
+                    return this.typeError(i"must be real number, not {$ this.typeName(args[0]) $}");
+                }
+                throw e;
+            }
+        }
+        match cls {
+            VClass(c) => {
+                if (c.id != this.types["float"].id) {
+                    return this.callValue(cls, [r], {});
+                }
+            },
+            _ => {},
+        }
+        return r;
+    }
+
     pub safe modifier func floatMethod(name: string, f: float, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "hex") {
             return Value.VStr(s_ = floatToHex(f));
         }
-        if (name == "fromhex") {
-            return this.floatFromHexValue(args);
+        if (name == "fromhex" or name == "from_number") {
+            return this.floatClassMethod(name, Value.VClass(o_ = this.typeOf(sv)), args, kwargs);
         }
         if (name == "is_integer") {
             return Value.VBool(b_ = f == floor(f) and f - f == 0.0);

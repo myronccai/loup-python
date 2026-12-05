@@ -1056,20 +1056,23 @@ pub class Interp : Builtins implements GilClient {
         match sv {
             Value.VList(l) => {
                 if (ownerKind == BK_LIST) {
-                    if (name == "append" and args.len() == 1) {
+                    if (name == "append" and args.len() == 1 and kwargs.len() == 0) {
                         l.push(args[0]);
                         return Value.VNone;
                     }
+                    this.checkMethodArity(name, ownerKind, args, kwargs);
                     return this.listMethod(name, l, sv, args, kwargs);
                 }
             },
             Value.VStr(s) => {
                 if (ownerKind == BK_STR) {
+                    this.checkMethodArity(name, ownerKind, args, kwargs);
                     return this.strMethod(name, s, sv, args, kwargs);
                 }
             },
             Value.VDict(d) => {
                 if (ownerKind == BK_DICT) {
+                    this.checkMethodArity(name, ownerKind, args, kwargs);
                     return this.dictMethod(name, d, sv, args, kwargs);
                 }
             },
