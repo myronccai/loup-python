@@ -973,6 +973,7 @@ pub class TypeMethods : PyRuntime {
                     # type.__new__(mcls, name, bases, ns), as from a metaclass
                     return this.typeNew(c, args, kwargs);
                 }
+                this.checkNewSafe(kind, c);
                 if (c.kind != BK_USER and c.kind != BK_EXCEPTION) {
                     return this.callBuiltinType(c, args, kwargs);
                 }
@@ -988,8 +989,87 @@ pub class TypeMethods : PyRuntime {
                 }
                 return Value.VInst(o_ = inst);
             },
-            _ => { return this.typeError("__new__(X): X is not a type object"); },
+            _ => {
+                let owner = this.kindName(kind);
+                return this.typeError(i"{$ owner $}.__new__(X): X is not a type object ({$ this.typeName(clsv) $})");
+            },
         }
+    }
+
+    ## k's tp_base for checkNewSafe: the base whose nearest builtin type
+    ## is the most derived (a mixin without one does not count), else its
+    ## first base.
+    pub safe modifier func newBase(k: PyClass): PyClass {
+        var best = k.bases[0];
+        var bestDepth = -1;
+        for (b in k.bases) {
+            var depth = 0;
+            for (m in b.mro) {
+                if (m.kind != BK_USER) {
+                    depth = m.mro.len();
+                    break;
+                }
+            }
+            if (depth > bestDepth) {
+                best = b;
+                bestDepth = depth;
+            }
+        }
+        return best;
+    }
+
+    ## Whether k's __new__ is written in Python: a class written in Python
+    ## defines it before k's MRO reaches a builtin type.
+    pub safe modifier func hasPythonNew(k: PyClass): bool {
+        for (base in k.mro) {
+            if (base.kind != BK_USER) {
+                return false;
+            }
+            if (base.attrs.contains_key("__new__")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    ## X.__new__(S) for a builtin X (CPython's tp_new_wrapper): S must be
+    ## a subtype of X, and S's nearest class whose __new__ is not written
+    ## in Python (one that defines none inherits its base's) must create
+    ## its instances with X's own __new__: int.__new__(bool) and
+    ## object.__new__(IntSubclass) are refused.
+    pub safe modifier func checkNewSafe(kind: int, c: PyClass): void {
+        if (kind == BK_USER or kind == BK_EXCEPTION or c.isExc) {
+            return;
+        }
+        let ownerName = if (kind == BK_OBJECT) { "object" } else { this.kindName(kind) };
+        let owner = match this.types.get(ownerName) {
+            Some(oc) => oc,
+            None => { return; },
+        };
+        if (!this.isSubclass(c, owner)) {
+            this.typeError(i"{$ owner.name $}.__new__({$ c.name $}): {$ c.name $} is not a subtype of {$ owner.name $}");
+            return;
+        }
+        # The nearest class on S's chain of solid bases (tp_base) whose
+        # __new__ is not a Python one (slot_tp_new, which a class inherits
+        # through its MRO).
+        var k = c;
+        while (this.hasPythonNew(k)) {
+            if (k.bases.len() == 0) {
+                return;
+            }
+            k = this.newBase(k);
+        }
+        # Its __new__ is that of its nearest builtin base.
+        var b = k;
+        while (b.kind == BK_USER and b.bases.len() > 0) {
+            b = this.newBase(b);
+        }
+        let newKind = if (b.kind == BK_USER) { BK_OBJECT } else { b.kind };
+        if (newKind != owner.kind and newKind != BK_EXCEPTION) {
+            this.typeError(i"{$ owner.name $}.__new__({$ c.name $}) is not safe, use {$ k.name $}.__new__()");
+        }
+        return;
     }
 
     pub safe modifier func absValue(v: Value): Value {
@@ -1807,6 +1887,60 @@ pub class TypeMethods : PyRuntime {
     }
 
     ## int.from_bytes(bytes, byteorder='big', *, signed=False).
+    ## v as PyObject_Bytes takes it: what its class's __bytes__ returns (a
+    ## bytes), else v itself when it is a buffer or an iterable (but not a
+    ## str); anything else is a TypeError.
+    pub safe modifier func objectBytes(v: Value): Value {
+        match v {
+            VInst(o) => {
+                match this.userMethod(o.cls, "__bytes__") {
+                    Some(m) => {
+                        let r = this.callValueBound(m, v, []);
+                        let ok = match this.nativeOrSelf(r) {
+                            VBytes(_) => true,
+                            _ => false,
+                        };
+                        if (!ok) {
+                            return this.typeError(i"{$ o.cls.name $}.__bytes__() must return a bytes, not {$ this.typeName(r) $}");
+                        }
+                        return r;
+                    },
+                    None => {},
+                }
+                match this.bytesLike(v) {
+                    Some(_) => { return v; },
+                    None => {},
+                }
+                let hasIter = match this.getAttrOpt(v, "__iter__") {
+                    Some(_) => true,
+                    None => false,
+                };
+                let hasItem = match this.getAttrOpt(v, "__getitem__") {
+                    Some(_) => true,
+                    None => false,
+                };
+                if (hasIter or hasItem) {
+                    return v;
+                }
+            },
+            VBytes(_) => { return v; },
+            VByteArray(_) => { return v; },
+            VList(_) => { return v; },
+            VTuple(_) => { return v; },
+            VSet(_) => { return v; },
+            VDict(_) => { return v; },
+            VRange(_) => { return v; },
+            VIter(_) => { return v; },
+            VGen(_) => { return v; },
+            _ => {},
+        }
+        match this.bytesLike(v) {
+            Some(_) => { return v; },
+            None => {},
+        }
+        return this.typeError(i"cannot convert '{$ this.typeName(v) $}' object to bytes");
+    }
+
     pub safe modifier func intFromBytes(c: PyClass, args: list[Value], kwargs: dict[string, Value]): Value {
         if (args.len() == 0 and !kwargs.contains_key("bytes")) {
             return this.typeError("from_bytes() missing required argument 'bytes' (pos 1)");
@@ -1818,14 +1952,11 @@ pub class TypeMethods : PyRuntime {
             return this.raiseErr("ValueError", "byteorder must be either 'little' or 'big'");
         }
         var bs: list[int] = [];
-        match this.bytesLike(src) {
+        let data = this.objectBytes(src);
+        match this.bytesLike(data) {
             Some(t) => { bs = intsFromLatin1(t); },
             None => {
-                match src {
-                    VStr(_) => { this.typeError("cannot convert 'str' object to bytes"); },
-                    _ => {},
-                }
-                for (x in this.toList(src)) {
+                for (x in this.toList(data)) {
                     bs.push(this.byteValue(x));
                 }
             },

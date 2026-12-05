@@ -648,6 +648,9 @@ pub class Builtins : TypeMethods {
                     if ((args.len() > 0 or kwargs.len() > 0) and c.kind == BK_USER and !c.isExc) {
                         this.objectNewExcessArgs(c);
                     }
+                    if (this.wrapperBaseKind(c) < 0) {
+                        this.checkNewSafe(BK_OBJECT, c);
+                    }
                     this.checkAbstract(c);
                     let inst = PyInstance(this.newId(), c);
                     if (c.isExc) {
@@ -1583,7 +1586,7 @@ pub class Builtins : TypeMethods {
             let m = this.argOr(args, kwargs, 2, "mod", Value.VNone);
             match m {
                 VNone => { return this.binop(OP_POW, args[0], args[1]); },
-                _ => { return this.powMod(args[0], args[1], m); },
+                _ => { return this.powTernary(args[0], args[1], m); },
             }
         }
         if (name == "hash") {
@@ -2163,6 +2166,98 @@ pub class Builtins : TypeMethods {
         }
         let qq = if (up) { this.binop(OP_ADD, q, Value.VInt(i_ = 1)) } else { q };
         return this.binop(OP_MUL, qq, m);
+    }
+
+    ## The nb_power slot that x's type has, for pow() with three
+    ## arguments: "int", "float", "complex", a class's own name when it
+    ## defines __pow__ or __rpow__, or "" for none.
+    pub safe modifier func powSlotKind(x: Value): string {
+        match x {
+            VInst(o) => {
+                let hasPow = match this.userMethod(o.cls, "__pow__") {
+                    Some(_) => true,
+                    None => false,
+                };
+                let hasRpow = match this.userMethod(o.cls, "__rpow__") {
+                    Some(_) => true,
+                    None => false,
+                };
+                if (hasPow or hasRpow) {
+                    return i"class {$ o.cls.id $}";
+                }
+                match o.native {
+                    VNone => { return ""; },
+                    _ => { return this.powSlotKind(o.native); },
+                }
+            },
+            VInt(_) => { return "int"; },
+            VBool(_) => { return "int"; },
+            VBig(_) => { return "int"; },
+            VFloat(_) => { return "float"; },
+            VComplex(_, _) => { return "complex"; },
+            _ => { return ""; },
+        }
+    }
+
+    ## pow(b, e, m) as CPython's ternary_op: b's slot, then e's and m's
+    ## when they differ. int's needs three ints; float's refuses any
+    ## modulus; complex's takes two numbers and refuses the modulus; a
+    ## class's __pow__ (for b) or __rpow__ (for e) gets the modulus too.
+    pub safe modifier func powTernary(b: Value, e: Value, m: Value): Value {
+        let operands = [b, e, m];
+        var tried: list[string] = [];
+        for (k in 0..3) {
+            let x = operands[k];
+            let kind = this.powSlotKind(x);
+            if (kind == "" or tried.contains(kind)) {
+                continue;
+            }
+            tried.push(kind);
+            let r = this.powSlot(kind, k, x, b, e, m);
+            match r {
+                VNotImpl => {},
+                _ => { return r; },
+            }
+        }
+        return this.typeError(i"unsupported operand type(s) for ** or pow(): '{$ this.typeName(b) $}', '{$ this.typeName(e) $}', '{$ this.typeName(m) $}'");
+    }
+
+    ## One nb_power slot (kind, of operand k, which is x) of pow(b, e, m);
+    ## NotImplemented when it does not apply.
+    pub safe modifier func powSlot(kind: string, k: int, x: Value, b: Value, e: Value, m: Value): Value {
+        if (kind == "int") {
+            if (this.powSlotKind(b) == "int" and this.powSlotKind(e) == "int" and this.powSlotKind(m) == "int") {
+                return this.powMod(b, e, m);
+            }
+            return Value.VNotImpl;
+        }
+        if (kind == "float") {
+            return this.typeError("pow() 3rd argument not allowed unless all arguments are integers");
+        }
+        if (kind == "complex") {
+            let bk = this.powSlotKind(b);
+            let ek = this.powSlotKind(e);
+            let bNum = bk == "int" or bk == "float" or bk == "complex";
+            let eNum = ek == "int" or ek == "float" or ek == "complex";
+            if (bNum and eNum) {
+                return this.raiseErr("ValueError", "complex modulo");
+            }
+            return Value.VNotImpl;
+        }
+        # A class: __pow__ when it is the base, __rpow__ when the exponent;
+        # a modulus's class is not asked.
+        let dunder = if (k == 0) { "__pow__" } else if (k == 1) { "__rpow__" } else { "" };
+        if (dunder == "") {
+            return Value.VNotImpl;
+        }
+        match this.instUserMethod(x, dunder) {
+            Some(meth) => {
+                let other = if (k == 0) { e } else { b };
+                return this.callValueBound(meth, x, [other, m]);
+            },
+            None => {},
+        }
+        return Value.VNotImpl;
     }
 
     pub safe modifier func powMod(b: Value, e: Value, m: Value): Value {
@@ -4913,7 +5008,7 @@ pub class Builtins : TypeMethods {
             VInst(o) => {
                 if (o.cls.kind == BK_MEMVIEW) {
                     let b = this.bytesLike(x) ?? "";
-                    return Value.VFloat(f_ = this.parseFloatText(b, bytesRepr(b), true));
+                    return Value.VFloat(f_ = this.parseFloatText(b, this.pyRepr(x), true));
                 }
                 match this.userMethod(o.cls, "__float__") {
                     Some(m) => {
@@ -4949,6 +5044,11 @@ pub class Builtins : TypeMethods {
                 match o.native {
                     VNone => {},
                     _ => { return this.floatCtor(o.native); },
+                }
+                # Any other object with the buffer protocol (array.array).
+                match this.bytesLike(x) {
+                    Some(b) => { return Value.VFloat(f_ = this.parseFloatText(b, this.pyRepr(x), true)); },
+                    None => {},
                 }
             },
             _ => {},
@@ -4986,12 +5086,11 @@ pub class Builtins : TypeMethods {
         var rr = 0.0;
         var ri = 0.0;
         var realIsComplex = false;
+        # complex(x) alone takes a complex x as it is; otherwise a complex
+        # 'real' (or one __complex__ gives) is deprecated, as in 3.14.
+        let singleArg = args.len() == 1 and kwargs.len() == 0;
         match realV {
             Some(rv) => {
-                match rv {
-                    VComplex(_, _) => { realIsComplex = true; },
-                    _ => {},
-                }
                 match rv {
                     VStr(s) => {
                         if (hasImag) {
@@ -5002,9 +5101,13 @@ pub class Builtins : TypeMethods {
                     _ => {},
                 }
                 let what = if (hasImag) { "complex() argument 'real' must be a real number, not " } else { "complex() argument must be a string or a number, not " };
-                let (a, b) = this.complexPartsOf(rv, what);
+                let (a, b, wasComplex) = this.complexPartsOf(rv, what, true);
                 rr = a;
                 ri = b;
+                realIsComplex = wasComplex;
+                if (wasComplex and !singleArg) {
+                    this.warnDeprecated(i"complex() argument 'real' must be a real number, not {$ this.typeName(rv) $}");
+                }
             },
             None => {},
         }
@@ -5014,13 +5117,14 @@ pub class Builtins : TypeMethods {
                     VStr(_) => { return this.typeError("complex() argument 'imag' must be a real number, not str"); },
                     _ => {},
                 }
-                let (a, b) = this.complexPartsOf(iv, "complex() argument 'imag' must be a real number, not ");
+                # 'imag' is a real number or a complex (deprecated), never
+                # converted through __complex__.
+                let (a, b, imagIsComplex) = this.complexPartsOf(iv, "complex() argument 'imag' must be a real number, not ", false);
+                if (imagIsComplex) {
+                    this.warnDeprecated(i"complex() argument 'imag' must be a real number, not {$ this.typeName(iv) $}");
+                }
                 # CPython adds and subtracts only parts that are there, so
                 # signed zeros survive: complex(0, -0.0) is -0j.
-                let imagIsComplex = match iv {
-                    VComplex(_, _) => true,
-                    _ => false,
-                };
                 if (imagIsComplex) {
                     rr = rr - b;
                 }
@@ -5031,46 +5135,53 @@ pub class Builtins : TypeMethods {
         return Value.VComplex(re_ = rr, im_ = ri);
     }
 
-    ## A number's real and imaginary parts, through __complex__, __float__ or
-    ## __index__ for other objects.
-    pub safe modifier func complexPartsOf(v: Value, what: string): (float, float) {
+    ## A number's real and imaginary parts, and whether it was a complex:
+    ## through __complex__ (when useComplex), __float__ or __index__ for
+    ## other objects.
+    pub safe modifier func complexPartsOf(v: Value, what: string, useComplex: bool): (float, float, bool) {
         match v {
-            VComplex(r, i) => { return (r, i); },
-            VInt(i) => { return (i as float, 0.0); },
-            VBool(b) => { return (if (b) { 1.0 } else { 0.0 }, 0.0); },
-            VFloat(f) => { return (f, 0.0); },
-            VBig(b) => { return (bigToFloat(b), 0.0); },
+            VComplex(r, i) => { return (r, i, true); },
+            VInt(i) => { return (i as float, 0.0, false); },
+            VBool(b) => { return (if (b) { 1.0 } else { 0.0 }, 0.0, false); },
+            VFloat(f) => { return (f, 0.0, false); },
+            VBig(b) => { return (bigToFloat(b), 0.0, false); },
             VInst(o) => {
-                match this.userMethod(o.cls, "__complex__") {
-                    Some(m) => {
-                        let r = this.callValueBound(m, v, []);
-                        match r {
-                            VComplex(cr, ci) => { return (cr, ci); },
-                            _ => {
-                                this.typeError(i"{$ o.cls.name $}.__complex__() must return a complex, not {$ this.typeName(r) $}");
-                                return (0.0, 0.0);
-                            },
-                        }
-                    },
-                    None => {},
+                if (useComplex) {
+                    match this.userMethod(o.cls, "__complex__") {
+                        Some(m) => {
+                            let r = this.callValueBound(m, v, []);
+                            match r {
+                                VComplex(cr, ci) => { return (cr, ci, true); },
+                                _ => {
+                                    this.typeError(i"{$ o.cls.name $}.__complex__() must return a complex, not {$ this.typeName(r) $}");
+                                    return (0.0, 0.0, false);
+                                },
+                            }
+                        },
+                        None => {},
+                    }
+                }
+                match o.native {
+                    VComplex(cr, ci) => { return (cr, ci, true); },
+                    _ => {},
                 }
                 match this.userMethod(o.cls, "__float__") {
-                    Some(m) => { return (this.toFloat(this.callValueBound(m, v, [])), 0.0); },
+                    Some(m) => { return (this.toFloat(this.callValueBound(m, v, [])), 0.0, false); },
                     None => {},
                 }
                 match this.userMethod(o.cls, "__index__") {
-                    Some(m) => { return (this.toFloat(this.callValueBound(m, v, [])), 0.0); },
+                    Some(m) => { return (this.toFloat(this.callValueBound(m, v, [])), 0.0, false); },
                     None => {},
                 }
                 match o.native {
                     VNone => {},
-                    _ => { return this.complexPartsOf(o.native, what); },
+                    _ => { return this.complexPartsOf(o.native, what, useComplex); },
                 }
             },
             _ => {},
         }
         this.typeError(what + this.typeName(v));
-        return (0.0, 0.0);
+        return (0.0, 0.0, false);
     }
 
     ## complex("1+2j"): CPython's grammar (optional parentheses and outer

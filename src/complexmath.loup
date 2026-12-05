@@ -44,9 +44,103 @@ func cxCopysign(x: float, y: float): float {
     return if (cxNegative(y)) { -ax } else { ax };
 }
 
-## a * b (_Py_c_prod).
+## a * b (_Py_c_prod), recovering infinities that computed as nan+nanj
+## as C11's Annex G.5.1 (_Cmultd) does.
 pub func cProd(ar: float, ai: float, br: float, bi: float): (float, float) {
-    return (ar * br - ai * bi, ar * bi + ai * br);
+    var a = ar;
+    var b = ai;
+    var c = br;
+    var d = bi;
+    let ac = a * c;
+    let bd = b * d;
+    let ad = a * d;
+    let bc = b * c;
+    let rr = ac - bd;
+    let ri = ad + bc;
+    if (!(cxIsNan(rr) and cxIsNan(ri))) {
+        return (rr, ri);
+    }
+    var recalc = false;
+    if (cxIsInf(a) or cxIsInf(b)) {
+        # a is infinite: "box" the infinity, and the other factor's NaNs
+        # become zeros.
+        a = cxCopysign(if (cxIsInf(a)) { 1.0 } else { 0.0 }, a);
+        b = cxCopysign(if (cxIsInf(b)) { 1.0 } else { 0.0 }, b);
+        if (cxIsNan(c)) {
+            c = cxCopysign(0.0, c);
+        }
+        if (cxIsNan(d)) {
+            d = cxCopysign(0.0, d);
+        }
+        recalc = true;
+    }
+    if (cxIsInf(c) or cxIsInf(d)) {
+        c = cxCopysign(if (cxIsInf(c)) { 1.0 } else { 0.0 }, c);
+        d = cxCopysign(if (cxIsInf(d)) { 1.0 } else { 0.0 }, d);
+        if (cxIsNan(a)) {
+            a = cxCopysign(0.0, a);
+        }
+        if (cxIsNan(b)) {
+            b = cxCopysign(0.0, b);
+        }
+        recalc = true;
+    }
+    if (!recalc and (cxIsInf(ac) or cxIsInf(bd) or cxIsInf(ad) or cxIsInf(bc))) {
+        # Infinities from overflow: the NaNs become zeros.
+        if (cxIsNan(a)) {
+            a = cxCopysign(0.0, a);
+        }
+        if (cxIsNan(b)) {
+            b = cxCopysign(0.0, b);
+        }
+        if (cxIsNan(c)) {
+            c = cxCopysign(0.0, c);
+        }
+        if (cxIsNan(d)) {
+            d = cxCopysign(0.0, d);
+        }
+        recalc = true;
+    }
+    if (!recalc) {
+        return (rr, ri);
+    }
+    return (cxInf() * (a * c - b * d), cxInf() * (a * d + b * c));
+}
+
+## a / b for a real a (_Py_rc_quot): cQuot without a's imaginary part,
+## so that signed zeros and infinities come out as CPython's; and whether
+## b was zero.
+pub func rcQuot(a: float, br: float, bi: float): (float, float, bool) {
+    let absBr = if (br < 0.0) { -br } else { br };
+    let absBi = if (bi < 0.0) { -bi } else { bi };
+    var rr = 0.0;
+    var ri = 0.0;
+    if (absBr >= absBi) {
+        if (absBr == 0.0) {
+            return (0.0, 0.0, true);
+        }
+        let ratio = bi / br;
+        let denom = br + bi * ratio;
+        rr = a / denom;
+        ri = (-a * ratio) / denom;
+    } else if (absBi >= absBr) {
+        let ratio = br / bi;
+        let denom = br * ratio + bi;
+        rr = (a * ratio) / denom;
+        ri = (-a) / denom;
+    } else {
+        # one of b's parts is a NaN
+        rr = cxNan();
+        ri = cxNan();
+    }
+    # Recover zeros that computed as nan+nanj when b is infinite.
+    if (cxIsNan(rr) and cxIsNan(ri) and cxIsFinite(a) and (cxIsInf(absBr) or cxIsInf(absBi))) {
+        let x = cxCopysign(if (cxIsInf(br)) { 1.0 } else { 0.0 }, br);
+        let y = cxCopysign(if (cxIsInf(bi)) { 1.0 } else { 0.0 }, bi);
+        rr = 0.0 * (a * x);
+        ri = 0.0 * (-a * y);
+    }
+    return (rr, ri, false);
 }
 
 ## a / b (_Py_c_quot): the quotient, and whether b was zero.

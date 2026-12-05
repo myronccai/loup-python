@@ -29,7 +29,7 @@ from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
     CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE, CMP_IN, CMP_NOTIN, CMP_IS, CMP_ISNOT,
     Param, PARAM_KWONLY, PARAM_NORMAL);
-from complexmath import (complexRepr, complexHash, complexPartRepr, cProd, cQuot, cPow, cAbs,
+from complexmath import (complexRepr, complexHash, complexPartRepr, cProd, cQuot, rcQuot, cPow, cAbs,
     CX_OK, CX_EDOM, CX_ERANGE);
 from strutil import (floatRepr, strRepr, intToBase, parseSpec, FmtSpec, FormatError,
     formatStrSpec, formatIntSpec, formatFloatSpec, isNanF, isInfF, charOf, codeOf, MAX_INT, intText, asciiEscape, padFormatted, containsSub,
@@ -3540,7 +3540,7 @@ pub class PyRuntime {
                 }
                 return Some(Value.VComplex(re_ = ar / br, im_ = ai / br));
             }
-            let (qr, qi, zero) = cQuot(ar, ai, br, bi);
+            let (qr, qi, zero) = if (aC) { cQuot(ar, ai, br, bi) } else { rcQuot(ar, br, bi) };
             if (zero) {
                 this.raiseErr("ZeroDivisionError", "division by zero");
             }
@@ -4755,23 +4755,39 @@ pub class PyRuntime {
     pub safe modifier func numEq(a: Value, b: Value): Option[bool] {
         match a {
             VComplex(ar, ai) => {
-                match this.realPart(b) {
-                    Some(br) => { return Some(ai == 0.0 and ar == br); },
-                    None => {},
-                }
                 match b {
                     VComplex(br, bi) => { return Some(ar == br and ai == bi); },
                     _ => {},
+                }
+                # complex_richcompare: the real part against the number,
+                # exactly (an int is not converted to a float).
+                if (this.isNumber(b)) {
+                    if (ai != 0.0) {
+                        return Some(false);
+                    }
+                    return this.numEq(Value.VFloat(f_ = ar), b);
+                }
+                match this.realPart(b) {
+                    Some(br) => { return Some(ai == 0.0 and ar == br); },
+                    None => {},
                 }
                 return None;
             },
             _ => {},
         }
         match b {
-            VComplex(br, bi) => {
-                match this.realPart(a) {
-                    Some(ar) => { return Some(bi == 0.0 and ar == br); },
-                    None => {},
+            VComplex(_, _) => {
+                if (this.isNumber(a)) {
+                    return this.numEq(b, a);
+                }
+                match b {
+                    VComplex(br, bi) => {
+                        match this.realPart(a) {
+                            Some(ar) => { return Some(bi == 0.0 and ar == br); },
+                            None => {},
+                        }
+                    },
+                    _ => {},
                 }
                 return None;
             },
