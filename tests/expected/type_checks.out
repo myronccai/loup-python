@@ -1,0 +1,55 @@
+nul name ValueError type name must not contain null characters
+bytes name TypeError type.__new__() argument 1 must be str, not bytes
+A.__name__ = 'A\x00B' ValueError type name must not contain null characters
+A.__name__ = b'A' TypeError can only assign string to C.__name__, not 'bytes'
+name kept C
+qualname Q B.C False
+qualname bytes TypeError type __qualname__ must be a str, not bytes
+Q.__qualname__ = b'B' TypeError can only assign string to Q.__qualname__, not 'bytes'
+qualname kept B.C
+firstlineno 42
+after module testmodule False
+set again 43
+proxy ns TypeError type.__new__() argument 3 must be dict or frozendict, not mappingproxy
+list bases TypeError type.__new__() argument 2 must be tuple, not list
+ordered ns [('b', 2), ('a', 1)]
+frozendict ns 4
+doc 'x'
+doc b'x'
+doc 42
+doc None
+None base TypeError metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases
+bool base TypeError type 'bool' is not an acceptable base type
+class N(None) NoneType takes no arguments
+best base <class 'int'> (<class '__main__.B'>, <class 'int'>) ham42 spam42 b'*\x00'
+slots base <class 'object'> <class '__main__.S'>
+bases ['S', 'int'] multiple bases have instance lay-out conflict
+bases ['int', 'str'] multiple bases have instance lay-out conflict
+bases ['list', 'dict'] multiple bases have instance lay-out conflict
+bases ['Exception', 'int'] multiple bases have instance lay-out conflict
+bases ['B', 'S'] <class '__main__.S'>
+bases ['OSError', 'ValueError'] <class 'OSError'>
+dict from a later base {'x': 2} True <class '__main__.E'>
+deep Deep39 Deep38 41
+type params whatever
+del P.__name__ TypeError cannot delete '__name__' attribute of type 'P'
+del P.__qualname__ TypeError cannot delete '__qualname__' attribute of type 'P'
+del P.__module__ TypeError cannot delete '__module__' attribute of type 'P'
+del P.__type_params__ TypeError cannot delete '__type_params__' attribute of type 'P'
+del P.__doc__ TypeError cannot delete '__doc__' attribute of type 'P'
+del P.__bases__ TypeError cannot delete '__bases__' attribute of type 'P'
+del P.__annotations__ AttributeError __annotations__
+del P.__abstractmethods__ AttributeError __abstractmethods__
+del P.__firstlineno__ ok
+int.foo = 1 TypeError cannot set 'foo' attribute of immutable type 'int'
+del int.foo TypeError cannot set 'foo' attribute of immutable type 'int'
+del int.real TypeError cannot set 'real' attribute of immutable type 'int'
+int.__name__ = 'x' TypeError cannot set '__name__' attribute of immutable type 'int'
+list.append = 1 TypeError cannot set 'append' attribute of immutable type 'list'
+type.__doc__ = 1 TypeError cannot set '__doc__' attribute of immutable type 'type'
+object.x = 1 TypeError cannot set 'x' attribute of immutable type 'object'
+int.__type_params__ = () TypeError cannot set '__type_params__' attribute of immutable type 'int'
+del int.__name__ TypeError cannot set '__name__' attribute of immutable type 'int'
+ValueError.x = 1 TypeError cannot set 'x' attribute of immutable type 'ValueError'
+int unchanged int False
+--- exit 0

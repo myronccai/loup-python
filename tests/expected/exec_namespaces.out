@@ -1,0 +1,35 @@
+frozendict read [1] 2
+eval no builtins TypeError cannot assign __builtins__ to frozendict globals
+exec no builtins TypeError cannot assign __builtins__ to frozendict globals
+exec assign TypeError 'frozendict' object does not support item assignment
+exec assign locals TypeError 'frozendict' object does not support item assignment
+locals a 1
+exec read locals None
+globals getitem Refused globalname
+builtins getitem Refused superglobal
+  set a 1
+  set b 2
+logged ['a', 'b']
+no build_class NameError __build_class__ not found
+made A
+frozen build_class None
+frozen builtins set TypeError 'frozendict' object does not support item assignment
+no import ImportError __import__ not found
+own import foo.bar True (None, 0)
+own from import ImportError cannot import name 'c' from '<unknown module name>' (unknown location)
+  body runs
+built A A __main__ ['__dict__', '__doc__', '__module__', '__weakref__']
+  body runs
+built meta Meta (<class 'int'>,)
+build args 0 TypeError __build_class__: not enough arguments
+build args 1 TypeError __build_class__: not enough arguments
+build args 2 TypeError __build_class__: func must be a function
+build args 2 TypeError __build_class__: name is not a string
+  body runs
+build kwargs TypeError C.__init_subclass__() takes no keyword arguments
+flags 0xff ValueError compile(): unrecognised flags
+flags negative ValueError compile(): unrecognised flags
+flags big OverflowError Python int too large to convert to C int
+flags float TypeError 'float' object cannot be interpreted as an integer
+flags known code
+--- exit 0

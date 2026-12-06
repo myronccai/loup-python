@@ -1,0 +1,80 @@
+dict delete+insert [1, 3, 4]
+dict grow RuntimeError dictionary changed size during iteration
+dict grow again RuntimeError dictionary changed size during iteration
+set delete+insert [1, 3, 4]
+hint 2 ([('b', 2), ('c', 3)],)
+reversed values [3, 2, 1] 0
+view mapping {'a': 1, 'b': 2, 'c': 3} mappingproxy
+update pair ValueError dictionary update sequence element #1 has length 1; 2 is required
+update int TypeError object is not iterable
+setdefault [] [] {'k': []}
+merge mutated RuntimeError dict mutated during update
+frozendict frozendict({'a': 1, 'b': 2}) True True
+fromkeys frozendict({'a': 0, 'b': 0}) frozendict
+subclass fromkeys FD({'x': None, 'y': None}) FD
+frozendict key TypeError cannot use 'frozendict' as a dict key (unhashable type: 'list')
+frozenset copy True True
+set kwargs TypeError set() takes no keyword arguments
+set args TypeError set expected at most 1 argument, got 2
+set iand NotImplemented {1, 2, 3}
+int slot NotImplemented 7 5.0 NotImplemented
+str add TypeError can only concatenate str (not "int") to str
+str slot abab NotImplemented a
+str concat TypeError can only concatenate list (not "tuple") to list
+list imul TypeError 'str' object cannot be interpreted as an integer
+divmod slot (3, 1) (4, 2) NotImplemented
+dict or {1: 2, 3: 4} NotImplemented NotImplemented
+eq slots NotImplemented NotImplemented NotImplemented NotImplemented True NotImplemented
+subclass format   a|   b  |
+hash None 4238894112
+hash slice 1765991802173826621 -2340833382717974474 True
+hash range True True True 2071087062794482877
+range keys 1 3
+nan hash True True
+unhashable slice TypeError unhashable type: 'list'
+slice self True True False
+slice other ValueError eq
+slice order True True True
+indices (18446744073709551614, 999999999972329883889435672579, 7) (1180591620717411303423, -1, -1)
+indices negative ValueError length should not be negative
+in int TypeError argument of type 'int' is not a container or iterable
+in no iter TypeError argument of type 'NoIter' is not a container or iterable
+identity first True True True 1 True
+enumerate big [(9223372036854775806, 'a'), (9223372036854775807, 'b'), (9223372036854775808, 'c')]
+enumerate start (27670116110564327421, 'a') 27670116110564327422 [(27670116110564327422, 'b'), (27670116110564327423, 'c')]
+enumerate str start TypeError 'str' object cannot be interpreted as an integer
+enumerate no args TypeError enumerate() missing required argument 'iterable'
+reversed bytearray [99, 98, 122] 0
+reversed seq 4 30 [20] [3, 2, 1] 0
+hint str 5 0
+hint tuple 5 0
+hint list 5 0
+hint range 5 0
+weird len ZeroDivisionError 
+not reversible TypeError 'object' object is not reversible
+empty reduce (((),),)
+list subclass [3, 2, 1] list_reverseiterator
+enumerate ['__next__', '__iter__', '__reduce__']
+zip ['__next__', '__iter__', '__reduce__', '__setstate__']
+map ['__next__', '__iter__', '__reduce__', '__setstate__']
+filter ['__next__', '__iter__', '__reduce__']
+reversed ['__next__', '__iter__', '__length_hint__', '__reduce__', '__setstate__']
+descriptor TypeError descriptor '__next__' requires a 'reversed' object but received a 'list_reverseiterator'
+E E True (5, 'a') [(6, 'b'), (7, 'c')] True
+subclasses [('a', 'c'), ('b', 'd')] ['A', 'B'] [1, 2] [3, 2, 1]
+R hint 3 3 True
+E2 [(0, 'x'), (10, 'y')] 1 {'extra': 1}
+E no args TypeError enumerate() missing required argument 'iterable' (pos 1)
+E reduce True str_ascii_iterator 0
+E pickle [(3, 'a'), (4, 'b')]
+set(dict) 0
+frozenset(set) 0
+frozenset(keys view) 2
+dict(dict) 0
+dict.copy 0
+fromkeys(set) 0
+set.update(dict) 0
+set ops 0
+difference(dict) 0
+issubset 0
+--- exit 0

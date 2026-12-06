@@ -16,7 +16,7 @@ from values import (Value, vget, OK_PYWRAP, OK_SCOPED, VmStack, VmFrame, PyFrame
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
     BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
     GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE, BK_FRAME);
-from values import (PyTb, BK_TRACEBACK, WR_PROPERTY, BK_MEMVIEW);
+from values import (PyTb, BK_TRACEBACK, WR_PROPERTY, BK_MEMVIEW, funcOwner);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
     UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT, CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT,
@@ -661,6 +661,11 @@ pub class Interp : Builtins implements GilClient {
         var v = this.getAttrOpt(mod, name);
         match v {
             None => {
+                if (module == "") {
+                    # (What a replaced __import__ returned has no name.)
+                    let e = this.makeExc("ImportError", i"cannot import name {$ strRepr(name) $} from '<unknown module name>' (unknown location)");
+                    return this.raiseValue(e);
+                }
                 try {
                     v = Some(this.importModule(module + "." + name));
                 } catch (PyExc as e) {
@@ -2229,7 +2234,8 @@ pub class Interp : Builtins implements GilClient {
                         return;
                     }
                     if (fd.nonlocalsDecl.contains(name)) {
-                        this.storeNonlocal(name, v, scope.parent);
+                        # (__class__ is found from the function's own scope.)
+                        this.storeNonlocal(name, v, if (name == "__class__") { Some(scope) } else { scope.parent });
                         return;
                     }
                 },
@@ -2239,7 +2245,33 @@ pub class Interp : Builtins implements GilClient {
         scope.setVar(name, v);
     }
 
+    ## `nonlocal __class__; __class__ = v` in a method of class owner: the
+    ## class's implicit __class__ cell, which loup-python keeps as its
+    ## methods' class, so only that class can be stored back into it
+    ## (deviation 1). False when there is no such class.
+    pub safe modifier func storeClassCell(v: Value, owner: Option[PyClass]): bool {
+        match owner {
+            Some(c) => {
+                if (!this.identical(v, Value.VClass(o_ = c))) {
+                    this.raiseErr("NotImplementedError", i"loup-python cannot rebind the __class__ cell of {$ c.name $}'s methods");
+                }
+                return true;
+            },
+            None => { return false; },
+        }
+    }
+
     pub safe modifier func storeNonlocal(name: string, v: Value, start: Option[Scope]): void {
+        if (name == "__class__") {
+            match start {
+                Some(s0) => {
+                    if (this.storeClassCell(v, this.vmClassCell(Value.VNone, s0))) {
+                        return;
+                    }
+                },
+                None => {},
+            }
+        }
         var cur = start;
         while (true) {
             match cur {
@@ -2505,7 +2537,7 @@ pub class Interp : Builtins implements GilClient {
             Stmt.Import(names, line) => {
                 this.curLine = line & 1048575;
                 this.curPos = line;
-                match this.replacedImport() {
+                match this.replacedImport(scope) {
                     Some(hook) => {
                         this.execImportHooked(hook, names, scope);
                         return Flow.Normal;
@@ -3204,6 +3236,39 @@ pub class Interp : Builtins implements GilClient {
         }
     }
 
+    ## Whether exec() or eval() locals g (whose dict is d) take the code's
+    ## names through their item methods: a frozendict (no assignment), or a
+    ## dict subclass with its own __getitem__, __setitem__, __delitem__ or
+    ## __missing__.
+    pub safe modifier func namesThroughMapping(g: Value, d: PyDict): bool {
+        if (d.frozen) {
+            return true;
+        }
+        match g {
+            Value.VInst(o) => {
+                for (mn in ["__getitem__", "__setitem__", "__delitem__", "__missing__"]) {
+                    match this.userMethod(o.cls, mn) {
+                        Some(_) => { return true; },
+                        None => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        return false;
+    }
+
+    ## The builtin `name` that code whose globals are the module scope m
+    ## must find (__build_class__, __import__): None when m's own
+    ## __builtins__ (exec() and eval() globals) lacks it.
+    pub safe modifier func requiredBuiltin(name: string, m: Scope): Option[Value] {
+        if (!m.hasBuiltinsMap) {
+            return vget(this.builtinsDict, name);
+        }
+        let found = this.builtinFor(name, m);
+        return found;
+    }
+
     ## Sets Scope.builtinsMap of exec() and eval() globals gs whose
     ## __builtins__ is bv: none for the builtins module or its dict, a
     ## module's dict for another module, else bv itself.
@@ -3333,6 +3398,15 @@ pub class Interp : Builtins implements GilClient {
         return Value.VFunc(o_ = pfn);
     }
 
+    ## A *value in a call, list or tuple: CPython words a non-iterable's
+    ## TypeError "Value after * must be an iterable, not T".
+    pub safe modifier func checkStarIterable(v: Value): void {
+        if (this.getAttrOpt(v, "__iter__") == None and this.getAttrOpt(v, "__getitem__") == None) {
+            this.typeError(i"Value after * must be an iterable, not {$ this.typeName(v) $}");
+        }
+        return;
+    }
+
     pub safe modifier func execClassDef(cd: ClassDef, decorators: list[Expr], scope: Scope): void {
         var decos: list[Value] = [];
         for (d in decorators) {
@@ -3382,6 +3456,11 @@ pub class Interp : Builtins implements GilClient {
     ## namespace from __prepare__, the body run in it (its compiled code,
     ## or on the tree walker) with `scope` around it.
     pub safe modifier func classFromParts(cd: ClassDef, bases0: list[Value], kwNames: list[string], kwVals: list[Value], scope: Scope, qualname: string, body: Option[CodeObj]): Value {
+        # LOAD_BUILD_CLASS: the code's builtins must have __build_class__.
+        let gm = this.moduleOf(scope);
+        if (gm.hasBuiltinsMap and this.requiredBuiltin("__build_class__", gm) == None) {
+            return this.raiseErr("NameError", "__build_class__ not found");
+        }
         var bases = bases0;
         let origBases = bases0;
         var resolved: list[Value] = [];
@@ -3452,7 +3531,10 @@ pub class Interp : Builtins implements GilClient {
         var metaFn = Value.VNone;
         match metaV {
             Value.VNone => {
-                let w = this.winnerMeta(this.types["type"], bases);
+                # (CPython's __build_class__ starts from the first base's
+                # type.)
+                let start = if (bases.len() > 0) { this.typeOf(bases[0]) } else { this.types["type"] };
+                let w = this.winnerMeta(start, bases);
                 if (w.kind != BK_TYPE) {
                     meta = Some(w);
                 }
@@ -3493,7 +3575,14 @@ pub class Interp : Builtins implements GilClient {
                         None => {},
                     }
                 },
-                None => {},
+                None => {
+                    # A metaclass that is not a class (a function): its own
+                    # __prepare__ attribute, if it has one.
+                    match this.getAttrOpt(metaFn, "__prepare__") {
+                        Some(pf) => { nsv = this.callValue(pf, [Value.VStr(s_ = cd.name), this.mkTuple(bases)], kw); },
+                        None => {},
+                    }
+                },
             }
             cscope.setNsMap(nsv);
             # qualPrefix of a nested class reads it from the scope itself.
@@ -3592,6 +3681,10 @@ pub class Interp : Builtins implements GilClient {
                 vals.push(v);
             }
             cls = this.newClass(cd.name, bases, names, vals, modName, kw);
+        }
+        match cls {
+            Value.VClass(made) => { cscope.claimBodyClass(made); },
+            _ => {},
         }
         return cls;
     }
@@ -4214,9 +4307,9 @@ pub class Interp : Builtins implements GilClient {
                 };
                 return Value.VSlice(o_ = PySlice(this.newId(), lo, up, st));
             },
-            Expr.ListLit(elts) => { return this.mkList(this.evalElts(elts, scope)); },
-            Expr.TupleLit(elts) => { return this.mkTuple(this.evalElts(elts, scope)); },
-            Expr.SetLit(elts) => { return this.setFromList(this.evalElts(elts, scope), false); },
+            Expr.ListLit(elts) => { return this.mkList(this.evalElts(elts, scope, true)); },
+            Expr.TupleLit(elts) => { return this.mkTuple(this.evalElts(elts, scope, true)); },
+            Expr.SetLit(elts) => { return this.setFromList(this.evalElts(elts, scope, false), false); },
             Expr.DictLit(items) => {
                 var d = this.newDict();
                 for (it in items) {
@@ -4331,12 +4424,16 @@ pub class Interp : Builtins implements GilClient {
         return this.compareOp(op, a, b);
     }
 
-    pub safe modifier func evalElts(elts: list[Expr], scope: Scope): list[Value] {
+    pub safe modifier func evalElts(elts: list[Expr], scope: Scope, starCheck: bool): list[Value] {
         var out: list[Value] = [];
         for (e in elts) {
             match e {
                 Expr.Starred(inner) => {
-                    for (x in this.toList(this.evalExpr(inner, scope))) {
+                    let sv = this.evalExpr(inner, scope);
+                    if (starCheck) {
+                        this.checkStarIterable(sv);
+                    }
+                    for (x in this.toList(sv)) {
                         out.push(x);
                     }
                 },
@@ -4354,7 +4451,9 @@ pub class Interp : Builtins implements GilClient {
             match a {
                 Arg.Pos(e) => { pos.push(this.evalExpr(e, scope)); },
                 Arg.Star(e) => {
-                    for (x in this.toList(this.evalExpr(e, scope))) {
+                    let sv = this.evalExpr(e, scope);
+                    this.checkStarIterable(sv);
+                    for (x in this.toList(sv)) {
                         pos.push(x);
                     }
                 },
@@ -4473,7 +4572,7 @@ pub class Interp : Builtins implements GilClient {
             Some(f) => f,
             None => { return this.raiseErr("RuntimeError", "super(): no arguments"); },
         };
-        let owner = match pfn.owner {
+        let owner = match funcOwner(pfn) {
             Some(c) => c,
             None => { return this.raiseErr("RuntimeError", "super(): __class__ cell not found"); },
         };
@@ -4564,7 +4663,7 @@ pub class Interp : Builtins implements GilClient {
         let filename = this.strOf(fileV, "compile() arg 2");
         let mode = this.strOf(modeV, "compile() arg 3");
         # PyCF_ONLY_AST (ast.parse): the tree, from astparse.loup.
-        let flags = this.toIndex(this.argOr(pargs, kw, 3, "flags", Value.VInt(i_ = 0)));
+        let flags = this.compileFlagsArg(pargs, kw);
         let moduleV = kw.get("module") ?? Value.VNone;
         if ((flags & 1024) != 0) {
             let tree = astCompile(this, this.importModule("_ast"), src, filename, mode, flags, pargs, kw);
@@ -4684,6 +4783,7 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier func compileAstTree(pargs: list[Value], kw: dict[string, Value]): Value {
         let filename = this.strOf(this.argOr(pargs, kw, 1, "filename", Value.VNone), "compile() arg 2");
         let mode = this.strOf(this.argOr(pargs, kw, 2, "mode", Value.VNone), "compile() arg 3");
+        this.compileFlagsArg(pargs, kw);
         let r = this.callValue(this.getAttr(this.importModule("_astcompile"), "compile_tree"), pargs, kw);
         let toks = match astTokens(this, r) {
             Some(t) => t,
@@ -5146,7 +5246,7 @@ pub class Interp : Builtins implements GilClient {
             }
             nsIdx += 1;
         }
-        let hasLocalsMap = match localsMap {
+        var hasLocalsMap = match localsMap {
             Value.VNone => false,
             _ => true,
         };
@@ -5195,7 +5295,12 @@ pub class Interp : Builtins implements GilClient {
             var builtinsV = this.builtinsDictValue();
             match this.dictGet(globalsDict, bkey) {
                 Some(bv) => { builtinsV = bv; },
-                None => { this.dictSet(edits: globalsDict, bkey, builtinsV); },
+                None => {
+                    if (globalsDict.frozen) {
+                        return this.typeError("cannot assign __builtins__ to frozendict globals");
+                    }
+                    this.dictSet(edits: globalsDict, bkey, builtinsV);
+                },
             }
             # The code runs in scopes that the dicts themselves show (both
             # ways, Scope.dict): the globals as a module scope, separate
@@ -5206,6 +5311,16 @@ pub class Interp : Builtins implements GilClient {
             this.setScopeBuiltins(gs, builtinsV);
             gscope = Some(gs);
             target = gs;
+            # Locals that are not a plain dict (a frozendict, a dict
+            # subclass with its own item methods) take the code's names
+            # through the mapping's methods, as CPython's LOAD_NAME and
+            # STORE_NAME do; so do globals that are also the locals.
+            let localsDict = if (nsDicts.len() > 1) { nsDicts[1] } else { globalsDict };
+            let localsArg = if (nsDicts.len() > 1) { nsArgs[1] } else { nsArgs[0] };
+            if (!hasLocalsMap and this.namesThroughMapping(localsArg, localsDict)) {
+                localsMap = localsArg;
+                hasLocalsMap = true;
+            }
             if (nsDicts.len() > 1 and nsDicts[1].id != globalsDict.id) {
                 target = this.nsScopeOf(nsDicts[1], SC_CLASS, Some(gs));
             }
@@ -7035,7 +7150,7 @@ pub class Interp : Builtins implements GilClient {
     ## The function whose owner class f's __class__ cell holds: f itself
     ## when it is a method, else the method it is nested in.
     pub safe modifier func classCellFunc(f: PyFunction): Option[PyFunction] {
-        match f.owner {
+        match funcOwner(f) {
             Some(_) => { return Some(f); },
             None => {},
         }
@@ -7049,7 +7164,7 @@ pub class Interp : Builtins implements GilClient {
                     }
                     match s.fnObj {
                         Some(mf) => {
-                            match mf.owner {
+                            match funcOwner(mf) {
                                 Some(_) => { return Some(mf); },
                                 None => {},
                             }
@@ -7066,7 +7181,7 @@ pub class Interp : Builtins implements GilClient {
     ## The class whose __class__ cell function f reads: its own owner, or
     ## for a function nested in a method that method's.
     pub safe modifier func classCellOwner(f: PyFunction): Option[PyClass] {
-        match f.owner {
+        match funcOwner(f) {
             Some(c) => { return Some(c); },
             None => {},
         }
@@ -7080,7 +7195,7 @@ pub class Interp : Builtins implements GilClient {
                     }
                     match s.fnObj {
                         Some(mf) => {
-                            match mf.owner {
+                            match funcOwner(mf) {
                                 Some(c) => { return Some(c); },
                                 None => {},
                             }
@@ -7640,6 +7755,10 @@ pub class Interp : Builtins implements GilClient {
         return Value.VInst(o_ = inst);
     }
 
+    pub safe modifier override func mappingProxyOf(target: Value): Value {
+        return this.makeMappingProxy(target);
+    }
+
     ## A class's __dict__: a mappingproxy over the class.
     pub safe modifier override func classDictValue(c: PyClass): Value {
         return this.makeMappingProxy(Value.VClass(o_ = c));
@@ -8143,37 +8262,11 @@ pub class Interp : Builtins implements GilClient {
             var package = "";
             match globalsArg {
                 Value.VDict(d) => {
-                    match this.dictGet(d, Value.VStr(s_ = "__package__")) {
-                        Some(p) => {
-                            match p {
-                                Value.VStr(ps) => { package = ps; },
-                                _ => {},
-                            }
-                        },
-                        None => {},
-                    }
-                    if (package == "") {
-                        match this.dictGet(d, Value.VStr(s_ = "__name__")) {
-                            Some(n) => {
-                                match n {
-                                    Value.VStr(ns) => {
-                                        let isPackage = match this.dictGet(d, Value.VStr(s_ = "__path__")) {
-                                            Some(_) => true,
-                                            None => false,
-                                        };
-                                        if (isPackage) {
-                                            package = ns;
-                                        } else if (ns.contains(".")) {
-                                            let parts = ns.split(".");
-                                            package = parts.slice(0, parts.len() - 1).join(".");
-                                        }
-                                    },
-                                    _ => {},
-                                }
-                            },
-                            None => {},
-                        }
-                    }
+                    let pk = Value.VStr(s_ = "__package__");
+                    let sk = Value.VStr(s_ = "__spec__");
+                    let nk = Value.VStr(s_ = "__name__");
+                    let hasPath = this.dictGet(d, Value.VStr(s_ = "__path__")) != None;
+                    package = this.calcPackage(this.dictGet(d, pk), this.dictGet(d, sk), this.dictGet(d, nk), hasPath);
                 },
                 _ => {},
             }
@@ -9294,16 +9387,8 @@ pub class Interp : Builtins implements GilClient {
     ## from the importing module's __package__.
     pub safe modifier func relativeBase(level: int, scope: Scope): string {
         let modScope = if (scope.kind == SC_MODULE) { scope } else { scope.moduleScope ?? scope };
-        var pkg = "";
-        match vget(modScope.vars, "__package__") {
-            Some(v) => {
-                match v {
-                    Value.VStr(s) => { pkg = s; },
-                    _ => {},
-                }
-            },
-            None => {},
-        }
+        let vars = modScope.vars;
+        let pkg = this.calcPackage(vget(vars, "__package__"), vget(vars, "__spec__"), vget(vars, "__name__"), vars.contains_key("__path__"));
         if (pkg == "") {
             this.raiseErr("ImportError", "attempted relative import with no known parent package");
         }
@@ -9314,11 +9399,69 @@ pub class Interp : Builtins implements GilClient {
         return parts.slice(0, parts.len() - (level - 1)).join(".");
     }
 
+    ## The package a relative import starts from, given a module's
+    ## __package__, __spec__ and __name__ and whether it has a __path__, as
+    ## importlib's _calc___package__: __package__ (DeprecationWarning when
+    ## __spec__.parent differs), else __spec__.parent, else (ImportWarning)
+    ## __name__, less its last part unless the module is a package.
+    pub safe modifier func calcPackage(pkgV: Option[Value], specV: Option[Value], nameV: Option[Value], hasPath: bool): string {
+        let pkg = pkgV ?? Value.VNone;
+        let spec = specV ?? Value.VNone;
+        if (!this.isNoneValue(pkg)) {
+            let package = match this.nativeOf(pkg) {
+                Value.VStr(ps) => ps,
+                _ => { this.typeError("package must be a string"); return ""; },
+            };
+            if (!this.isNoneValue(spec)) {
+                let parent = this.getAttrOpt(spec, "parent") ?? Value.VNone;
+                if (!this.pyEq(parent, pkg)) {
+                    this.warnImport(i"__package__ != __spec__.parent ({$ this.pyRepr(pkg) $} != {$ this.pyRepr(parent) $})", "DeprecationWarning");
+                }
+            }
+            return package;
+        }
+        if (!this.isNoneValue(spec)) {
+            let parent = this.getAttr(spec, "parent");
+            let fromSpec = match this.nativeOf(parent) {
+                Value.VStr(ps) => ps,
+                _ => "",
+            };
+            return fromSpec;
+        }
+        this.warnImport("can't resolve package from __spec__ or __package__, falling back on __name__ and __path__", "ImportWarning");
+        let name = match nameV {
+            Some(nv) => {
+                match this.nativeOf(nv) {
+                    Value.VStr(ns) => ns,
+                    _ => "",
+                }
+            },
+            None => { this.raiseErr("KeyError", "'__name__' not in globals"); return ""; },
+        };
+        if (hasPath) {
+            return name;
+        }
+        let dot = name.lastIndexOf(".");
+        let package = if (dot < 0) { "" } else { name.slice(0, dot) };
+        return package;
+    }
+
+    ## warnings.warn(msg, category) for the import system.
+    pub safe modifier func warnImport(msg: string, category: string): void {
+        let w = this.importNamed("warnings");
+        let warnFn = this.getAttr(w, "warn");
+        this.callValue(warnFn, [Value.VStr(s_ = msg), Value.VClass(o_ = this.types[category])], {});
+    }
+
     ## builtins.__import__ when the program has replaced it: the import
     ## statement then calls it, as CPython's does. None while it is the
     ## builtin.
-    pub safe modifier func replacedImport(): Option[Value] {
-        match vget(this.builtinsDict, "__import__") {
+    pub safe modifier func replacedImport(scope: Scope): Option[Value] {
+        # (Code run by exec() or eval() with its own __builtins__ imports
+        # through that one's __import__.)
+        let gm = this.moduleOf(scope);
+        let found = this.requiredBuiltin("__import__", gm);
+        match found {
             Some(f) => {
                 match f {
                     Value.VBuiltin(b) => {
@@ -9330,7 +9473,12 @@ pub class Interp : Builtins implements GilClient {
                 }
                 return Some(f);
             },
-            None => { return None; },
+            None => {
+                if (gm.hasBuiltinsMap) {
+                    this.raiseErr("ImportError", "__import__ not found");
+                }
+                return None;
+            },
         }
     }
 
@@ -9346,7 +9494,7 @@ pub class Interp : Builtins implements GilClient {
     ## when top is set (`import a.b`), else the module itself (`import a.b
     ## as c`), through a replaced __import__ as execImportHooked does.
     pub safe modifier func vmImportName(name: string, top: bool, atModule: bool, g: Scope): Value {
-        match this.replacedImport() {
+        match this.replacedImport(g) {
             Some(hook) => {
                 let gd = this.scopeDict(g);
                 let topMod = this.callValue(hook, [Value.VStr(s_ = name), gd, if (atModule) { gd } else { Value.VNone },
@@ -9375,7 +9523,7 @@ pub class Interp : Builtins implements GilClient {
     ## IMPORT_FROM_MOD: the absolute name and the module of `from module0
     ## import names`, through a replaced __import__ as execImportFrom does.
     pub safe modifier func vmImportFromMod(module0: string, names: list[ImportName], level: int, atModule: bool, g: Scope): (string, Value) {
-        match this.replacedImport() {
+        match this.replacedImport(g) {
             Some(hook) => {
                 var items: list[Value] = [];
                 for (n in names) {
@@ -9386,13 +9534,29 @@ pub class Interp : Builtins implements GilClient {
                 let gd = this.scopeDict(g);
                 let mod = this.callValue(hook, [Value.VStr(s_ = module0), gd, if (atModule) { gd } else { Value.VNone },
                     this.mkTuple(items), Value.VInt(i_ = level)], {});
-                let module = this.pyStr(this.getAttrOpt(mod, "__name__") ?? Value.VStr(s_ = module0));
+                let module = this.hookedModuleName(mod);
                 return (module, mod);
             },
             None => {},
         }
         let module = this.fromModuleName(module0, level, g);
         return (module, this.importModule(module));
+    }
+
+    ## The name of what a replaced __import__ returned for `from ... import`:
+    ## its __name__ when that is a str, else "" (CPython's import_from then
+    ## names '<unknown module name>').
+    pub safe modifier func hookedModuleName(mod: Value): string {
+        match this.getAttrOpt(mod, "__name__") {
+            Some(nv) => {
+                match this.nativeOf(nv) {
+                    Value.VStr(ns) => { return ns; },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        return "";
     }
 
     ## `import a.b.c [as d]` through a replaced __import__: it returns the
@@ -9422,7 +9586,7 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier func execImportFrom(module0: string, names: list[ImportName], level: int, scope: Scope): void {
         var module = "";
         var mod = Value.VNone;
-        match this.replacedImport() {
+        match this.replacedImport(scope) {
             Some(hook) => {
                 var items: list[Value] = [];
                 for (n in names) {
@@ -9431,7 +9595,7 @@ pub class Interp : Builtins implements GilClient {
                     }
                 }
                 mod = this.callImportHook(hook, module0, this.mkTuple(items), level, scope);
-                module = this.pyStr(this.getAttrOpt(mod, "__name__") ?? Value.VStr(s_ = module0));
+                module = this.hookedModuleName(mod);
             },
             None => {
                 module = this.fromModuleName(module0, level, scope);
@@ -10192,6 +10356,17 @@ pub class Interp : Builtins implements GilClient {
         }
         t.setPlace(Value.VNone, None, None, ln, 0);
         return this.tbValue(t);
+    }
+
+    ## compile()'s flags argument: a C int of the flags CPython 3.15 knows
+    ## (PyCF_MASK, PyCF_MASK_OBSOLETE and PyCF_COMPILE_MASK).
+    pub safe modifier func compileFlagsArg(pargs: list[Value], kw: dict[string, Value]): int {
+        let flags = this.cIntArg(this.argOr(pargs, kw, 3, "flags", Value.VInt(i_ = 0)));
+        let unknown = flags - (flags & 0x1fef610);
+        if (unknown != 0) {
+            this.raiseErr("ValueError", "compile(): unrecognised flags");
+        }
+        return flags;
     }
 
     ## An argument converted to a C int ("i" format): an index that fits.
@@ -11695,7 +11870,7 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier func vmClassCell(fnv: Value, fs: Scope): Option[PyClass] {
         match fnv {
             Value.VFunc(f) => {
-                match f.owner {
+                match funcOwner(f) {
                     Some(c) => { return Some(c); },
                     None => {},
                 }
@@ -11708,7 +11883,7 @@ pub class Interp : Builtins implements GilClient {
                 Some(s) => {
                     match s.fnObj {
                         Some(f) => {
-                            match f.owner {
+                            match funcOwner(f) {
                                 Some(c) => { return Some(c); },
                                 None => {},
                             }
@@ -11944,11 +12119,14 @@ pub class Interp : Builtins implements GilClient {
             60 => {
                 # LIST_EXTEND
                 let v = vs.s.pop();
-                if (arg % 2 == 1 and this.getAttrOpt(v, "__iter__") == None and this.getAttrOpt(v, "__getitem__") == None) {
-                    this.typeError(i"Value after * must be an iterable, not {$ this.typeName(v) $}");
+                let target = vs.s[vs.s.len() - arg / 2];
+                # An odd argument: a list or tuple display's, a call's or a
+                # list comprehension's *value (a set's is set.update's).
+                if (arg % 2 == 1) {
+                    this.checkStarIterable(v);
                 }
                 let items = this.toList(v);
-                match vs.s[vs.s.len() - arg / 2] {
+                match target {
                     Value.VList(l) => {
                         for (x in items) {
                             l.push(x);
@@ -12458,7 +12636,11 @@ pub class Interp : Builtins implements GilClient {
             32 => {
                 # STORE_NONLOCAL
                 let v = vs.s.pop();
-                this.storeNonlocal(code.names[arg], v, Some(fs));
+                let nn = code.names[arg];
+                let classCell = nn == "__class__" and this.storeClassCell(v, this.vmClassCell(fnv, fs));
+                if (!classCell) {
+                    this.storeNonlocal(nn, v, Some(fs));
+                }
             },
             33 => {
                 # LOAD_NAME

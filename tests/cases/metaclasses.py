@@ -330,3 +330,32 @@ d = K.__dict__
 print(hasattr(d["p"], "__get__"), hasattr(d["p"], "__set__"), d["p"].__get__(K()), d["p"].__get__(None, K) is d["p"])
 print(d["s"].__get__(None, K)(), d["c"].__get__(None, K)(), hasattr((1, 2), "__get__"), type(d["__new__"]).__name__)
 attempt("no setter", lambda: d["p"].__set__(K(), 1))
+
+
+# A function as the metaclass, with its own __prepare__ attribute.
+class LoggingNs(dict):
+    def __setitem__(self, key, value):
+        if not key.startswith("__"):
+            print("  ns set", key, value)
+        super().__setitem__(key, value)
+
+
+def fn_meta(name, bases, namespace, **kwds):
+    print("fn_meta", name, type(namespace).__name__, sorted(k for k in namespace if not k.startswith("__")), kwds)
+    return namespace
+
+
+def fn_prepare(name, bases, **kwds):
+    print("fn_prepare", name, bases, kwds)
+    return LoggingNs()
+
+
+fn_meta.__prepare__ = fn_prepare
+
+
+class FromFunction(metaclass=fn_meta, other="booh"):
+    a = 1
+    b = 2
+
+
+print("function metaclass result", type(FromFunction).__name__)

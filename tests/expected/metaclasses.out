@@ -50,4 +50,9 @@ object() with arguments -> TypeError: object.__init__() takes exactly one argume
 True True 7 True
 s K False staticmethod
 no setter -> AttributeError: property 'p' of 'K' object has no setter
+fn_prepare FromFunction () {'other': 'booh'}
+  ns set a 1
+  ns set b 2
+fn_meta FromFunction LoggingNs ['a', 'b'] {'other': 'booh'}
+function metaclass result LoggingNs
 --- exit 0

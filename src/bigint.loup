@@ -1035,6 +1035,25 @@ pub func pyHashTuple(hashes: list[int]): int {
     return acc;
 }
 
+## CPython's slice_hash: the tuple hash of (start, stop, step) without the
+## length mixed in at the end.
+@overflowWrapping
+pub func pyHashSlice(hashes: list[int]): int {
+    let prime1 = -7046029288634856825;
+    let prime2 = -4417276706812531889;
+    let prime5 = 2870177450012600261;
+    var acc = prime5;
+    for (lane in hashes) {
+        acc = acc + lane * prime2;
+        acc = (acc << 31) | ((acc >> 33) & 2147483647);
+        acc = acc * prime1;
+    }
+    if (acc == -1) {
+        return 1546275796;
+    }
+    return acc;
+}
+
 # ------------------------------------------------------- neighbouring floats
 
 const MAX_FLOAT: float = 1.7976931348623157e308;

@@ -6,7 +6,7 @@
 ## Layer 2 of the interpreter class chain PyRuntime -> TypeMethods ->
 ## Builtins -> Interp.
 
-from values import (Value, vget, reversedValues, PyList, PyTuple, PyDict, PySet, PyClass, PyInstance,
+from values import (Value, vget, DI_KEYS, DI_VALUES, DI_ITEMS, PyList, PyTuple, PyDict, PySet, PyClass, PyInstance,
     PyRange, PyIter, PyGen, PyWrapper, BigInt, VmStack,
     BK_USER, BK_OBJECT, BK_INT, BK_FLOAT, BK_STR, BK_BOOL, BK_LIST, BK_TUPLE,
     BK_DICT, BK_SET, BK_FROZENSET, BK_TYPE, BK_NONE, BK_RANGE, BK_ITER,
@@ -153,6 +153,13 @@ pub class TypeMethods : PyRuntime {
         this.methodNames["range"] = namesToSet([common, container, ["count", "index"]]);
         this.methodNames["iterator"] = namesToSet([common, ["__next__", "__iter__",
             "__length_hint__"]]);
+        # The iterator types the builtins name (their __reduce__ and
+        # __setstate__ are setupReduce's).
+        # (object's methods are found on object).
+        for (itn in ["enumerate", "zip", "map", "filter"]) {
+            this.methodNames[itn] = namesToSet([["__next__", "__iter__"]]);
+        }
+        this.methodNames["reversed"] = namesToSet([["__next__", "__iter__", "__length_hint__"]]);
         this.methodNames["generator"] = namesToSet([common, ["__next__", "__iter__", "send",
             "throw", "close"]]);
         this.methodNames["complex"] = namesToSet([common, ["__add__", "__radd__", "__sub__",
@@ -300,10 +307,10 @@ pub class TypeMethods : PyRuntime {
             VInst(_) => {
                 return if (this.identical(sv, a0)) { Value.VBool(b_ = true) } else { Value.VNotImpl };
             },
-            VInt(_) => { comparable = this.isNumberV(na); },
-            VBool(_) => { comparable = this.isNumberV(na); },
-            VBig(_) => { comparable = this.isNumberV(na); },
-            VFloat(_) => { comparable = this.isNumberV(na); },
+            VInt(_) => { comparable = this.isIntV(na); },
+            VBool(_) => { comparable = this.isIntV(na); },
+            VBig(_) => { comparable = this.isIntV(na); },
+            VFloat(_) => { comparable = this.isRealV(na); },
             VComplex(_, _) => { comparable = this.isNumberV(na); },
             VStr(_) => {
                 comparable = match na {
@@ -329,6 +336,30 @@ pub class TypeMethods : PyRuntime {
                     _ => false,
                 };
             },
+            VSet(_) => {
+                comparable = match na {
+                    VSet(_) => true,
+                    _ => false,
+                };
+            },
+            VBytes(_) => { comparable = this.isBytesV(na); },
+            VByteArray(_) => { comparable = this.isBytesV(na); },
+            VSlice(_) => {
+                comparable = match na {
+                    VSlice(_) => true,
+                    _ => false,
+                };
+            },
+            VRange(_) => {
+                comparable = match na {
+                    VRange(_) => true,
+                    _ => false,
+                };
+            },
+            # object.__eq__: only the same object.
+            VNone => {
+                return if (this.identical(sv, a0)) { Value.VBool(b_ = true) } else { Value.VNotImpl };
+            },
             _ => {},
         }
         if (!comparable) {
@@ -337,6 +368,249 @@ pub class TypeMethods : PyRuntime {
         # The builtin values: through sv itself a subclass's own __eq__
         # (which may be what called this, as OrderedDict's does) would run.
         return Value.VBool(b_ = this.pyEq(nv, na));
+    }
+
+    ## x.__op__(y), or x.__rop__(y) when reflected, of a builtin type: its
+    ## slot alone, without the other operand's methods. A number's slot
+    ## gives NotImplemented for an operand of a type it does not take, and
+    ## so do dict's | and set's operators (CPython's nb_* slots); a
+    ## sequence's + and * raise their own TypeErrors (sq_concat, sq_repeat).
+    pub safe modifier func slotBinop(op: int, sv: Value, other: Value, reflected: bool): Value {
+        let me = this.nativeOrSelf(sv);
+        let o = this.nativeOf(other);
+        var ok = true;
+        match me {
+            VInt(_) => { ok = this.isIntV(o); },
+            VBool(_) => { ok = this.isIntV(o); },
+            VBig(_) => { ok = this.isIntV(o); },
+            VFloat(_) => { ok = this.isRealV(o); },
+            VComplex(_, _) => { ok = this.isNumberV(o); },
+            VDict(_) => {
+                ok = match o {
+                    VDict(_) => op == OP_BITOR,
+                    _ => false,
+                };
+            },
+            VSet(_) => {
+                ok = match o {
+                    VSet(_) => op == OP_BITOR or op == OP_BITAND or op == OP_BITXOR or op == OP_SUB,
+                    _ => false,
+                };
+            },
+            VStr(_) => { return this.seqSlotBinop(op, me, other, reflected); },
+            VBytes(_) => { return this.seqSlotBinop(op, me, other, reflected); },
+            VByteArray(_) => { return this.seqSlotBinop(op, me, other, reflected); },
+            VList(_) => { return this.seqSlotBinop(op, me, other, reflected); },
+            VTuple(_) => { return this.seqSlotBinop(op, me, other, reflected); },
+            _ => {},
+        }
+        if (!ok) {
+            return Value.VNotImpl;
+        }
+        let r = if (reflected) { this.binop(op, o, me) } else { this.binop(op, me, o) };
+        return r;
+    }
+
+    ## x.__divmod__(y) (y.__rdivmod__(x) when reflected) of int or float:
+    ## NotImplemented for an operand the type does not take.
+    pub safe modifier func slotDivmod(sv: Value, other: Value, reflected: bool): Value {
+        let me = this.nativeOrSelf(sv);
+        let o = this.nativeOf(other);
+        let ok = match me {
+            VFloat(_) => this.isRealV(o),
+            _ => this.isIntV(me) and this.isIntV(o),
+        };
+        if (!ok) {
+            return Value.VNotImpl;
+        }
+        let x = if (reflected) { o } else { me };
+        let y = if (reflected) { me } else { o };
+        let r = this.mkTuple([this.binop(OP_FLOORDIV, x, y), this.binop(OP_MOD, x, y)]);
+        return r;
+    }
+
+    ## A sequence's + (sq_concat: the same kind of sequence only), * (sq_repeat:
+    ## an integer count) and, for str and bytes, % and its reflection.
+    pub safe modifier func seqSlotBinop(op: int, me: Value, other: Value, reflected: bool): Value {
+        let o = this.nativeOf(other);
+        let tn = this.typeName(me);
+        if (op == OP_MUL) {
+            var counted = this.isIntV(o);
+            if (!counted) {
+                counted = this.getAttrOpt(other, "__index__").is_some();
+            }
+            if (!counted) {
+                return this.typeError(i"'{$ this.typeName(other) $}' object cannot be interpreted as an integer");
+            }
+            let rep = this.binop(op, me, other);
+            return rep;
+        }
+        if (op == OP_MOD) {
+            let fmtKind = match me {
+                VStr(_) => 1,
+                VBytes(_) => 2,
+                VByteArray(_) => 2,
+                _ => 0,
+            };
+            if (fmtKind == 0) {
+                return Value.VNotImpl;
+            }
+            if (!reflected) {
+                let formatted = this.binop(op, me, other);
+                return formatted;
+            }
+            let sameKind = match o {
+                VStr(_) => fmtKind == 1,
+                VBytes(_) => fmtKind == 2,
+                VByteArray(_) => fmtKind == 2,
+                _ => false,
+            };
+            if (!sameKind) {
+                return Value.VNotImpl;
+            }
+            let rformatted = this.binop(op, o, me);
+            return rformatted;
+        }
+        if (op != OP_ADD or reflected) {
+            return Value.VNotImpl;
+        }
+        let sameKind = match me {
+            VStr(_) => match o {
+                VStr(_) => true,
+                _ => false,
+            },
+            VList(_) => match o {
+                VList(_) => true,
+                _ => false,
+            },
+            VTuple(_) => match o {
+                VTuple(_) => true,
+                _ => false,
+            },
+            _ => true,
+        };
+        if (!sameKind) {
+            return this.typeError(i"can only concatenate {$ tn $} (not \"{$ this.typeName(other) $}\") to {$ tn $}");
+        }
+        let joined = this.binop(op, me, o);
+        return joined;
+    }
+
+    ## Whether a value is a real number (int, bool, float), as the int and
+    ## float comparison slots accept.
+    pub safe modifier func isRealV(v: Value): bool {
+        return match v {
+            VInt(_) => true,
+            VBool(_) => true,
+            VBig(_) => true,
+            VFloat(_) => true,
+            _ => false,
+        };
+    }
+
+    ## Whether a value is bytes or a bytearray.
+    pub safe modifier func isBytesV(v: Value): bool {
+        return match v {
+            VBytes(_) => true,
+            VByteArray(_) => true,
+            _ => false,
+        };
+    }
+
+    ## Whether a value is an int (bool included).
+    pub safe modifier func isIntV(v: Value): bool {
+        return match v {
+            VInt(_) => true,
+            VBool(_) => true,
+            VBig(_) => true,
+            _ => false,
+        };
+    }
+
+    ## A builtin type's __lt__, __le__, __gt__ or __ge__ called directly
+    ## (complex.__lt__(z, w), int.__lt__(1, "a")): NotImplemented for an
+    ## operand the type does not order against, as CPython's slots return.
+    pub safe modifier func dunderOrder(op: int, sv: Value, a0: Value): Value {
+        let nv = this.nativeOrSelf(sv);
+        let na = this.nativeOrSelf(a0);
+        let comparable = match nv {
+            VInst(_) => false,
+            VComplex(_, _) => false,
+            VDict(_) => false,
+            VInt(_) => this.isIntV(na),
+            VBool(_) => this.isIntV(na),
+            VBig(_) => this.isIntV(na),
+            VFloat(_) => this.isRealV(na),
+            VStr(_) => match na {
+                VStr(_) => true,
+                _ => false,
+            },
+            VList(_) => match na {
+                VList(_) => true,
+                _ => false,
+            },
+            VTuple(_) => match na {
+                VTuple(_) => true,
+                _ => false,
+            },
+            VSet(_) => match na {
+                VSet(_) => true,
+                _ => false,
+            },
+            _ => true,
+        };
+        if (!comparable) {
+            return Value.VNotImpl;
+        }
+        return this.richCompare(op, nv, na);
+    }
+
+    ## A keys or items view compared with a set or another such view, as
+    ## CPython's dictview_richcompare: the sizes, then whether every item of
+    ## the smaller side is in the other (an items view looks up the key and
+    ## compares the value, so its values need not hash).
+    pub safe modifier func viewCompare(short: string, sv: Value, other: Value): Value {
+        var setLike = false;
+        match other {
+            VSet(_) => { setLike = true; },
+            VInst(oo) => { setLike = oo.cls.name == "dict_keys" or oo.cls.name == "dict_items"; },
+            _ => {},
+        }
+        if (!setLike) {
+            return Value.VNotImpl;
+        }
+        let mine = this.toList(sv);
+        let theirs = this.toList(other);
+        let ln = mine.len();
+        let lo = theirs.len();
+        var ok = false;
+        if (short == "__eq__" or short == "__ne__") {
+            if (ln == lo) {
+                ok = this.allContainedIn(mine, other);
+            }
+            if (short == "__ne__") {
+                ok = !ok;
+            }
+        } else if (short == "__lt__") {
+            ok = ln < lo and this.allContainedIn(mine, other);
+        } else if (short == "__le__") {
+            ok = ln <= lo and this.allContainedIn(mine, other);
+        } else if (short == "__gt__") {
+            ok = ln > lo and this.allContainedIn(theirs, sv);
+        } else {
+            ok = ln >= lo and this.allContainedIn(theirs, sv);
+        }
+        return Value.VBool(b_ = ok);
+    }
+
+    ## Whether every one of items is in container (its own `in`).
+    pub safe modifier func allContainedIn(items: list[Value], container: Value): bool {
+        for (x in items) {
+            if (!this.contains(container, x)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     ## A builtin type's __ne__ called directly: the inverse of __eq__ (a
@@ -526,13 +800,7 @@ pub class TypeMethods : PyRuntime {
                             return this.dictFromKeys(args);
                         }
                         # A subclass's fromkeys makes an instance of it.
-                        this.needArgs("fromkeys", args, 1, 2);
-                        let fill = if (args.len() > 1) { args[1] } else { Value.VNone };
-                        let made = this.callValue(sv, [], {});
-                        for (k in this.toList(args[0])) {
-                            this.setItem(made, k, fill);
-                        }
-                        return made;
+                        return this.classFromKeys(c, sv, args);
                     }
                 },
                 _ => {},
@@ -550,6 +818,10 @@ pub class TypeMethods : PyRuntime {
             }
             match recv {
                 VDict(d) => {
+                    if (name == "__init__") {
+                        # object.__init__: frozendict.__new__ took the arguments.
+                        return Value.VNone;
+                    }
                     if (name == "copy") {
                         match sv {
                             VDict(_) => { return sv; },
@@ -557,7 +829,7 @@ pub class TypeMethods : PyRuntime {
                         }
                         var c = this.newDict();
                         for (slot in d.liveSlots()) {
-                            this.dictSet(edits: c, d.keys[slot], d.vals[slot]);
+                            this.dictSetHashed(edits: c, d, slot, d.vals[slot]);
                         }
                         c.markFrozen();
                         return Value.VDict(o_ = c);
@@ -566,18 +838,7 @@ pub class TypeMethods : PyRuntime {
                 },
                 VClass(c) => {
                     if (name == "fromkeys") {
-                        let made = this.dictFromKeys(args);
-                        match made {
-                            VDict(fd) => {
-                                let fm = fd;
-                                fm.markFrozen();
-                            },
-                            _ => {},
-                        }
-                        if (c.id == this.types["frozendict"].id) {
-                            return made;
-                        }
-                        return this.callValue(sv, [made], {});
+                        return this.classFromKeys(c, sv, args);
                     }
                 },
                 _ => {},
@@ -737,8 +998,7 @@ pub class TypeMethods : PyRuntime {
                 VSlice(sl) => {
                     if (name == "indices") {
                         this.needArgs("indices", args, 1, 1);
-                        let (a, b, c) = this.sliceIndices(sl, this.toIndex(args[0]));
-                        return this.mkTuple([Value.VInt(i_ = a), Value.VInt(i_ = b), Value.VInt(i_ = c)]);
+                        return this.sliceIndicesLong(sl, args[0]);
                     }
                 },
                 _ => {},
@@ -866,13 +1126,32 @@ pub class TypeMethods : PyRuntime {
             let base = name.slice(2, name.len() - 2);
             let op = dunderOp(base);
             if (op != 0) {
+                if (args.len() == 1) {
+                    return this.slotBinop(op, sv, a0, false);
+                }
                 return this.binop(op, sv, a0);
             }
             if (base.startsWith("r") and dunderOp(base.slice(1)) != 0) {
+                if (args.len() == 1) {
+                    return this.slotBinop(dunderOp(base.slice(1)), sv, a0, true);
+                }
                 return this.binop(dunderOp(base.slice(1)), a0, sv);
             }
             if (base.startsWith("i") and dunderOp(base.slice(1)) != 0) {
-                return this.inplaceOp(dunderOp(base.slice(1)), sv, a0);
+                let iop = dunderOp(base.slice(1));
+                if (iop == OP_MUL and args.len() == 1) {
+                    # A mutable sequence's __imul__ takes its count by
+                    # __index__ (wrap_indexargfunc).
+                    let mutableSeq = match this.nativeOrSelf(sv) {
+                        VList(_) => true,
+                        VByteArray(_) => true,
+                        _ => false,
+                    };
+                    if (mutableSeq and !this.isIntV(this.nativeOf(a0)) and this.getAttrOpt(a0, "__index__").is_none()) {
+                        return this.typeError(i"'{$ this.typeName(a0) $}' object cannot be interpreted as an integer");
+                    }
+                }
+                return this.inplaceOp(iop, sv, a0);
             }
         }
         return match name {
@@ -880,10 +1159,10 @@ pub class TypeMethods : PyRuntime {
             "__str__" => Value.VStr(s_ = this.pyStr(this.nativeOrSelf(sv))),
             "__eq__" => this.dunderEq(sv, a0),
             "__ne__" => this.dunderNe(sv, a0),
-            "__lt__" => this.richCompare(CMP_LT, sv, a0),
-            "__le__" => this.richCompare(CMP_LE, sv, a0),
-            "__gt__" => this.richCompare(CMP_GT, sv, a0),
-            "__ge__" => this.richCompare(CMP_GE, sv, a0),
+            "__lt__" => this.dunderOrder(CMP_LT, sv, a0),
+            "__le__" => this.dunderOrder(CMP_LE, sv, a0),
+            "__gt__" => this.dunderOrder(CMP_GT, sv, a0),
+            "__ge__" => this.dunderOrder(CMP_GE, sv, a0),
             "__hash__" => Value.VInt(i_ = this.hashInt(this.nativeOrSelf(sv))),
             # On an instance of a builtin's subclass these act on the builtin
             # value, not through the class: `D.__getitem__ = dict.__getitem__`
@@ -944,8 +1223,8 @@ pub class TypeMethods : PyRuntime {
             "__floor__" => this.floatToIntValue(floor(this.toFloat(sv)), sv),
             "__ceil__" => this.floatToIntValue(ceil(this.toFloat(sv)), sv),
             "__round__" => this.callBuiltinNamed("round", 0, Value.VNone, false, if (args.len() > 0) { [sv, a0] } else { [sv] }, {}),
-            "__divmod__" => this.mkTuple([this.binop(OP_FLOORDIV, sv, a0), this.binop(OP_MOD, sv, a0)]),
-            "__rdivmod__" => this.mkTuple([this.binop(OP_FLOORDIV, a0, sv), this.binop(OP_MOD, a0, sv)]),
+            "__divmod__" => this.slotDivmod(sv, a0, false),
+            "__rdivmod__" => this.slotDivmod(sv, a0, true),
             "__reversed__" => this.callBuiltinType(this.types["reversed"], [sv], {}),
             "__sizeof__" => Value.VInt(i_ = this.sizeofValue(sv)),
             "__getattribute__" => this.getAttr(sv, this.attrNameOf(a0)),
@@ -980,7 +1259,7 @@ pub class TypeMethods : PyRuntime {
                 let nk = this.nativeBaseKind(c);
                 let inst = PyInstance(this.newId(), c);
                 if (nk != 0) {
-                    inst.setNative(this.callBuiltinType(this.types[this.kindName(nk)], args, {}));
+                    inst.setNative(this.callBuiltinType(this.types[this.methodOwnerName(nk)], args, {}));
                 }
                 let wk = this.wrapperBaseKind(c);
                 if (wk >= 0) {
@@ -2939,10 +3218,69 @@ pub class TypeMethods : PyRuntime {
         this.needArgs("fromkeys", args, 1, 2);
         let v = if (args.len() > 1) { args[1] } else { Value.VNone };
         var d = this.newDict();
+        match this.hashedTable(args[0]) {
+            Some(src) => {
+                # A dict's or set's keys keep their hashes (CPython's
+                # _PyDict_FromKeys).
+                for (slot in src.liveSlots()) {
+                    if (this.slotLive(src, slot)) {
+                        this.dictSetHashed(edits: d, src, slot, v);
+                    }
+                }
+                return Value.VDict(o_ = d);
+            },
+            None => {},
+        }
         for (k in this.toList(args[0])) {
             this.dictSet(edits: d, k, v);
         }
         return Value.VDict(o_ = d);
+    }
+
+    ## fromkeys on class c (sv), a dict or frozendict subclass or
+    ## frozendict, as CPython 3.15's _PyDict_FromKeys: cls() gives the
+    ## start. When that is a frozendict, its items and the keys make a new
+    ## frozendict, which a subclass is then called with; anything else gets
+    ## the keys by item assignment.
+    pub safe modifier func classFromKeys(c: PyClass, sv: Value, args: list[Value]): Value {
+        this.needArgs("fromkeys", args, 1, 2);
+        let fill = if (args.len() > 1) { args[1] } else { Value.VNone };
+        let exact = c.id == this.types["frozendict"].id;
+        let base = if (exact) { Value.VNone } else { this.callValue(sv, [], {}) };
+        var start: Option[PyDict] = None;
+        match this.nativeOf(base) {
+            VDict(bd) => {
+                if (bd.frozen) {
+                    start = Some(bd);
+                }
+            },
+            _ => {},
+        }
+        if (!exact and start.is_none()) {
+            for (k in this.toList(args[0])) {
+                this.setItem(base, k, fill);
+            }
+            return base;
+        }
+        var fd = this.newDict();
+        fd.markFrozen();
+        match start {
+            Some(bd) => {
+                for (slot in bd.liveSlots()) {
+                    this.dictSet(edits: fd, bd.keys[slot], bd.vals[slot]);
+                }
+            },
+            None => {},
+        }
+        for (k in this.toList(args[0])) {
+            this.dictSet(edits: fd, k, fill);
+        }
+        let made = Value.VDict(o_ = fd);
+        if (exact) {
+            return made;
+        }
+        let r = this.callValue(sv, [made], {});
+        return r;
     }
 
     pub safe modifier func makeView(kind: string, d: PyDict): Value {
@@ -2955,15 +3293,59 @@ pub class TypeMethods : PyRuntime {
     ## then keyword arguments.
     ## One element of a dict update sequence as a list (CPython 3.15 says
     ## only "object is not iterable" for an element that is not).
-    pub safe modifier func updatePair(item: Value): list[Value] {
+    ## A TypeError converting it gets CPython 3.15's note naming the
+    ## element's index.
+    pub safe modifier func updatePair(item: Value, index: int): list[Value] {
         try {
-            return this.toList(item);
+            let items = this.updatePairItems(item);
+            return items;
+        } catch (PyExc as e) {
+            let ev = excValue(e);
+            if (this.excIs(ev, "TypeError")) {
+                this.addExcNote(ev, i"Cannot convert dictionary update sequence element #{$ index $} to a sequence");
+            }
+            throw e;
+        }
+    }
+
+    ## An update sequence element's items, as CPython's PySequence_Fast: a
+    ## TypeError from iter() becomes "object is not iterable"; errors while
+    ## iterating pass as they are.
+    pub safe modifier func updatePairItems(item: Value): list[Value] {
+        var itv = Value.VNone;
+        try {
+            itv = this.getIter(item);
         } catch (PyExc as e) {
             if (this.excIs(excValue(e), "TypeError")) {
                 this.typeError("object is not iterable");
             }
             throw e;
         }
+        let items = this.toList(itv);
+        return items;
+    }
+
+    ## Every item of the dict src stored in d, as CPython's dict_merge: a
+    ## change to src's size meanwhile (a key's __eq__) is a RuntimeError.
+    pub safe modifier func dictMergeFrom(dd: PyDict, src: PyDict): void {
+        var d = dd;
+        let size = src.size;
+        for (slot in src.liveSlots()) {
+            if (src.size != size or slot >= src.keys.len()) {
+                this.raiseErr("RuntimeError", "dict mutated during update");
+                return;
+            }
+            this.dictSetHashed(edits: d, src, slot, src.vals[slot]);
+        }
+        if (src.size != size) {
+            this.raiseErr("RuntimeError", "dict mutated during update");
+        }
+        return;
+    }
+
+    pub safe modifier override func dictUpdateFrom(d: PyDict, src: Value): void {
+        this.dictUpdate(d, [src], {}, "update");
+        return;
     }
 
     pub safe modifier func dictUpdate(dd: PyDict, args: list[Value], kwargs: dict[string, Value], fname: string): void {
@@ -2976,9 +3358,7 @@ pub class TypeMethods : PyRuntime {
             var done = false;
             match src {
                 VDict(o) => {
-                    for (slot in o.liveSlots()) {
-                        this.dictSet(edits: d, o.keys[slot], o.vals[slot]);
-                    }
+                    this.dictMergeFrom(d, o);
                     done = true;
                 },
                 VInst(o) => {
@@ -2987,9 +3367,7 @@ pub class TypeMethods : PyRuntime {
                             match this.userMethod(o.cls, "keys") {
                                 Some(_) => {},
                                 None => {
-                                    for (slot in nd.liveSlots()) {
-                                        this.dictSet(edits: d, nd.keys[slot], nd.vals[slot]);
-                                    }
+                                    this.dictMergeFrom(d, nd);
                                     done = true;
                                 },
                             }
@@ -3026,7 +3404,7 @@ pub class TypeMethods : PyRuntime {
                     let pair = match item {
                         VTuple(t) => t.items,
                         VList(l) => l.items,
-                        _ => this.updatePair(item),
+                        _ => this.updatePair(item, i),
                     };
                     if (pair.len() != 2) {
                         this.raiseErr("ValueError", i"dictionary update sequence element #{$ i $} has length {$ pair.len() $}; 2 is required");
@@ -3075,14 +3453,9 @@ pub class TypeMethods : PyRuntime {
         var d = dd;
         if (name == "setdefault") {
             this.needArgs("setdefault", args, 1, 2);
-            match this.dictGet(d, args[0]) {
-                Some(v) => { return v; },
-                None => {
-                    let v = if (args.len() > 1) { args[1] } else { Value.VNone };
-                    this.dictSet(edits: d, args[0], v);
-                    return v;
-                },
-            }
+            let dv = if (args.len() > 1) { args[1] } else { Value.VNone };
+            let got = this.dictSetDefault(edits: d, args[0], dv);
+            return got;
         }
         if (name == "pop") {
             this.needArgs("pop", args, 1, 2);
@@ -3126,9 +3499,10 @@ pub class TypeMethods : PyRuntime {
             return Value.VNone;
         }
         if (name == "copy") {
+            # (The keys keep their hashes, as CPython's dict_copy.)
             var nd = this.newDict();
             for (slot in d.liveSlots()) {
-                this.dictSet(edits: nd, d.keys[slot], d.vals[slot]);
+                this.dictSetHashed(edits: nd, d, slot, d.vals[slot]);
             }
             return Value.VDict(o_ = nd);
         }
@@ -3155,25 +3529,20 @@ pub class TypeMethods : PyRuntime {
         let kind = o.cls.name;
         let short = name.slice(5);
         if (short == "__iter__" or short == "__reversed__") {
-            var items: list[Value] = [];
-            if (kind == "dict_keys") {
-                items = d.liveKeys();
-            } else if (kind == "dict_values") {
-                items = d.liveVals();
-            } else {
-                for (slot in d.liveSlots()) {
-                    items.push(this.mkTuple([d.keys[slot], d.vals[slot]]));
-                }
-            }
+            let mode = if (kind == "dict_keys") { DI_KEYS } else if (kind == "dict_values") { DI_VALUES } else { DI_ITEMS };
             var what = if (kind == "dict_keys") { "key" } else if (kind == "dict_values") { "value" } else { "item" };
-            if (short == "__reversed__") {
-                items = reversedValues(items);
+            let reverse = short == "__reversed__";
+            if (reverse) {
                 what = "reverse" + what;
             }
-            return this.tableIter(items, i"dict_{$ what $}iterator", d);
+            return this.dictIter(d, mode, reverse, i"dict_{$ what $}iterator");
         }
         if (short == "__len__") {
             return Value.VInt(i_ = d.size);
+        }
+        if (short == "mapping") {
+            # A read-only proxy over the view's dict.
+            return this.mappingProxyOf(o.native);
         }
         if (short == "__hash__") {
             # dict_values: object's hash (identity).
@@ -3213,39 +3582,19 @@ pub class TypeMethods : PyRuntime {
             let items = this.toList(sv);
             return Value.VStr(s_ = kind + "(" + this.pyRepr(this.mkList(items)) + ")");
         }
-        if (short == "__eq__") {
+        if (short == "__eq__" or short == "__ne__") {
             if (kind == "dict_values") {
-                return Value.VBool(b_ = this.identical(sv, args[0]));
-            }
-            let mine = this.setFromList(this.toList(sv), false);
-            match args[0] {
-                VSet(_) => { return Value.VBool(b_ = this.pyEq(mine, args[0])); },
-                VInst(_) => {
-                    return Value.VBool(b_ = this.pyEq(mine, this.setFromList(this.toList(args[0]), false)));
-                },
-                _ => { return Value.VBool(b_ = false); },
+                let same = this.identical(sv, args[0]);
+                return Value.VBool(b_ = if (short == "__ne__") { !same } else { same });
             }
         }
-        if (short == "__lt__" or short == "__le__" or short == "__gt__" or short == "__ge__" or short == "isdisjoint") {
-            # Set comparisons with sets and other keys or items views.
-            let other = args[0];
-            var setLike = false;
-            match other {
-                VSet(_) => { setLike = true; },
-                VInst(oo) => { setLike = oo.cls.name == "dict_keys" or oo.cls.name == "dict_items"; },
-                _ => {},
-            }
+        if (kind != "dict_values" and (short == "__eq__" or short == "__ne__" or short == "__lt__" or short == "__le__" or short == "__gt__" or short == "__ge__")) {
+            return this.viewCompare(short, sv, args[0]);
+        }
+        if (short == "isdisjoint") {
             let mine = this.setFromList(this.toList(sv), false);
-            if (short == "isdisjoint") {
-                let theirs = this.setFromList(this.toList(other), false);
-                return this.callBuiltinNamed("isdisjoint", BK_SET, mine, true, [theirs], {});
-            }
-            if (!setLike) {
-                return Value.VNotImpl;
-            }
-            let theirs = this.setFromList(this.toList(other), false);
-            let cmp = if (short == "__lt__") { CMP_LT } else if (short == "__le__") { CMP_LE } else if (short == "__gt__") { CMP_GT } else { CMP_GE };
-            return this.compareOp(cmp, mine, theirs);
+            let theirs = this.setFromList(this.toList(args[0]), false);
+            return this.callBuiltinNamed("isdisjoint", BK_SET, mine, true, [theirs], {});
         }
         let opName = short.slice(2, short.len() - 2);
         let op = dunderOp(if (opName.startsWith("r")) { opName.slice(1) } else { opName });
@@ -3312,21 +3661,39 @@ pub class TypeMethods : PyRuntime {
             return Value.VNone;
         }
         if (name == "copy") {
-            return this.setFromList(d.liveKeys(), s.frozen);
+            # A frozenset's copy is itself (not a subclass instance's).
+            match sv {
+                VSet(_) => {
+                    if (s.frozen) {
+                        return sv;
+                    }
+                },
+                _ => {},
+            }
+            return this.setFromIterable(Value.VSet(o_ = s), s.frozen);
+        }
+        if (name == "__init__" and s.frozen) {
+            # object.__init__: frozenset.__new__ took the arguments.
+            return Value.VNone;
         }
         if (name == "update" or name == "__init__") {
             if (name == "__init__") {
+                # set_init: no keywords, at most one iterable.
+                if (kwargs.len() > 0) {
+                    return this.typeError("set() takes no keyword arguments");
+                }
+                if (args.len() > 1) {
+                    return this.typeError(i"set expected at most 1 argument, got {$ args.len() $}");
+                }
                 d.clearAll();
             }
             for (a in args) {
-                for (k in this.toList(a)) {
-                    this.setAdd(edits: d, k);
-                }
+                this.setUpdateFrom(edits: d, a);
             }
             return Value.VNone;
         }
         if (name == "union" or name == "intersection" or name == "difference" or name == "symmetric_difference") {
-            var acc = this.setFromList(d.liveKeys(), s.frozen);
+            var acc = this.setFromIterable(Value.VSet(o_ = s), s.frozen);
             let op = match name {
                 "union" => OP_BITOR,
                 "intersection" => OP_BITAND,
@@ -3336,7 +3703,7 @@ pub class TypeMethods : PyRuntime {
             for (a in args) {
                 let other = match a {
                     VSet(_) => a,
-                    _ => this.setFromList(this.toList(a), false),
+                    _ => this.setFromIterable(a, false),
                 };
                 match acc {
                     VSet(x) => {
@@ -3361,9 +3728,7 @@ pub class TypeMethods : PyRuntime {
             match r {
                 VSet(ns) => {
                     d.clearAll();
-                    for (k in ns.d.liveKeys()) {
-                        this.setAdd(edits: d, k);
-                    }
+                    this.setMergeTable(edits: d, ns.d);
                 },
                 _ => {},
             }
@@ -3374,7 +3739,7 @@ pub class TypeMethods : PyRuntime {
             let other = match args[0] {
                 VSet(o) => o,
                 _ => {
-                    match this.setFromList(this.toList(args[0]), false) {
+                    match this.setFromIterable(args[0], false) {
                         VSet(o) => o,
                         _ => s,
                     }
@@ -3386,14 +3751,19 @@ pub class TypeMethods : PyRuntime {
             if (name == "issuperset") {
                 return Value.VBool(b_ = this.isSubset(other, s));
             }
-            for (k in d.liveKeys()) {
-                if (this.dictFind(other.d, k) >= 0) {
+            for (slot in d.liveSlots()) {
+                if (this.slotLive(d, slot) and this.dictFindHashed(other.d, d, slot) >= 0) {
                     return Value.VBool(b_ = false);
                 }
             }
             return Value.VBool(b_ = true);
         }
         if (name == "__iand__" or name == "__ior__" or name == "__ixor__" or name == "__isub__") {
+            # Another set only (CPython's set_ior and friends).
+            match this.nativeOf(args[0]) {
+                VSet(_) => {},
+                _ => { return Value.VNotImpl; },
+            }
             let base = name.slice(3, name.len() - 2);
             return this.inplaceOp(dunderOp(base), sv, args[0]);
         }

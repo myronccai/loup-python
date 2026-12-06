@@ -2193,7 +2193,7 @@ pub class Compiler {
             },
             Expr.ListLit(elts) => {
                 if (hasStarred(elts)) {
-                    this.cStarredList(elts);
+                    this.cStarredList(elts, true);
                 } else {
                     for (x in elts) {
                         this.cExpr(x);
@@ -2203,7 +2203,7 @@ pub class Compiler {
             },
             Expr.TupleLit(elts) => {
                 if (hasStarred(elts)) {
-                    this.cStarredList(elts);
+                    this.cStarredList(elts, true);
                     this.emit(OPC_LIST_TO, 1);
                 } else {
                     for (x in elts) {
@@ -2214,7 +2214,8 @@ pub class Compiler {
             },
             Expr.SetLit(elts) => {
                 if (hasStarred(elts)) {
-                    this.cStarredList(elts);
+                    # (set.update's own TypeError for a non-iterable)
+                    this.cStarredList(elts, false);
                     this.emit(OPC_LIST_TO, 2);
                 } else {
                     for (x in elts) {
@@ -2333,13 +2334,17 @@ pub class Compiler {
     }
 
     ## A list display with starred items, built one item at a time.
-    pub safe modifier func cStarredList(elts: list[Expr]): void {
+    ## A list of elts with *values among them. starCheck: a non-iterable's
+    ## TypeError is CPython's "Value after * must be an iterable" (LIST_EXTEND's
+    ## odd argument), as for a list or tuple display.
+    pub safe modifier func cStarredList(elts: list[Expr], starCheck: bool): void {
         this.emit(OPC_BUILD_LIST, 0);
+        let extendArg = if (starCheck) { 3 } else { 2 };
         for (x in elts) {
             match x {
                 Expr.Starred(inner) => {
                     this.cExpr(inner);
-                    this.emit(OPC_LIST_EXTEND, 2);
+                    this.emit(OPC_LIST_EXTEND, extendArg);
                 },
                 _ => {
                     this.cExpr(x);
@@ -2403,7 +2408,7 @@ pub class Compiler {
                 },
                 Arg.Star(x) => {
                     this.cExpr(x);
-                    this.emit(OPC_LIST_EXTEND, 4);
+                    this.emit(OPC_LIST_EXTEND, 5);
                 },
                 Arg.Kw(name, x) => {
                     this.cExpr(x);

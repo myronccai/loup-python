@@ -1028,6 +1028,29 @@ pub func formatCodeText(code: string): string {
     return code;
 }
 
+## CPython's check of a grouping character against the presentation
+## type: ',' goes with the decimal and float types, '_' with those and
+## b, o, x, X; the fraction's grouping refuses only 'n'.
+func checkGroupingType(sep: string, ftype: string, fraction: bool): void {
+    if (sep == "") {
+        return;
+    }
+    var ok = false;
+    if (fraction) {
+        ok = ftype != "n";
+    } else if (ftype == "" or "defgEG%F".contains(ftype)) {
+        ok = true;
+    } else if (sep == "_" and "boxX".contains(ftype)) {
+        ok = true;
+    }
+    if (ok) {
+        return;
+    }
+    let n = codeOf(ftype);
+    let shown = if (n > 32 and n < 127) { ftype } else { "\\x" + intToBase(n, 16, "") };
+    throw FormatError(i"Cannot specify '{$ sep $}' with '{$ shown $}'.");
+}
+
 ## CPython's error for a second grouping character after `first`.
 func checkSecondGrouping(cs: list[string], i: int, first: string): void {
     if (i >= cs.len() or (cs[i] != "," and cs[i] != "_")) {
@@ -1045,10 +1068,12 @@ pub func parseSpec(spec: string): FmtSpec {
     var i = 0;
     var fill = " ";
     var align = "";
+    var explicitFill = false;
     if (n >= 2 and "<>=^".contains(cs[1])) {
         fill = cs[0];
         align = cs[1];
         i = 2;
+        explicitFill = true;
     } else if (n >= 1 and "<>=^".contains(cs[0])) {
         align = cs[0];
         i = 1;
@@ -1068,9 +1093,12 @@ pub func parseSpec(spec: string): FmtSpec {
         alt = true;
         i += 1;
     }
+    # '0' fills with zeros only when no fill character was given;
+    # otherwise it starts the width.
     var zero = false;
-    if (i < n and cs[i] == "0") {
+    if (!explicitFill and i < n and cs[i] == "0") {
         zero = true;
+        fill = "0";
         i += 1;
     }
     var width = -1;
@@ -1104,6 +1132,10 @@ pub func parseSpec(spec: string): FmtSpec {
         if (!any and fracGrouping == "") {
             throw FormatError("Format specifier missing precision");
         }
+        # ".,f" groups the fraction at the default precision.
+        if (!any) {
+            precision = -1;
+        }
         fracSep = fracGrouping;
     }
     var ftype = "";
@@ -1114,6 +1146,8 @@ pub func parseSpec(spec: string): FmtSpec {
     if (i < n) {
         throw FormatError("Invalid format specifier");
     }
+    checkGroupingType(grouping, ftype, false);
+    checkGroupingType(fracSep, ftype, true);
     return FmtSpec(fill = fill, align = align, sign = sign, alt = alt, zero = zero,
         width = width, grouping = grouping, precision = precision, ftype = ftype, negzero = negzero,
         fracGrouping = fracSep);
@@ -1142,7 +1176,10 @@ pub func padFormatted(sign: string, body: string, spec: FmtSpec, defaultAlign: s
     var align = spec.align;
     var fill = spec.fill;
     if (align == "" and spec.zero) {
-        align = "=";
+        # Numbers pad zeros after the sign; strings keep their alignment.
+        if (defaultAlign == ">") {
+            align = "=";
+        }
         fill = "0";
     }
     if (align == "") {
@@ -1167,6 +1204,10 @@ pub func padFormatted(sign: string, body: string, spec: FmtSpec, defaultAlign: s
 }
 
 pub func formatStrSpec(s: string, spec: FmtSpec): string {
+    # The type defaults to 's' before the grouping check.
+    if (spec.ftype == "") {
+        checkGroupingType(spec.grouping, "s", false);
+    }
     if (spec.ftype != "" and spec.ftype != "s") {
         throw FormatError(i"Unknown format code '{$ formatCodeText(spec.ftype) $}' for object of type 'str'");
     }
@@ -1175,6 +1216,12 @@ pub func formatStrSpec(s: string, spec: FmtSpec): string {
     }
     if (spec.negzero) {
         throw FormatError("Negative zero coercion (z) not allowed in string format specifier");
+    }
+    if (spec.alt) {
+        throw FormatError("Alternate form (#) not allowed in string format specifier");
+    }
+    if (spec.align == "=") {
+        throw FormatError("'=' alignment not allowed in string format specifier");
     }
     var body = s;
     if (spec.precision >= 0 and body.len() > spec.precision) {
@@ -1196,13 +1243,25 @@ pub func signPrefix(neg: bool, sign: string): string {
     return "";
 }
 
+## CPython's refusal of a sign or '#' with the integer type 'c'.
+pub func checkCharSpec(spec: FmtSpec): void {
+    if (spec.sign != "") {
+        throw FormatError("Sign not allowed with integer format specifier 'c'");
+    }
+    if (spec.alt) {
+        throw FormatError("Alternate form (#) not allowed with integer format specifier 'c'");
+    }
+    return;
+}
+
 pub func formatIntSpec(n: int, spec: FmtSpec): string {
     let t = spec.ftype;
     if (spec.negzero) {
         throw FormatError("Negative zero coercion (z) not allowed in integer format specifier");
     }
     if (t == "c") {
-        return padFormatted("", charOf(n), spec, "<");
+        checkCharSpec(spec);
+        return padFormatted("", charOf(n), spec, ">");
     }
     let base = intSpecBase(t);
     let digits = intDigits(n, base, t == "X");
@@ -1502,6 +1561,9 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
     } else {
         throw FormatError(i"Unknown format code '{$ formatCodeText(t) $}' for object of type 'float'");
     }
+    if (spec.fracGrouping != "") {
+        body = groupFraction(body, spec.fracGrouping);
+    }
     if (spec.grouping != "") {
         let dot = body.index_of(".");
         var intPart = body;
@@ -1519,9 +1581,6 @@ pub func formatFloatSpec(f: float, spec: FmtSpec): string {
         } else {
             body = groupDigits(intPart, spec.grouping, 3) + rest;
         }
-    }
-    if (spec.fracGrouping != "") {
-        body = groupFraction(body, spec.fracGrouping);
     }
     var shownNeg = neg;
     if (spec.negzero and neg and isZeroText(body)) {

@@ -149,6 +149,23 @@ pub const IT_SENTINEL: int = 11;
 ## A range with a bound past 64 bits: subs holds the next value, the stop
 ## and the step as Python ints.
 pub const IT_LONGRANGE: int = 12;
+## reversed(list): lst is the list and pos the index of the next item,
+## counting down (CPython's list_reverseiterator, which reads the list live).
+pub const IT_LISTREV: int = 13;
+## A dict's or set's iterator over its live slots (CPython's dictiter and
+## setiter): srcDict is the table and srcSize its size when the iterator
+## was made, pos the next slot to look at, stop the items it may still
+## give (di_len) and step what it gives (DI_KEYS, DI_VALUES, DI_ITEMS).
+pub const IT_DICT: int = 14;
+## The same, counting down from the last slot (CPython's dictreviter).
+pub const IT_DICTREV: int = 15;
+## reversed() of a mutable or user sequence, read live as CPython's
+## reversed: fnv is the sequence and pos the index of the next item,
+## counting down.
+pub const IT_SEQREV: int = 16;
+pub const DI_KEYS: int = 0;
+pub const DI_VALUES: int = 1;
+pub const DI_ITEMS: int = 2;
 
 # Wrapper kinds (PyWrapper.kind).
 pub const WR_STATIC: int = 1;
@@ -554,6 +571,10 @@ pub class Scope {
     ## global in it, which it stores in the globals (codeinfo.classGlobals,
     ## declaredGlobals).
     pub var globalNames: Option[set[string]] = None;
+    ## A class body's: the class made from it, whose __class__ cell every
+    ## function defined in the body has (funcOwner), as CPython's
+    ## __classcell__ gives it to them.
+    pub var bodyClass: Option[PyClass] = None;
 
     new(kind: int, parent: Option[Scope], fd: Option[FuncDef], moduleScope: Option[Scope], fnObj: Option[PyFunction]) {
         this.kind = kind;
@@ -579,6 +600,15 @@ pub class Scope {
 
     pub modifier func setGlobalNames(g: Option[set[string]]): void {
         this.globalNames = g;
+    }
+
+    ## Records the class made from this class body, once (the first class
+    ## that claims one of its functions, else the class statement's result).
+    pub modifier func claimBodyClass(c: PyClass): void {
+        match this.bodyClass {
+            None => { this.bodyClass = Some(c); },
+            Some(_) => {},
+        }
     }
 
     ## Makes d the scope's dict (or none): from then on every store and
@@ -650,6 +680,29 @@ safe func mirrorDel(d: PyDict, name: string): void {
     if (slot >= 0) {
         let dd = d;
         dd.removeSlot(slot);
+    }
+}
+
+## The class a function's __class__ cell holds: its owner, else (for a
+## function defined in a class body but never placed in the class, such as
+## one a decorator wrapped) the class made from that body, which becomes
+## its owner. None for a function defined outside a class body.
+pub safe func funcOwner(f: PyFunction): Option[PyClass] {
+    match f.owner {
+        Some(c) => { return Some(c); },
+        None => {},
+    }
+    let body = f.closure;
+    if (body.kind != SC_CLASS) {
+        return None;
+    }
+    match body.bodyClass {
+        Some(c) => {
+            let fm = f;
+            fm.setOwner(c);
+            return Some(c);
+        },
+        None => { return None; },
     }
 }
 
@@ -1465,9 +1518,9 @@ pub class PyIter {
     pub var typeName: string = "iterator";
     ## map(..., strict=True): the iterables must be of the same length.
     pub var strict: bool = false;
-    ## An iterator over a dict, a dict view or a set (its keys taken when it
-    ## was made): the table and its size then, so that a change of size
-    ## raises RuntimeError as in CPython (-1 once it has).
+    ## An iterator over a dict, a dict view or a set (IT_DICT, IT_DICTREV):
+    ## the table and its size then, so that a change of size raises
+    ## RuntimeError as in CPython (-1 once it has).
     pub var srcDict: Option[PyDict] = None;
     pub var srcSize: int = 0;
 
@@ -1504,6 +1557,10 @@ pub class PyIter {
 
     pub modifier func setKind(k: int): void {
         this.kind = k;
+    }
+
+    pub modifier func setStop(n: int): void {
+        this.stop = n;
     }
 
     pub modifier func setStrict(b: bool): void {

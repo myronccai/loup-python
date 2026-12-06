@@ -1,0 +1,45 @@
+comma int '1,234,567'
+under hex 'ab_cdef'
+comma hex ValueError Cannot specify ',' with 'x'.
+under bin '1111_1111'
+comma n ValueError Cannot specify ',' with 'n'.
+comma str ValueError Cannot specify ',' with 's'.
+comma float '1,234.50'
+frac group '1,234.567_890'
+frac default '1.234_568'
+frac n ValueError Cannot specify '_' with 'n'.
+fill zero '5xxxx'
+zero fill '-0005'
+zero str 'ab000'
+zero str right '000ab'
+str alt ValueError Alternate form (#) not allowed in string format specifier
+str eq ValueError '=' alignment not allowed in string format specifier
+str z ValueError Negative zero coercion (z) not allowed in string format specifier
+char 'A'
+char width '  A'
+char sign ValueError Sign not allowed with integer format specifier 'c'
+char alt ValueError Alternate form (#) not allowed with integer format specifier 'c'
+star call TypeError Value after * must be an iterable, not int
+star list TypeError Value after * must be an iterable, not int
+star tuple TypeError Value after * must be an iterable, not int
+star set TypeError 'int' object is not iterable
+star ok ['a', 'b', 0, 1]
+keys eq True True True
+items eq True True
+unhashable values True True
+views True False True
+int lt True NotImplemented NotImplemented
+float lt True NotImplemented
+complex lt NotImplemented True
+str lt True NotImplemented
+list lt True NotImplemented
+tuple ge True NotImplemented
+order mixed TypeError '<' not supported between instances of 'complex' and 'complex'
+plain args TypeError Plain() takes no arguments
+own init (1, 2)
+own new 'OwnNew'
+object init extra TypeError Plain.__init__() takes exactly one argument (the instance to initialize)
+object init own new None
+list init foreign TypeError descriptor '__init__' requires a 'list' object but received a 'dict'
+dict init foreign TypeError descriptor '__init__' requires a 'dict' object but received a 'list'
+--- exit 0

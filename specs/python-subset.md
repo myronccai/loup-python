@@ -449,7 +449,7 @@ exit filter float format frozendict frozenset getattr globals hasattr hash
 hex id input int isinstance issubclass iter len list locals map max
 memoryview min next object oct open ord pow print property quit range repr
 reversed round sentinel set setattr slice sorted staticmethod str sum super
-tuple type vars zip __import__`
+tuple type vars zip __build_class__ __import__`
 
 - `int()` and `float()` accept bytes-like arguments, as in CPython.
 - The builtin classes CPython does not let a class derive from (`bool`,
@@ -625,6 +625,10 @@ give the details.
 
 1. A class namespace has no `__classdictcell__` or `__classcell__` (CPython
    3.14 passes these cells to `__prepare__` namespaces and `type.__new__`).
+   The implicit `__class__` cell of a class's methods holds that class for
+   good: `nonlocal __class__` in a method can store only the class itself
+   back into it (anything else raises `NotImplementedError`) and cannot
+   delete it.
    On a class, `getattr(C, name)`
    finds only `mro`, `__subclasses__`, `__instancecheck__`,
    `__subclasscheck__` and `__prepare__` among `type`'s own methods
@@ -635,7 +639,7 @@ give the details.
    blocks run only on `close()`, `aclose()` or `throw()`, and CPython's
    "coroutine ... was never awaited" `RuntimeWarning` is never printed.
 3. `set`/`frozenset` iterate in insertion order, not hash order.
-4. `str` and `frozenset` hashes differ. Numeric and tuple hashes match.
+4. `str` and `frozenset` hashes differ. Numeric, tuple, `None`, `slice` and `range` hashes match.
 5. PEP 563 (`from __future__ import annotations`, src/unparse.loup):
    a string's `u` prefix is lost (`u'x'` gives `"'x'"`), private names are
    the mangled ones (`__Y` in class `C` gives `'_C__Y'`), and the
@@ -697,9 +701,13 @@ give the details.
     objects on each read (they compare equal to `getattr(T, name)`, not
     identical). Private names (`__x` in a class body) are mangled as in
     CPython.
-16. The hash of a NaN (alone or as part of a complex) is 0; CPython 3.10+
-    hashes a NaN by its identity. `complex()` given complex arguments does
-    not print CPython 3.14's DeprecationWarning.
+16. A builtin type's methods are builtin functions: `list.append`,
+    `int.__add__` and `(1).__add__` are `builtin_function_or_method`
+    (CPython: `method_descriptor`, `wrapper_descriptor` and
+    `method-wrapper`), so their reprs differ (`<built-in function append>`
+    for CPython's `<method 'append' of 'list' objects>`) and `isinstance`
+    with `types.MethodDescriptorType`, `types.WrapperDescriptorType` or
+    `types.MethodWrapperType` is false.
 17. Loup strings cannot hold lone surrogates, so a `str` stores U+D800 to
     U+DFFF as the unassigned code points U+DD800 to U+DDFFF (plane 13).
     A string that really holds one of those code points (from `chr()`, a
@@ -931,9 +939,11 @@ give the details.
     simple. A function made by `types.FunctionType` with another globals
     dict runs on the tree walker (a generator or coroutine function on the
     VM, deviation 63).
-38. Floats are values, not objects: any two NaNs are the same object
-    (`float("nan") is float("nan")` is true; CPython: false), as equal
-    floats are.
+38. Ints, floats, complex numbers, strs and bytes are values, not
+    objects: two equal ones are the same object (`"".join(["a", "b"]) is
+    "ab"`, `int("100000") is int("100000")` and `float("nan") is
+    float("nan")` are true; CPython: false). Tuples and frozensets keep
+    their identity.
 39. `mmap`, `memoryview` and `readline`. A `memoryview` (or another
     buffer) of an `mmap` holds a copy of its bytes: writing through it does
     not change the mapping. Because loup-python frees no object (deviation
@@ -1193,11 +1203,21 @@ give the details.
     compiled code's `co_positions()`), the `$name` convenience variables
     are a syntax error (`tokenize` differs), and a call spread over
     several lines stops once (deviation 68).
-74. Iterating a dict, a dict view or a set goes over the keys it had when
-    the iteration began: a change of size raises CPython's `RuntimeError`
-    ("dictionary changed size during iteration", "Set changed size during
-    iteration"), but a removal and an insertion between two steps yield
-    the removed key, where CPython yields the new one.
-75. Builtin functions, types and their methods have no docstrings
+74. Builtin functions, types and their methods have no docstrings
     (`len.__doc__`, `int.__doc__` and `[].append.__doc__` are `None`), so
     `help()` and `pydoc` show only their signatures.
+75. A `class` statement makes its class without calling
+    `builtins.__build_class__`, so replacing that has no effect. Called
+    directly, `__build_class__(func, name, *bases, **kwds)` resolves the
+    bases, prepares the namespace, runs `func` and calls the metaclass;
+    `func`'s names are its own locals, as in CPython for a function that
+    is not a class body. Code that `exec()` runs with a `__builtins__`
+    mapping lacking `__build_class__` still cannot define a class
+    (CPython's `NameError`).
+76. A subclass of `super` takes its arguments explicitly: called with
+    none inside a method (`mysuper()`), it raises `RuntimeError: super():
+    no arguments` where CPython's `super.__init__` finds the method's
+    `__class__` cell and first argument. `super.__init__` cannot set up a
+    `super` object a second time (`super.__init__(s, C, x)` on an existing
+    one raises `NotImplementedError`); an instance of a subclass is
+    initialized by it as in CPython.

@@ -228,3 +228,130 @@ class Square(Shape):
 
 
 print([Circle(1), Square(2)], sorted([Circle(2), Square(3)], key=lambda s: s.area()))
+
+
+# super objects: bound and unbound, their members, __get__, copying and
+# pickling, and super's argument checks.
+import copy
+import pickle
+
+
+class SA:
+    def f(self):
+        return "SA"
+
+
+class SB(SA):
+    def f(self):
+        return "SB" + super().f()
+
+    def same_class(self):
+        nonlocal __class__
+        __class__ = SB
+        return super().f()
+
+
+def attempt(label, fn):
+    try:
+        print(label, fn())
+    except Exception as e:
+        print(label, type(e).__name__, e)
+
+
+sb = SB()
+bound = super(SB, sb)
+print("super members", bound.__thisclass__.__name__, bound.__self__ is sb, bound.__self_class__.__name__, bound.f())
+unbound = super(SB)
+print("unbound", repr(unbound), unbound.__self__, unbound.__self_class__, repr(super(SB, None)))
+attempt("unbound lookup", lambda: unbound.f)
+print("unbound get", unbound.__get__(sb).f(), bound.__get__(sb) is bound)
+attempt("get none none", lambda: unbound.__get__(None))
+attempt("set member", lambda: setattr(bound, "__self__", 1))
+attempt("del member", lambda: delattr(bound, "__thisclass__"))
+attempt("set other", lambda: setattr(bound, "x", 1))
+attempt("arg type", lambda: super(1))
+attempt("three args", lambda: super(SB, sb, 1))
+attempt("keyword", lambda: super(SB, obj=sb))
+print("reduce", bound.__reduce__ == sb.__reduce__, bound.__reduce__()[1])
+print("copies", copy.copy(bound) is bound, copy.deepcopy(bound).f())
+print("pickled", pickle.loads(pickle.dumps(bound)).__thisclass__.__name__,
+      pickle.loads(pickle.dumps(unbound)).__self__)
+print("same class cell", sb.same_class())
+
+
+# A method a decorator replaced without functools.wraps never reaches the
+# class, but its __class__ cell still holds the class whose body defined it.
+import types
+
+
+def plain_cache(method):
+    def wrapper(self, *args):
+        bound = types.MethodType(method, self)
+        return bound(*args)
+    return wrapper
+
+
+class Folded(str):
+    @plain_cache
+    def lower(self):
+        return "folded:" + super().lower()
+
+    @plain_cache
+    def nested(self):
+        def inner():
+            return __class__.__name__
+        return inner()
+
+
+print("wrapped cell", Folded("ABC").lower(), Folded("x").nested())
+
+
+# Subclasses of super: their instances look up past the class as super does,
+# bind as descriptors (type(self)(cls, obj)) and keep their own attributes.
+class mysuper(super):
+    def __init__(self, *args):
+        return super(mysuper, self).__init__(*args)
+
+
+class SE(SB):
+    def f(self):
+        return "SE" + mysuper(SE, self).f()
+
+
+class SF(SE):
+    def f(self):
+        s = self.__super
+        return "SF[%s]" % s.__class__.__name__ + s.f()
+
+
+SF._SF__super = mysuper(SF)
+print("super subclass", SE().f(), SF().f(), type(SF.__dict__["_SF__super"]).__name__)
+
+
+class plainsuper(super):
+    pass
+
+
+ps = plainsuper(SB, sb)
+print("plain subclass", ps.__class__.__name__, repr(ps).split(" at ")[0], ps.__thisclass__.__name__, ps.f())
+print("uninitialized", repr(plainsuper.__new__(plainsuper)))
+attempt("subclass missing", lambda: ps.nothing)
+attempt("init non-super", lambda: super.__init__(1, SB))
+SG = type("SG", (SA,), {"sup": super(SA)})
+print("unbound class attr", type(SG().sup).__name__, SG().sup.__self_class__.__name__, SG.sup.__self__)
+
+
+# A metaclass's mro() sees the class's namespace, as type.__new__ fills it
+# before PyType_Ready orders the class.
+class MroMeta(type):
+    def mro(cls):
+        print("mro sees", sorted(k for k in cls.__dict__ if not k.startswith("__")))
+        return super().mro()
+
+
+class Ordered(metaclass=MroMeta):
+    def f(self):
+        return __class__.__name__
+
+
+print("mro class", Ordered().f())

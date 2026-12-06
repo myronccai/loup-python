@@ -6,4 +6,9 @@ True True True
 ModuleNotFoundError No module named 'support.missing'
 ImportError cannot import name 'nothing_here' from 'support' (<dir>/support/__init__.py)
 main block ran ['arg1', 'arg2']
+calc package ImportError attempted relative import with no known parent package ['ImportWarning']
+calc package TypeError package must be a string []
+calc package ModuleNotFoundError No module named 'nowhere' ['ImportWarning']
+calc package KeyError "'__name__' not in globals" ['ImportWarning']
+calc package ImportError attempted relative import with no known parent package []
 --- exit 0

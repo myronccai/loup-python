@@ -17,4 +17,28 @@ True
 [1, 2, 4, 3]
 Vector Vector walk
 [Circle(area=3.14), Square(area=4.00)] [Square(area=9.00), Circle(area=12.57)]
+super members SB True SB SA
+unbound <super: <class 'SB'>, NULL> None None <super: <class 'SB'>, NULL>
+unbound lookup AttributeError 'super' object has no attribute 'f'
+unbound get SA True
+get none none TypeError __get__(None, None) is invalid
+set member AttributeError readonly attribute
+del member AttributeError readonly attribute
+set other AttributeError 'super' object has no attribute 'x' and no __dict__ for setting new attributes
+arg type TypeError super() argument 1 must be a type, not int
+three args TypeError super() expected at most 2 arguments, got 3
+keyword TypeError super() takes no keyword arguments
+reduce True (<class '__main__.SB'>, <class 'object'>, None)
+copies True SA
+pickled SB None
+same class cell SA
+wrapped cell folded:abc Folded
+super subclass SESBSA SF[mysuper]SESBSA mysuper
+plain subclass plainsuper <super: <class 'SB'>, <SB object>> SB SA
+uninitialized <super: <class 'NULL'>, NULL>
+subclass missing AttributeError 'plainsuper' object has no attribute 'nothing'
+init non-super TypeError descriptor '__init__' requires a 'super' object but received a 'int'
+unbound class attr super SG None
+mro sees ['f']
+mro class Ordered
 --- exit 0
