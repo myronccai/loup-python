@@ -1005,6 +1005,22 @@ pub class TypeMethods : PyRuntime {
             }
         } else if (ownerKind == BK_TYPE) {
             match sv {
+                VClass(_) => {},
+                _ => {
+                    if (name != "__new__" and name != "__prepare__") {
+                        # type's methods refuse a non-type self, in the
+                        # words of a method descriptor or a slot wrapper.
+                        let got = this.typeName(sv);
+                        let isMethodDef = name == "mro" or name == "__subclasses__" or name == "__instancecheck__"
+                            or name == "__subclasscheck__" or name == "__dir__" or name == "__sizeof__";
+                        if (isMethodDef) {
+                            return this.typeError(i"descriptor '{$ name $}' for 'type' objects doesn't apply to a '{$ got $}' object");
+                        }
+                        return this.typeError(i"descriptor '{$ name $}' requires a 'type' object but received a '{$ got $}'");
+                    }
+                },
+            }
+            match sv {
                 VClass(c) => {
                     if (name == "mro") {
                         var xs: list[Value] = [];
@@ -4217,21 +4233,72 @@ pub class TypeMethods : PyRuntime {
     ## mgr.__aenter__() for `async with`, after checking for __aexit__ (in
     ## CPython 3.15's order).
     pub safe modifier func asyncEnter(mgr: Value): Value {
-        let tn = this.typeName(mgr);
         match mgr {
             VInst(o) => {
                 match this.userMethod(o.cls, "__aexit__") {
                     Some(_) => {},
-                    None => { return this.typeError(i"'{$ tn $}' object does not support the asynchronous context manager protocol (missed __aexit__ method)"); },
+                    None => { return this.contextProtocolError(mgr, "__aexit__", true); },
                 }
                 match this.userMethod(o.cls, "__aenter__") {
                     Some(m) => { return this.callValueBound(m, mgr, []); },
-                    None => { return this.typeError(i"'{$ tn $}' object does not support the asynchronous context manager protocol (missed __aenter__ method)"); },
+                    None => { return this.contextProtocolError(mgr, "__aenter__", true); },
                 }
             },
             _ => {},
         }
-        return this.typeError(i"'{$ tn $}' object does not support the asynchronous context manager protocol (missed __aexit__ method)");
+        return this.contextProtocolError(mgr, "__aexit__", true);
+    }
+
+    ## Before `with` calls mgr.__enter__(): CPython 3.15 looks up __exit__,
+    ## then __enter__, on mgr's type, and a missing one is a TypeError.
+    pub safe modifier func withCheck(mgr: Value): void {
+        if (!this.hasSpecialMethod(mgr, "__exit__")) {
+            this.contextProtocolError(mgr, "__exit__", false);
+        }
+        if (!this.hasSpecialMethod(mgr, "__enter__")) {
+            this.contextProtocolError(mgr, "__enter__", false);
+        }
+    }
+
+    ## Whether mgr's type has special method name, as CPython's
+    ## _PyObject_LookupSpecial finds it: on the type, not the instance. A
+    ## builtin type whose methods typeHasAttr does not list is asked through
+    ## getAttrOpt.
+    pub safe modifier func hasSpecialMethod(mgr: Value, name: string): bool {
+        if (this.typeHasAttr(this.typeOf(mgr), name)) {
+            return true;
+        }
+        match mgr {
+            VInst(o) => {
+                let plain = match o.native {
+                    VNone => o.ext.is_none(),
+                    _ => false,
+                };
+                if (plain) {
+                    return false;
+                }
+            },
+            _ => {},
+        }
+        return this.getAttrOpt(mgr, name).is_some();
+    }
+
+    ## CPython's error for a missing context manager method (its
+    ## _Py_SpecialMethods): it suggests the other kind of `with` when mgr's
+    ## type has both of that kind's methods.
+    pub safe modifier func contextProtocolError(mgr: Value, missed: string, isAsync: bool): Value {
+        let kind = if (isAsync) { "asynchronous context manager" } else { "context manager" };
+        var msg = i"'{$ this.typeFullName(mgr) $}' object does not support the {$ kind $} protocol (missed {$ missed $} method)";
+        let enterName = if (isAsync) { "__enter__" } else { "__aenter__" };
+        let exitName = if (isAsync) { "__exit__" } else { "__aexit__" };
+        if (this.hasSpecialMethod(mgr, enterName) and this.hasSpecialMethod(mgr, exitName)) {
+            if (isAsync) {
+                msg = msg + " but it supports the context manager protocol. Did you mean to use 'with'?";
+            } else {
+                msg = msg + " but it supports the asynchronous context manager protocol. Did you mean to use 'async with'?";
+            }
+        }
+        return this.typeError(msg);
     }
 
     # ---------------------------------------------- overridden by layers

@@ -355,3 +355,57 @@ class Ordered(metaclass=MroMeta):
 
 
 print("mro class", Ordered().f())
+
+
+# Rich comparisons ignore a comparison method whose lookup fails (a
+# property whose getter raises): == falls back to identity.
+def raising_getter(self):
+    raise AttributeError("raising getter")
+
+
+class BadEq:
+    __eq__ = property(raising_getter)
+    __lt__ = property(raising_getter)
+
+
+bad = BadEq()
+attempt("bad eq", lambda: (bad == bad, BadEq() == BadEq(), BadEq() != BadEq()))
+attempt("bad lt", lambda: BadEq() < BadEq())
+
+
+# A method hashes by its object's identity and its function, so each
+# lookup's new method object hashes alike (the object's __hash__ is
+# not called).
+class Unhashable:
+    def f(self):
+        pass
+
+    def __eq__(self, other):
+        return True
+
+    def __hash__(self):
+        raise TypeError("unhashable")
+
+
+u = Unhashable()
+print("method hash", hash(u.f) == hash(u.f), u.f == u.f, u.f == Unhashable().f, len({u.f, u.f}))
+
+
+# type.__call__ is type's own slot: it makes an instance without the
+# metaclass's __call__, which may call it.
+class CountingMeta(type):
+    calls = 0
+
+    def __call__(cls, *args, **kwargs):
+        CountingMeta.calls += 1
+        return type.__call__(cls, *args, **kwargs)
+
+
+class Counted(metaclass=CountingMeta):
+    def __init__(self, obj):
+        self.obj = obj
+
+
+print("type.__call__", Counted(5).obj, type.__call__(Counted, obj=6).obj, CountingMeta.calls, type.__call__(type, 1))
+attempt("type.__call__ non-type", lambda: type.__call__(1))
+attempt("type.mro non-type", lambda: type.mro(1))

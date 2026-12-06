@@ -119,6 +119,63 @@ try:
 except ValueError as e:
     print("propagated", e)
 
+
+# A with statement looks up __exit__, then __enter__, on the manager's type
+# (not the instance) before calling __enter__; a missing one is a TypeError
+# naming the type by its qualified name, suggesting `async with` when the
+# type has both asynchronous methods.
+class EnterOnly:
+    def __enter__(self):
+        print("entered EnterOnly")
+
+
+class AsyncOnly:
+    async def __aenter__(self): ...
+    async def __aexit__(self, *a): ...
+
+
+class AenterOnly:
+    async def __aenter__(self): ...
+
+
+class ExitOnly:
+    def __exit__(self, *a): ...
+
+
+class OnInstance:
+    pass
+
+
+class ManagerMeta(type):
+    def __enter__(cls):
+        return cls.__name__
+
+    def __exit__(cls, *a):
+        return None
+
+
+class ManagedClass(metaclass=ManagerMeta):
+    pass
+
+
+def local_manager():
+    class Local:
+        def __exit__(self, *a): ...
+    return Local()
+
+
+on_instance = OnInstance()
+on_instance.__enter__ = lambda: None
+on_instance.__exit__ = lambda *a: None
+for label, mgr in [("object", object()), ("int", 1), ("EnterOnly", EnterOnly()), ("AsyncOnly", AsyncOnly()),
+                   ("AenterOnly", AenterOnly()), ("ExitOnly", ExitOnly()), ("local", local_manager()),
+                   ("instance attrs", on_instance), ("class", ManagedClass), ("instance", ManagedClass())]:
+    try:
+        with mgr as got:
+            print("with", label, "->", got)
+    except TypeError as e:
+        print("with", label, "->", e)
+
 try:
     assert 1 == 2, "math is broken"
 except AssertionError as e:

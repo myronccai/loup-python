@@ -41,4 +41,10 @@ init non-super TypeError descriptor '__init__' requires a 'super' object but rec
 unbound class attr super SG None
 mro sees ['f']
 mro class Ordered
+bad eq (True, False, True)
+bad lt TypeError '<' not supported between instances of 'BadEq' and 'BadEq'
+method hash True True False 1
+type.__call__ 5 6 1 <class 'int'>
+type.__call__ non-type TypeError descriptor '__call__' requires a 'type' object but received a 'int'
+type.mro non-type TypeError descriptor 'mro' for 'type' objects doesn't apply to a 'int' object
 --- exit 0

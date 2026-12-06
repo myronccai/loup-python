@@ -42,6 +42,8 @@ async for over a list -> TypeError: 'async for' requires an object with __aiter_
 __anext__ not awaitable -> TypeError: 'async for' received an invalid object from __anext__: int
 async with object() -> TypeError: 'object' object does not support the asynchronous context manager protocol (missed __aexit__ method)
 async with, no __aexit__ -> TypeError: 'OnlyAenter' object does not support the asynchronous context manager protocol (missed __aexit__ method)
+async with, a sync manager -> TypeError: 'SyncOnly' object does not support the asynchronous context manager protocol (missed __aexit__ method) but it supports the context manager protocol. Did you mean to use 'with'?
+async with, a local class -> TypeError: 'local_async_manager.<locals>.Local' object does not support the asynchronous context manager protocol (missed __aexit__ method)
 [1, 2]
   got 1
   finally ran

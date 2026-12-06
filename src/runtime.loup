@@ -2872,6 +2872,12 @@ pub class PyRuntime {
                 }
                 return tk + ";";
             },
+            VMethod(m) => {
+                # Its object's identity and its function's hash, as
+                # CPython's method_hash (a new method object each access).
+                let fk = this.hashKey(m.fnv);
+                return "M" + str(this.identity(m.selfv)) + ":" + fk + ";";
+            },
             _ => { return "o" + str(this.identity(v)) + ";"; },
         }
     }
@@ -5379,11 +5385,35 @@ pub class PyRuntime {
         return this.identical(a, b);
     }
 
+    ## A rich comparison method m of selfv called with other, as CPython's
+    ## slot_tp_richcompare: an error while binding m (a property whose
+    ## getter raises) makes the comparison NotImplemented; the call's own
+    ## errors propagate.
+    pub safe modifier func callCompareMethod(m: Value, selfv: Value, other: Value): Value {
+        match m {
+            VFunc(_) => {
+                let r = this.callValueBound(m, selfv, [other]);
+                return r;
+            },
+            _ => {},
+        }
+        var bound = Value.VNone;
+        try {
+            bound = this.bindAttr(m, selfv, this.typeOf(selfv));
+        } catch (PyExc as e) {
+            # (lookup_maybe_method's failure is cleared, whatever it was.)
+            let _ignored = excValue(e);
+            return Value.VNotImpl;
+        }
+        let r = this.callValue(bound, [other], {});
+        return r;
+    }
+
     ## __eq__/__ne__ dispatch on instances (left, then reflected right).
     pub safe modifier func richEqDunder(a: Value, b: Value, name: string): Option[bool] {
         match this.instUserMethod(a, name) {
             Some(m) => {
-                let r = this.callValueBound(m, a, [b]);
+                let r = this.callCompareMethod(m, a, b);
                 match r {
                     VNotImpl => {},
                     _ => { return Some(this.truthy(r)); },
@@ -5393,7 +5423,7 @@ pub class PyRuntime {
         }
         match this.instUserMethod(b, name) {
             Some(m) => {
-                let r = this.callValueBound(m, b, [a]);
+                let r = this.callCompareMethod(m, b, a);
                 match r {
                     VNotImpl => {},
                     _ => { return Some(this.truthy(r)); },
@@ -5569,7 +5599,7 @@ pub class PyRuntime {
         if (bFirst) {
             match this.instUserMethod(b, cmpDunder(cmpReflected(op))) {
                 Some(m) => {
-                    let r = this.callValueBound(m, b, [a]);
+                    let r = this.callCompareMethod(m, b, a);
                     match r {
                         VNotImpl => {},
                         _ => { return r; },
@@ -5580,7 +5610,7 @@ pub class PyRuntime {
         }
         match this.instUserMethod(a, name) {
             Some(m) => {
-                let r = this.callValueBound(m, a, [b]);
+                let r = this.callCompareMethod(m, a, b);
                 match r {
                     VNotImpl => {},
                     _ => { return r; },
@@ -5591,7 +5621,7 @@ pub class PyRuntime {
         if (!bFirst) {
             match this.instUserMethod(b, cmpDunder(cmpReflected(op))) {
                 Some(m) => {
-                    let r = this.callValueBound(m, b, [a]);
+                    let r = this.callCompareMethod(m, b, a);
                     match r {
                         VNotImpl => {},
                         _ => { return r; },
@@ -5774,7 +5804,7 @@ pub class PyRuntime {
     ## x.__eq__(y) by a class's own __eq__; NotImplemented when x has none.
     pub safe modifier func eqSlotUser(x: Value, y: Value): Value {
         match this.instUserMethod(x, "__eq__") {
-            Some(m) => { return this.callValueBound(m, x, [y]); },
+            Some(m) => { return this.callCompareMethod(m, x, y); },
             None => { return Value.VNotImpl; },
         }
     }
@@ -5783,7 +5813,7 @@ pub class PyRuntime {
     ## inverse of the class's own __eq__ unless that gives NotImplemented.
     pub safe modifier func neSlotUser(x: Value, y: Value): Value {
         match this.instUserMethod(x, "__ne__") {
-            Some(m) => { return this.callValueBound(m, x, [y]); },
+            Some(m) => { return this.callCompareMethod(m, x, y); },
             None => {},
         }
         let e = this.eqSlotUser(x, y);
@@ -9312,7 +9342,13 @@ pub class PyRuntime {
                 VClass(c) => {
                     # Only types whose instances are callable expose
                     # __call__ (what the collections.abc.Callable check sees).
-                    if (c.kind == BK_FUNCTION or c.kind == BK_BUILTIN or c.kind == BK_METHOD or c.kind == BK_TYPE) {
+                    if (c.kind == BK_TYPE) {
+                        # type.__call__ is type's own slot, unbound:
+                        # type.__call__(C, *args) makes an instance of C
+                        # without C's metaclass's __call__.
+                        return Some(this.mkBuiltin("__call__", Value.VNone, false, BK_TYPE));
+                    }
+                    if (c.kind == BK_FUNCTION or c.kind == BK_BUILTIN or c.kind == BK_METHOD) {
                         return Some(v);
                     }
                 },
@@ -10720,10 +10756,7 @@ pub class PyRuntime {
         }
         if (!this.instancesHaveDict(o.cls) and !o.cls.slotSet.contains(name)) {
             # __slots__ throughout and no __dict__: only the slots take values.
-            match this.classLookup(o.cls, name) {
-                Some(_) => { this.raiseErr("AttributeError", i"'{$ o.cls.name $}' object attribute '{$ name $}' is read-only"); },
-                None => { this.raiseErr("AttributeError", i"'{$ o.cls.name $}' object has no attribute '{$ name $}' and no __dict__ for setting new attributes"); },
-            }
+            this.noDictAttrError(o, name);
             return;
         }
         match o.ext {
@@ -11371,6 +11404,29 @@ pub class PyRuntime {
 
     ## object.__delattr__ on an instance: a data descriptor's deleter (a
     ## property's, a slot's), else the instance's attribute.
+    ## Setting or deleting name on an instance without a __dict__ that has
+    ## no slot of that name (CPython's _PyObject_GenericSetAttrWithDict): a
+    ## class attribute is read-only; otherwise the attribute is missing,
+    ## "and no __dict__" when the class keeps object's __setattr__ and
+    ## __delattr__ (PyObject_GenericSetAttr is its tp_setattro).
+    pub safe modifier func noDictAttrError(o: PyInstance, name: string): void {
+        let cn = o.cls.name;
+        match this.classLookup(o.cls, name) {
+            Some(_) => {
+                this.raiseErr("AttributeError", i"'{$ cn $}' object attribute '{$ name $}' is read-only");
+                return;
+            },
+            None => {},
+        }
+        let ownSetattr = this.userMethod(o.cls, "__setattr__") != None or this.userMethod(o.cls, "__delattr__") != None;
+        if (ownSetattr) {
+            this.raiseErr("AttributeError", i"'{$ cn $}' object has no attribute '{$ name $}'");
+            return;
+        }
+        this.raiseErr("AttributeError", i"'{$ cn $}' object has no attribute '{$ name $}' and no __dict__ for setting new attributes");
+        return;
+    }
+
     pub safe modifier func genericDelAttr(o: PyInstance, obj: Value, name: string): void {
         match this.classLookup(o.cls, name) {
             Some(attr) => {
@@ -11419,6 +11475,10 @@ pub class PyRuntime {
         }
         if (o.cls.kind == BK_TRACEBACK and name == "tb_next") {
             this.typeError("can't delete tb_next attribute");
+        }
+        if (o.cls.kind == BK_USER and !this.instancesHaveDict(o.cls) and !o.cls.slotSet.contains(name)) {
+            this.noDictAttrError(o, name);
+            return;
         }
         if (!this.instDel(o, name)) {
             this.attrError(obj, name);

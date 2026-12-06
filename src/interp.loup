@@ -4028,6 +4028,7 @@ pub class Interp : Builtins implements GilClient {
                 let mgr = this.evalExpr(ctxE, scope);
                 let wpos = if ((wp0 >> 20) != 0) { wp0 } else { this.curLine };
                 this.curPos = wpos;
+                this.withCheck(mgr);
                 let entered = this.callMethod(mgr, "__enter__", [], {});
                 match target {
                     Some(t) => { this.assignTarget(t, entered, scope); },
@@ -12068,6 +12069,7 @@ pub class Interp : Builtins implements GilClient {
             56 => {
                 # WITH_ENTER
                 let mgr = vs.s[vs.s.len() - 1];
+                this.withCheck(mgr);
                 vs.s.push(if (this.monOn == 0) { this.callMethod(mgr, "__enter__", [], {}) } else { this.monCallMethod(code, fnv, ip - 2, mgr, "__enter__", [], {}) });
             },
             57 => {
@@ -14935,6 +14937,7 @@ pub class Interp : Builtins implements GilClient {
                 let mgr = this.evalExpr(ctxE, scope);
                 let wpos = if ((wp0 >> 20) != 0) { wp0 } else { this.curLine };
                 this.curPos = wpos;
+                this.withCheck(mgr);
                 let entered = this.monCallMethodW(this.monTwWhere(line), mgr, "__enter__", [], {});
                 match target {
                     Some(t) => { this.assignTarget(t, entered, scope); },

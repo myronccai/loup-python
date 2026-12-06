@@ -54,10 +54,37 @@ DEFAULT_MODULES = [
 RESULT_TAG = "LOUP-RESULT "
 
 DRIVER = r'''
-import io, json, sys, time, unittest
+import io, json, sys, time, types, unittest
 library, name, tag = sys.argv[1], sys.argv[2], sys.argv[3]
 if library not in sys.path:
     sys.path.insert(1, library)
+# Test modules that import a few names of a CPython-internal module at
+# their top, for one class of tests of CPython's internals (test_class's
+# object layout, test_with's interrupt inside the C code of a with), and
+# cannot be loaded without it. When the internal module is missing, a
+# stand-in whose names skip the test that calls them is in sys.modules while
+# the test module loads, and only then: test.support is imported first and
+# the stand-in is taken away after, so everything else still finds the
+# module missing.
+STAND_INS = {
+    "test_class": {"_testinternalcapi": ["has_inline_values"]},
+    "test_with": {"_testinternalcapi": ["SelfInterruptingContextManager"]},
+}
+def skipping(module, function):
+    def skip(*args, **kwargs):
+        raise unittest.SkipTest(f"{module}.{function} is CPython-internal")
+    return skip
+stood_in = []
+for module, functions in STAND_INS.get(name, {}).items():
+    try:
+        __import__(module)
+    except ImportError:
+        import test.support
+        stand_in = types.ModuleType(module)
+        for function in functions:
+            setattr(stand_in, function, skipping(module, function))
+        sys.modules[module] = stand_in
+        stood_in.append(module)
 started = time.time()
 try:
     suite = unittest.TestLoader().loadTestsFromName("test." + name)
@@ -65,6 +92,9 @@ except BaseException as exc:
     text = f"{type(exc).__name__}: {exc}".splitlines()[0] if str(exc) else type(exc).__name__
     print(tag + json.dumps({"status": "import error", "detail": text[:200]}), flush=True)
     raise SystemExit(0)
+finally:
+    for module in stood_in:
+        del sys.modules[module]
 stream = io.StringIO()
 runner = unittest.TextTestRunner(stream=stream, verbosity=0)
 try:
@@ -90,6 +120,11 @@ test_errors = [(test, trace) for test, trace in result.errors if type(test).__na
 setup_errors = len(result.errors) - len(test_errors)
 failed_ids = {base_id(test) for test, trace in result.failures}
 errored_ids = {base_id(test) for test, trace in test_errors} - failed_ids
+# Skips are counted the same way: a test whose subtests skip counts once,
+# and not at all when it failed or raised. A setUpClass or setUpModule that
+# skips is an _ErrorHolder too, and the tests it skips did not run.
+skipped_ids = {base_id(test) for test, reason in result.skipped
+               if type(test).__name__ != "_ErrorHolder"} - failed_ids - errored_ids
 first = ""
 for test, trace in result.errors + result.failures:
     lines = [line for line in trace.strip().splitlines() if line.strip()]
@@ -98,7 +133,7 @@ for test, trace in result.errors + result.failures:
         break
 print(tag + json.dumps({
     "status": "ran", "run": result.testsRun, "failures": len(failed_ids),
-    "errors": len(errored_ids), "setup_errors": setup_errors, "skipped": len(result.skipped),
+    "errors": len(errored_ids), "setup_errors": setup_errors, "skipped": len(skipped_ids),
     "expected_failures": len(result.expectedFailures),
     "unexpected_successes": len(result.unexpectedSuccesses),
     "seconds": round(time.time() - started, 2), "detail": first,
@@ -255,8 +290,11 @@ def write_report(path: str, rows: list, baseline: bool) -> None:
         f"{total_bad} failed or raised, and {total_skipped} were skipped or expected to fail.",
         "",
         "A cell is passed/run tests, or what stopped the module. Skipped tests count in run but not in",
-        "passed. *Failed* and *Errors* count tests: a test whose subtests fail counts once, and a test",
-        "that both fails and raises counts as failed. Errors in setUpModule or setUpClass are shown apart.",
+        "passed. *Failed*, *Errors* and *Skipped* count tests: a test whose subtests fail or skip counts",
+        "once, a test that both fails and raises counts as failed, and one that fails or raises is not",
+        "also skipped. Errors in setUpModule or setUpClass are shown apart. test_class and test_with",
+        "load with a stand-in for the few `_testinternalcapi` names they import, which skips the tests",
+        "of CPython's internals that call them.",
         "*Detail* is the first failure's last line, or the error that stopped the module.",
         "",
     ]

@@ -24,6 +24,16 @@ after suppressed
 enter propagate
 exit propagate ValueError
 propagated visible
+with object -> 'object' object does not support the context manager protocol (missed __exit__ method)
+with int -> 'int' object does not support the context manager protocol (missed __exit__ method)
+with EnterOnly -> 'EnterOnly' object does not support the context manager protocol (missed __exit__ method)
+with AsyncOnly -> 'AsyncOnly' object does not support the context manager protocol (missed __exit__ method) but it supports the asynchronous context manager protocol. Did you mean to use 'async with'?
+with AenterOnly -> 'AenterOnly' object does not support the context manager protocol (missed __exit__ method)
+with ExitOnly -> 'ExitOnly' object does not support the context manager protocol (missed __enter__ method)
+with local -> 'local_manager.<locals>.Local' object does not support the context manager protocol (missed __enter__ method)
+with instance attrs -> 'OnInstance' object does not support the context manager protocol (missed __exit__ method)
+with class -> ManagedClass
+with instance -> 'ManagedClass' object does not support the context manager protocol (missed __exit__ method)
 assert: math is broken
 StopIteration StopIteration() True
 ('a', 1) ('a', 1) ValueError('a', 1)

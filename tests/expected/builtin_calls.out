@@ -11,6 +11,12 @@ ellipsis AttributeError 'ellipsis' object has no attribute 'prop' and no __dict_
 method AttributeError 'list' object attribute 'append' is read-only
 class of singleton TypeError cannot set 'prop' attribute of immutable type 'NotImplementedType'
 missing on singleton AttributeError 'ellipsis' object has no attribute 'prop'
+del class attr AttributeError 'SlotsOnly' object attribute 'y' is read-only
+set class attr AttributeError 'SlotsOnly' object attribute 'y' is read-only
+del missing AttributeError 'SlotsOnly' object has no attribute 'x' and no __dict__ for setting new attributes
+del unset slot AttributeError z
+own setattr set AttributeError 'OwnSetattr' object has no attribute 'x'
+own setattr del AttributeError 'OwnSetattr' object has no attribute 'x'
 vars property {'a': 2}
 vars int TypeError vars() argument must have __dict__ attribute
 dir two TypeError dir expected at most 1 argument, got 2

@@ -202,6 +202,31 @@ async def bad_with2():
 attempt("async with, no __aexit__", lambda: run(bad_with2()))
 
 
+class SyncOnly:
+    def __enter__(self): ...
+    def __exit__(self, *a): ...
+
+
+async def bad_with3():
+    async with SyncOnly():
+        pass
+
+
+def local_async_manager():
+    class Local:
+        async def __aenter__(self): ...
+    return Local()
+
+
+async def bad_with4():
+    async with local_async_manager():
+        pass
+
+
+attempt("async with, a sync manager", lambda: run(bad_with3()))
+attempt("async with, a local class", lambda: run(bad_with4()))
+
+
 class Countdown:
     def __init__(self):
         self.i = 0

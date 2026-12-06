@@ -22,6 +22,28 @@ show("method", lambda: setattr([], "append", 1))
 show("class of singleton", lambda: assign(type(NotImplemented)))
 show("missing on singleton", lambda: Ellipsis.prop)
 
+
+class SlotsOnly:
+    y = 0
+    __slots__ = ("z",)
+
+
+class OwnSetattr:
+    __slots__ = ("y",)
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+
+
+# Deleting is refused as setting is: a class attribute is read-only, and
+# the "no __dict__" note needs object's own __setattr__.
+show("del class attr", lambda: delattr(SlotsOnly(), "y"))
+show("set class attr", lambda: setattr(SlotsOnly(), "y", 1))
+show("del missing", lambda: delattr(SlotsOnly(), "x"))
+show("del unset slot", lambda: delattr(SlotsOnly(), "z"))
+show("own setattr set", lambda: setattr(OwnSetattr(), "x", 1))
+show("own setattr del", lambda: delattr(OwnSetattr(), "x"))
+
 # --- vars and dir
 
 
