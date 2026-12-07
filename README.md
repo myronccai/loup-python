@@ -238,6 +238,9 @@ three runs; execution rows time the workload inside the script.
 | Startup: `print(1)` | 17 ms | 13 ms | 3.6 ms | faster |
 | Startup with `import typing, dataclasses, enum, collections` | 30 ms | 19 ms | 17 ms (45 ms before the module cache is written) | faster |
 
+Yes, these numbers are bad.. That is the first priority to investigate the implementation
+to see why the performance is not comparable.
+
 Imported modules are cached as parsed trees with their bytecode in
 `__pycache__`, as CPython caches bytecode, so only the first run of a
 program parses and compiles them (about 4 µs per line).
