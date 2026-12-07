@@ -87,3 +87,22 @@ show("flags negative", lambda: compile("1", "<string>", "eval", -1))
 show("flags big", lambda: compile("1", "<string>", "eval", 2 ** 31))
 show("flags float", lambda: compile("1", "<string>", "eval", 1.5))
 print("flags known", type(compile("1", "<string>", "eval", 0x2000 | 0x200)).__name__)
+
+# A function's __builtins__ is its globals' (a module's __dict__), and a
+# function types.FunctionType makes with globals that have none takes the
+# builtins of the code that made it, for its lookups too.
+import builtins as _builtins_module
+
+
+def _module_level():
+    pass
+
+
+print("function __builtins__", _module_level.__builtins__ is _builtins_module.__dict__)
+_fake_builtins = {"None": None, "len": lambda s: 42, "type": type}
+_made_ns = {"__builtins__": _fake_builtins}
+exec("def made(s): return len(s)\n"
+     "copied = type(made)(made.__code__, {})\n"
+     "results = (made('abc'), copied('abc'))", _made_ns)
+print("exec builtins", _made_ns["results"], _made_ns["made"].__builtins__ is _fake_builtins,
+      _made_ns["copied"].__builtins__ is _fake_builtins, "__builtins__" in _made_ns["copied"].__globals__)

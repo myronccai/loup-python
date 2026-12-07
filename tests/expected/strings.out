@@ -30,4 +30,22 @@ ss straße FI True
 123 [1, 'a'] {'k': (1,)} {'a': [None, True]}
 abcabcd axbxc olleh
 abc|   xy| +1.2e+04 1e-05 1.23457e+08 0.1
+== searches in a window of a long string
+4000 64000 64000 -1 64000 1002 32 3
+299 255 2500 -1 600 -1
+'abc' (2, 1) False False -1 0 False False
+'abc' (3, 3) True True 3 1 True True
+'abc' (4, 4) False False -1 0 False False
+'abc' (0, 0) True True 0 1 True True
+'abc' (1, 0) False False -1 0 False False
+'abc' (-1, -2) False False -1 0 False False
+'abc' (3, 2) False False -1 0 False False
+'' (2, 1) False False -1 0 False False
+'' (3, 3) False False -1 0 False False
+'' (4, 4) False False -1 0 False False
+'' (0, 0) True True 0 1 True True
+'' (1, 0) False False -1 0 False False
+'' (-1, -2) True True 0 1 True True
+'' (3, 2) False False -1 0 False False
+True True True True
 --- exit 0

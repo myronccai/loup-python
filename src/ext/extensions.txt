@@ -19,3 +19,6 @@ _sha2 ext.sha2
 cmath ext.cmath
 _statistics ext.statisticsmod
 _json ext.json
+_bisect ext.bisectmod
+_heapq ext.heapqmod
+_loupxml ext.loupxml

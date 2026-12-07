@@ -148,6 +148,8 @@ walker.
   | `socket`, `_socket`, `select`, `selectors` | CPython's `socket.py` and `selectors.py` over loup-python's `_socket` and `select`: TCP, UDP and Unix sockets, IPv4 and IPv6, timeouts and non-blocking sockets, name and service lookups, `select`, `poll`, `kqueue` |
   | `asyncio` | CPython's package, unmodified: tasks, timers, streams, servers, subprocesses, queues, task groups, `to_thread` and `run_in_executor` (in threads), and the asyncio REPL (`python -m asyncio`, top-level `await`) |
   | `fcntl`, `resource` | `fcntl`, `ioctl`, `flock`, `lockf`; resource limits and usage |
+  | `_csv` | CPython's C module in Python, so CPython's `csv` runs unmodified: dialects, the registry, `reader` and `writer` with every quoting mode and CPython's errors |
+  | `pyexpat`, `_loupxml` | CPython's `pyexpat` over loup-python's own XML parser (written in Loup, behaving as expat 2.11.0), so CPython's `xml.etree.ElementTree`, `xml.dom`, `xml.sax`, `plistlib` and `xmlrpc` run unmodified ([specs/loup-xml.md](specs/loup-xml.md)) |
   | `array` | Every typecode of CPython 3.15's `array` with its conversions and errors, pickling, and a live buffer (`memoryview`, `readinto`) |
   | `zlib` | CPython's `zlib` over the system's libz, with CPython's exact output and errors, so CPython's `gzip`, `zipfile` and `tarfile` compress and decompress (natively; not under `loup run`) |
   | `codecs`, `_codecs`, `encodings` | CPython's `codecs.py` and `encodings` package (the Unicode codecs, ASCII, Latin-1, the escape codecs, `rot_13`, `punycode` and `cp1252`) over loup-python's `_codecs`: the codec and error-handler registries, incremental and stream codecs, custom error handlers |

@@ -540,6 +540,21 @@ overflowed the stack. These operations count their own depth
 `RecursionError` past `NATIVE_DEPTH_LIMIT` (15000), as CPython raises
 it when its C stack runs low.
 
+Python recursion through native calls (an object's `__call__`, a
+property, a builtin calling back) nests the interpreter on the native
+stack, about 800 bytes a level for `__call__`: with the recursion limit
+raised, the 8 MiB main stack overflowed near 10500 levels. From
+`STACK_CHECK_FRAMES` (100) Python frames on, `pushFrame` asks
+`gilStackLeft()` (src/gil.loup) how much of the thread's stack is left,
+and raises `RecursionError("Stack overflow (used N kB)")` below
+`STACK_MARGIN` (256 KiB), as CPython 3.15 does. Loup has no way to read
+the stack pointer, so `gilStackLeft` calls libunwind's `unw_getcontext`
+into a buffer and reads the saved `sp` (offset 0xF8 on arm64) with
+`OSAtomicAdd64(0, p)`; the thread's stack bounds come from
+`pthread_get_stackaddr_np` and `pthread_get_stacksize_np`. A stack
+pointer outside those bounds (another register layout) turns the check
+off. It is native only: under `loup run` the C calls are unavailable.
+
 ## 30. Native: a variadic C argument can be passed as the ninth argument
 
 `extern native` declares only fixed parameters, and Darwin arm64 passes a

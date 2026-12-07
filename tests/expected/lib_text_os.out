@@ -75,5 +75,6 @@ The quick brown fox jumps over the [...] | Hello world!
 ['a-very-', 'long-hyp', 'henated-', 'word-', 'here'] ['x x x', '[...]']
 'def f():\n    return 1\n\nx = 2\n'
 '> a\n\n> b\n' '+a\n+\n+b\n'
+platform 3.15.2 CPython ('3', '15', '2') True True
 --- exit 0
   print(os.path.relpath("/a/b/c", "/a/d"), os.path.commonprefix(["/usr/lib", "/usr/local"]), os.path.commonpath(["/usr/lib", "/usr/local"]))

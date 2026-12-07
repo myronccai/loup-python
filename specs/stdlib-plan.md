@@ -225,7 +225,7 @@ The C modules fall into four groups:
 | Group | Count | Approach |
 |---|---|---|
 | Has a pure-Python fallback in CPython | about 20 | Use the fallback |
-| Wraps a C library | about 15 | Bind the library: zlib, libbz2, liblzma, libzstd, OpenSSL (`_ssl`, `_hashlib`), SQLite, expat, libffi (`_ctypes`), ncurses, readline, dbm |
+| Wraps a C library | about 15 | Bind the library: zlib, libbz2, liblzma, libzstd, OpenSSL (`_ssl`, `_hashlib`), SQLite, libffi (`_ctypes`), ncurses, readline, dbm. expat is written in Loup instead (loup-xml.md) |
 | Neither | about 40 | Write in Loup (section 5) |
 | Windows-only, Tk, CPython internals | about 15 | Out of scope (section 8) |
 
@@ -306,11 +306,12 @@ Unlocks 89 modules (112 cumulative), including:
 | `_io` | `_pyio` first; a Loup accelerator later (done 2026-11-29: lib/_io.py is `_pyio` adapted, under CPython's own `io.py`) |
 | `_sre` | Loup: CPython's `re` compiles patterns to SRE opcodes, so this is an SRE engine (the existing `_regex` engine takes another format) |
 | `_collections` | Loup: `deque`, `defaultdict`, `_count_elements`, `_tuplegetter` (done in Python 2026-11-29, without `_tuplegetter`, which CPython's `collections` does without) |
-| `_functools` | Loup: `partial`, `reduce`, `cmp_to_key`, `_lru_cache_wrapper` (until then CPython's `functools` uses its pure-Python fallbacks: done 2026-12-03, lib/functools.py deleted) |
+| `_functools` | Loup: `partial`, `reduce`, `cmp_to_key`, `_lru_cache_wrapper` (until then CPython's `functools` uses its pure-Python fallbacks: done 2026-12-03, lib/functools.py deleted; since 2026-12-06 `lib/_functools.py` stands in for the C module, so that CPython's `test_functools` runs its C variants) |
 | `itertools` | Loup (loup-python has a Python version to start from) |
-| `_operator`, `_abc`, `_warnings`, `_json`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` | CPython's pure-Python fallbacks (done 2026-12-03 for `operator`, `heapq`, `bisect` and `warnings`: their `lib/` copies are deleted; loup-python keeps its own `abc`, which imports faster; `_statistics` is a Loup extension after all, 2026-12-03: the fallback rounds differently from the C module, which CPython's compiler builds with fused multiply-adds). `_json` is done in Loup instead (`src/ext/json.loup`), and `lib/json/` is deleted: CPython's `json` runs over it |
+| `_operator`, `_abc`, `_warnings`, `_json`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` | CPython's pure-Python fallbacks (done 2026-12-03 for `operator`, `heapq`, `bisect` and `warnings`: their `lib/` copies are deleted; loup-python keeps its own `abc`, which imports faster; `_statistics` is a Loup extension after all, 2026-12-03: the fallback rounds differently from the C module, which CPython's compiler builds with fused multiply-adds). `_json` is done in Loup instead (`src/ext/json.loup`), and `lib/json/` is deleted: CPython's `json` runs over it; `_heapq` and `_bisect` are Loup extensions too since 2026-12-06 (`src/ext/heapqmod.loup`, `src/ext/bisectmod.loup`), so that CPython's `test_heapq` and `test_bisect` run their C variants |
 | `_codecs` and the `encodings` package | Loup: UTF-8, UTF-16, UTF-32, Latin-1, ASCII and charmap codecs; the CJK codecs wait for milestone 4 (done 2026-11-29 as `lib/_codecs.py` over the native str/bytes codecs, with CPython's `codecs.py` and the `encodings` modules that need nothing more; the other 8-bit tables wait for the library on disk) |
 | `_struct`, `binascii`, `_string`, `_stat`, `errno`, `atexit` | Loup (small); `errno`, `atexit`, `_struct` and `_string` done in Python (`_string` on 2026-12-03, under CPython's own `string`), and CPython's `stat` needs no `_stat`; `binascii` done 2026-12-03 as a Loup extension, src/ext/binascii.loup, because base64 and crc32 in Python ran 20 times slower than CPython |
+| `_scproxy` | Python (done 2026-12-06: lib/_scproxy.py reads the system's proxy settings from `scutil --proxy`, so that `urllib.request`, and `pydoc` through it, import on macOS) |
 | `unicodedata` | Loup, with tables generated from the Unicode database (done 2026-12-03: `src/ext/unicodedata.loup` over `src/unicodedb.loup`, with tables `tools/gen_unicodedata.py` generates from CPython 3.15's own module; the lexer, `re` and `str` use them too) |
 | `math`, `_math_integer`, `cmath`, `time`, `_random` | Loup: extend the existing modules (done 2026-12-03 but for `time`: `_math_integer` shares `math`'s functions, `cmath` and `_random` are Loup extensions, and CPython's `random.py` runs unmodified, with `_sha2` in Loup for its str and bytes seeds) |
 | `_contextvars` | Loup (done 2026-11-29 in Python, lib/_contextvars.py, under CPython's own `contextvars.py`) |
@@ -377,11 +378,15 @@ Unlocks 32 modules (173 cumulative): `asyncio` (also needs `ssl`), `ssl`,
     and errors, with output identical to CPython's);
   - OpenSSL, for `_ssl`, `_hashlib` and `_hmac` (or HACL* for the
     `_md5`, `_sha1`, `_sha2`, `_sha3` and `_blake2` builtins);
-  - SQLite, expat, ncurses, dbm;
+  - SQLite, ncurses, dbm;
   - libffi, for `_ctypes`.
 - **Loup:** `array`, `_csv`, `_multibytecodec` and the CJK codecs (`array`
   done 2026-12-04 in Python, `lib/array.py`, a port of arraymodule.c over
-  `struct`, its buffer a live view of a `bytearray`).
+  `struct`, its buffer a live view of a `bytearray`); `pyexpat` (done
+  2026-12-07: `data.xmlparser`, an expat 2.11.0 workalike in pure Loup
+  meant for Loup's stdlib, under `lib/pyexpat.py`; it works under
+  `loup run` too; loup-xml.md); `_csv` (done 2026-12-07 in Python,
+  `lib/_csv.py`, after Modules/_csv.c; CPython's `test_csv` passes).
 - **Fallbacks:** `_zoneinfo`, `_elementtree`.
 
 Exit: the modules marked 4 import; CPython's tests pass for `zlib`,
@@ -421,7 +426,7 @@ Each C module is a Loup extension module unless it says otherwise. The
 | 1 | `builtins`, `_weakref`, `_types`, `_typing` | | `_abc` |
 | 2 | `_sre`, `_collections`, `_functools`, `itertools`, `_codecs`, `_struct`, `binascii`, `unicodedata`, `_string`, `_stat`, `errno`, `atexit`, `math`, `_math_integer`, `cmath`, `time`, `_random`, `_contextvars`, `_thread` (single), `_signal` (basic), `posix` (core), `_imp`, `marshal`, `gc`, `_opcode`, `_sysconfig`, `_ast`, `_tokenize`, `_json` (done) | | `_io` (`_pyio`), `_operator`, `_warnings`, `_heapq`, `_bisect`, `_pickle`, `_datetime`, `_decimal`, `_statistics`, `_locale` |
 | 3 | `posix` (full), `fcntl`, `pwd`, `grp`, `termios`, `resource`, `syslog`, `mmap`, `select`, `_socket`, `_posixsubprocess`, `_posixshmem`, `_multiprocessing`, `_thread` (threads), `_signal` (full), `_interpreters` | `readline` | `_queue`, `_uuid`, `_asyncio` |
-| 4 | `array`, `_csv`, `_multibytecodec`, the `_codecs_*` CJK modules | `zlib`, `_bz2`, `_lzma`, `_zstd`, `_ssl`, `_hashlib`, `_hmac`, `_sqlite3`, `pyexpat`, `_ctypes`, `_curses`, `_dbm` | `_zoneinfo`, `_elementtree` |
+| 4 | `array` (done), `_csv` (done), `_multibytecodec`, the `_codecs_*` CJK modules, `pyexpat` (done) | `zlib`, `_bz2`, `_lzma`, `_zstd`, `_ssl`, `_hashlib`, `_hmac`, `_sqlite3`, `_ctypes`, `_curses`, `_dbm` | `_zoneinfo`, `_elementtree` |
 | 5 | `_lsprof`, `_symtable`, `_tracemalloc`, `faulthandler`, `_suggestions` | | |
 
 ## 6. Infrastructure

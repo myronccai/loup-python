@@ -227,7 +227,7 @@ pub class StartConfig {
         }
         if (this.printVersion > 0) {
             if (this.printVersion >= 2) {
-                print("Python 3.15.2 (loup-python)\n");
+                print("Python 3.15.2 (loup-python) [Loup]\n");
             } else {
                 print("Python 3.15.2\n");
             }

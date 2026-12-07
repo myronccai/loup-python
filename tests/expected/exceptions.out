@@ -49,6 +49,15 @@ TypeError: kw() takes 2 positional arguments but 3 were given
 TypeError: kw() got an unexpected keyword argument 'd'
 TypeError: kw() got multiple values for argument 'a'
 TypeError: kw() missing 1 required keyword-only argument: 'c'
+TypeError: kw_default() got an unexpected keyword argument 'x'
+TypeError: kw_default() got multiple values for argument 'a'
+TypeError: kw_default() takes from 1 to 2 positional arguments but 3 positional arguments (and 1 keyword-only argument) were given
+TypeError: kw_default() takes from 1 to 2 positional arguments but 3 were given
+TypeError: kw_default() got an unexpected keyword argument 'z'
+TypeError: <lambda>() got an unexpected keyword argument 'x'
+TypeError: <lambda>() takes 0 positional arguments but 1 was given
+TypeError: <lambda>() takes 0 positional arguments but 2 were given
+TypeError: <lambda>() got multiple values for argument 'a'
 SyntaxError msg 'm' 42 None None
 SyntaxError filename None 42 None None
 SyntaxError lineno None 42 None None
@@ -77,4 +86,23 @@ OSError filename None 42 None None
 OSError filename2 None 42 None None
 OSError characters_written 'MISSING' 42 'MISSING' 'AttributeError: characters_written'
 sub None
+== the C struct's fields stay out of __dict__
+<DictFault 42: 'x'> | <DictFault 42: 'x'> | <DictFault 42: 'x'> | {'code': 42, 'text': 'x'} {'code': 42, 'text': 'x'}
+{} {} ValueError(1, 2) <ValueError object a
+{'note': 5} ['__suppress_context__', '__traceback__', 'add_note', 'args', 'note', 'with_traceback']
+{'note': 5} ('b',) b
+('b',) {'note': 5, 'args': 9}
+{} {} {} {}
+KeyError('k') FileNotFoundError(2, 'no') 
+DictFault() DictFault() DictFault()
+<list object <int object <__main__.DictFault object 
+{'extra': 1} 2 no f [Errno 2] no: 'f'
+5 {'extra': 1, 'errno': 99} [Errno 5] no: 'f'
+None (2, 'no')
+{} m 1 m (f.py, line 1)
+1 m ('m', ('f.py', 1, 2, 'txt', 1, 5)) {'z': 1}
+{} True
+{} None
+{'__notes__': ['n', 'm']}
+{} 8 (7,)
 --- exit 0

@@ -942,4 +942,5 @@ pub safe func register(m: ExtModule): void {
     mm.function("isclose", ["a", "b", "*", "rel_tol=1e-09", "abs_tol=0.0"], func(c: ExtCall): Value {
         return iscloseFunc(c);
     });
+    mm.useClinicForAll();
 }

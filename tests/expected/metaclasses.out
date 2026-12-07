@@ -55,4 +55,25 @@ fn_prepare FromFunction () {'other': 'booh'}
   ns set b 2
 fn_meta FromFunction LoggingNs ['a', 'b'] {'other': 'booh'}
 function metaclass result LoggingNs
+meta __module__ property: no module
+meta __name__ property: renamed _Renamed
+getfile: <class '__main__._Renamed'> is a built-in class
+isabstract in __init_subclass__ [('_AbstractExample', False, True), ('_ConcreteExample', False, False)] ['foo']
+no __abstractmethods__: __abstractmethods__
+hasattr __abstractmethods__ False none
+type.__or__ int | str str | int NotImplemented
+value class methods <class 'dict'> NotImplemented <class 'int'> NotImplemented None
+metaclass ordering True False True True [<class '__main__.First'>, <class '__main__.Second'>]
+metaclass results ('lt', 'Echo') ('eq', 'Echo') ('eq', 'Echo') False ('gt', 'SubEcho')
+metaclass <= -> TypeError: '<=' not supported between instances of 'EchoMeta' and 'EchoMeta'
+plain classes < -> TypeError: '<' not supported between instances of 'type' and 'type'
+slots are object's True True True True True True
+switched SecondMeta True
+class of type -> TypeError: cannot set '__class__' attribute of immutable type 'object'
+builtin type -> TypeError: cannot set '__class__' attribute of immutable type 'int'
+plain class -> TypeError: __class__ assignment only supported for mutable types or ModuleType subclasses
+not a class -> TypeError: __class__ must be set to a class, not 'int' object
+delete -> TypeError: can't delete __class__ attribute
+getset __mro__ ['MroUser', 'MroBase', 'object'] (<class 'object'>,)
+getattr_static 3 3 42 False True
 --- exit 0

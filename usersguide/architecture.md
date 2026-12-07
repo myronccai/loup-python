@@ -66,9 +66,11 @@ guide explains how the pieces fit and how to extend them.
 | `runtime.loup` | 9,530 | `PyRuntime`: object model, attribute lookup, hashing, equality, ordering, arithmetic, repr/str |
 | `typemethods.loup` | 3,550 | `TypeMethods`: methods of `str`, `list`, `dict`, `set`, `int`, `float`, … and `str.format` |
 | `builtins.loup` | 9,480 | `Builtins`: builtin functions and type constructors, files, the native modules, loading and calling Loup extension modules |
-| `extapi.loup` | 720 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding and conversions) |
+| `extapi.loup` | 870 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding, as a Python function or as Argument Clinic binds, and conversions) |
+| `suggest.loup` | 150 | The "Did you mean" suggestions of error messages (Python/suggestions.c): the closest name by CPython's weighted Levenshtein distance |
 | `ext/registry.loup` | generated | The extension modules built in, from `ext/extensions.txt` by `tools/gen_extensions.py` |
-| `ext/*.loup` | | Extension modules: `loupext_demo` (low-level), `loupext_api` (plain Loup) and its generated glue `glue_loupext_api`, `unicodedata` (low-level) and `json` (`_json`, low-level, after Modules/_json.c) |
+| `ext/*.loup` | | Extension modules: `loupext_demo` (low-level), `loupext_api` (plain Loup) and its generated glue `glue_loupext_api`, `unicodedata` (low-level), `json` (`_json`, low-level, after Modules/_json.c), and `binascii`, `cmath`, `randommod` (`_random`), `sha2` (`_sha2`), `statisticsmod` (`_statistics`), `bisectmod` (`_bisect`) and `heapqmod` (`_heapq`), after CPython's C modules, and `loupxml` (`_loupxml`, `data.xmlparser` for `lib/pyexpat.py`) |
+| `data/xmlparser.loup` | 7,570 | `data.xmlparser`: a pull XML 1.0 and Namespaces parser in pure Loup that reproduces expat 2.11.0 (events, positions, errors, entities, external entities, encodings, limits). It imports nothing from loup-python and is meant for Loup's standard library ([loup-xml.md](../specs/loup-xml.md)) |
 | `interp.loup` | 15,200 | `Interp`: statements, expressions, calls, classes, imports, tracebacks, the VM loop `vmExec` |
 | `monitor.loup` | 300 | `sys.monitoring`'s event numbers and per-tool tables, and which instructions of a code object fire LINE, INSTRUCTION, JUMP and BRANCH events (the hooks are in `interp.loup`, see [Monitoring](#monitoring)) |
 | `tracing.loup` | 220 | Setting a frame's `f_lineno`: CPython's `frame_setlineno` checks (line starts, stack compatibility, the error messages) over a function's code compiled again with its stack's kinds (`compiler.functionStacks`) |
@@ -81,7 +83,7 @@ guide explains how the pieces fit and how to extend them.
 | `mtrand.loup` | 120 | Mersenne Twister for `random` |
 | `posixnative.loup` | 2,380 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, processes, `select`/`poll`/`kqueue`, `fcntl`/`ioctl`, resource limits, sockets and name lookups), and the scratch-file reads and writes of the memory they use (loup-notes.md #26, #30). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
 | `posixextra.loup` | 1,240 | The C library calls behind `pwd`, `grp`, `termios`, `mmap`, `syslog` and the rest of `posix`, reached through `_os.ccall` |
-| `gil.loup` | 380 | The global interpreter lock (a libdispatch semaphore), the OS threads behind Python threads (`pthread_create`) and the semaphores threads wait on |
+| `gil.loup` | 430 | The global interpreter lock (a libdispatch semaphore), the OS threads behind Python threads (`pthread_create`) and the semaphores threads wait on, and how much of a thread's native stack is left (`gilStackLeft`, for `PyRuntime.checkNativeStack`'s "Stack overflow" RecursionError) |
 | `pythread.loup` | 120 | The records of threads (`PyThreadState`: a thread's saved interpreter fields), locks (`PyLock`) and thread-local data (`PyLocalData`) |
 | `threads.loup` | 880 | The native module `_loupthread` behind `lib/_thread.py`: starting and ending threads, switching the interpreter's per-thread fields, locks, thread-local data, imports from several threads, `fork()`'s child |
 | `pylib.loup` | generated | The sources of `lib/`, embedded by `tools/embed_pylib.py` |

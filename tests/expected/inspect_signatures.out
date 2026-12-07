@@ -1,0 +1,31 @@
+len | ($module, obj, /) | (obj, /)
+print | ($module, /, *objects, sep=' ', end='\n', file=None, flush=False) | (*objects, sep=' ', end='\n', file=None, flush=False)
+str.join | ($self, iterable, /) | (self, iterable, /)
+'a'.join | ($self, iterable, /) | (iterable, /)
+int.__pow__ | ($self, value, mod=None, /) | (self, value, mod=None, /)
+(1).__pow__ | ($self, value, mod=None, /) | (value, mod=None, /)
+dict.fromkeys | ($type, iterable, value=None, /) | (iterable, value=None, /)
+list.append | ($self, object, /) | (self, object, /)
+object.__init__ | ($self, /, *args, **kwargs) | (self, /, *args, **kwargs)
+int.__new__ | ($type, *args, **kwargs) | (*args, **kwargs)
+object | () | ()
+classmethod | (function, /) | (function, /)
+staticmethod | (function, /) | (function, /)
+int | None | ValueError: no signature found for builtin type <class 'int'>
+math.copysign | ($module, x, y, /) | (x, y, /)
+time.sleep | ($self, object, /) | (object, /)
+sys.getsizeof | None | ValueError: no signature found for builtin <built-in function getsizeof>
+binascii.hexlify | ($module, /, data, sep=<unrepresentable>, bytes_per_sep=1) | ValueError: <built-in function hexlify> builtin has invalid signature
+Plain | None | ()
+Documented | (x, y=1) | (x, y=1)
+BlankFirst | None | ()
+OwnAttr | None | ()
+SubInt | None | ValueError: no signature found for builtin type <class '__main__.SubInt'>
+Documented doc 'Documented(x, y=1)\n--\n\nA class with a signature in its docstring.'
+type getset () (x, y=1)
+docs 'Return the number of items in a container.' 'max(iterable, *[, default=obj, key=func]) -> value' 'Prints the values to a stream, or to sys.stdout by default.'
+method docs 'Append object to the end of the list.' 'Append object to the end of the list.' 'Return self+value.' 'Create a new dictionary with keys from iterable and values set to value.' 'Return a translation table usable for str.translate().'
+type docs 'int([x]) -> integer' 'The base class of the class hierarchy.\n\nWhen called, it accepts no arguments and returns a new featureless\ninstance that has no instance attributes and cannot be given any.\n' 'The type of the None singleton.' 'Inappropriate argument value (of correct type).' 'range(stop) -> range object'
+module docs 'Return the square root of x.' 'Compute CRC-32 incrementally.' 'Return the current value of the recursion limit.'
+getdoc 'Return the number of items in a container.' 'int([x]) -> integer\n' None None
+--- exit 0

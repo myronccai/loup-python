@@ -224,7 +224,18 @@ as CPython 3.15 does, and its output is checked against CPython 3.15's.
      faulthandler (lib/faulthandler.py) after Modules/faulthandler.c and
      Python/traceback.c's dump functions; _tracemalloc (lib/_tracemalloc.py),
      the API, checks and messages of Python/tracemalloc.c and
-     Modules/_tracemalloc.c.
+     Modules/_tracemalloc.c;
+   - _functools (lib/_functools.py), written in Python after
+     Modules/_functoolsmodule.c; _bisect and _heapq (src/ext/bisectmod.loup
+     and heapqmod.loup), ported from Modules/_bisectmodule.c and
+     Modules/_heapqmodule.c; pyexpat (lib/pyexpat.py) follows the API,
+     checks and messages of Modules/pyexpat.c over loup-python's own XML
+     parser (src/data/xmlparser.loup, written to behave as expat 2.11.0
+     does);
+   - _csv (lib/_csv.py), written in Python after Modules/_csv.c: the
+     Dialect type's checks, the reader's state machine
+     (parse_process_char), the writer's quoting and escaping
+     (join_append_data), their messages and docstrings.
 
    They were rewritten or adapted to the parts of the language and runtime
    loup-python supports:

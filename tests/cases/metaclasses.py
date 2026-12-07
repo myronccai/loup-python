@@ -359,3 +359,186 @@ class FromFunction(metaclass=fn_meta, other="booh"):
 
 
 print("function metaclass result", type(FromFunction).__name__)
+
+
+# A metaclass's data descriptors win over type's own __name__ and
+# __module__ (inspect.getfile of such a class); __abstractmethods__ is the
+# class's own, so a subclass has none until ABCMeta.__new__ sets it.
+import abc as _abc
+import inspect as _inspect
+
+
+class _RenamingMeta(type):
+    @property
+    def __module__(cls):
+        raise AttributeError("no module")
+
+    @property
+    def __name__(cls):
+        return "renamed"
+
+
+class _Renamed(metaclass=_RenamingMeta):
+    pass
+
+
+try:
+    _Renamed.__module__
+except AttributeError as _e:
+    print("meta __module__ property:", _e)
+print("meta __name__ property:", _Renamed.__name__, _Renamed.__qualname__)
+try:
+    _inspect.getfile(_Renamed)
+except TypeError as _e:
+    print("getfile:", _e)
+
+_checks = []
+
+
+class _AbstractChecker(metaclass=_abc.ABCMeta):
+    def __init_subclass__(cls):
+        _checks.append((cls.__name__, hasattr(cls, "__abstractmethods__"), _inspect.isabstract(cls)))
+
+
+class _AbstractExample(_AbstractChecker):
+    @_abc.abstractmethod
+    def foo(self):
+        pass
+
+
+class _ConcreteExample(_AbstractExample):
+    def foo(self):
+        pass
+
+
+print("isabstract in __init_subclass__", _checks, sorted(_AbstractExample.__abstractmethods__))
+try:
+    type("_Plain", (), {}).__abstractmethods__
+except AttributeError as _e:
+    print("no __abstractmethods__:", _e)
+print("hasattr __abstractmethods__", hasattr(int, "__abstractmethods__"), getattr(type, "__abstractmethods__", "none"))
+
+# type.__or__ and __ror__, and object's class methods on builtin values,
+# bound to the value's type.
+print("type.__or__", type.__or__(int, str), type.__ror__(int, str), type.__or__(int, 1))
+print("value class methods", {}.__subclasshook__.__self__, {}.__subclasshook__(int), (1).__init_subclass__.__self__,
+      [].__subclasshook__(list), "s".__init_subclass__())
+
+# Comparing classes calls the metaclass's rich comparison methods (and a
+# subclass metaclass's reflected one first); type's comparison slots are
+# object's, so functools.total_ordering fills in a metaclass's missing
+# ones; a builtin type's methods are the same object on each lookup.
+import functools
+
+
+@functools.total_ordering
+class SortableMeta(type):
+    def __lt__(cls, other):
+        return cls.__name__ < other.__name__
+
+    def __eq__(cls, other):
+        return cls.__name__ == other.__name__
+
+    __hash__ = type.__hash__
+
+
+class Second(metaclass=SortableMeta):
+    pass
+
+
+class First(metaclass=SortableMeta):
+    pass
+
+
+print("metaclass ordering", First < Second, First > Second, First <= Second, Second >= First, sorted([Second, First]))
+
+
+class EchoMeta(type):
+    def __lt__(cls, other):
+        return ("lt", cls.__name__)
+
+    def __eq__(cls, other):
+        return ("eq", cls.__name__)
+
+    __hash__ = type.__hash__
+
+
+class SubEchoMeta(EchoMeta):
+    def __gt__(cls, other):
+        return ("gt", cls.__name__)
+
+
+class Echo(metaclass=EchoMeta):
+    pass
+
+
+class SubEcho(metaclass=SubEchoMeta):
+    pass
+
+
+print("metaclass results", Echo < Echo, Echo == int, int == Echo, Echo != Echo, Echo < SubEcho)
+attempt("metaclass <=", lambda: Echo <= Echo)
+attempt("plain classes <", lambda: int < str)
+print("slots are object's", SortableMeta.__dict__.get("__gt__") is not None, type.__lt__ is object.__lt__,
+      EchoMeta.__le__ is object.__le__, type.__repr__ is type.__repr__, str.join is str.join, int.__add__ is int.__add__)
+
+# A class's metaclass can be replaced by one of the same layout; a class
+# of type, or a builtin type, cannot change it.
+
+
+class FirstMeta(type):
+    pass
+
+
+class SecondMeta(type):
+    pass
+
+
+class Switching(metaclass=FirstMeta):
+    pass
+
+
+Switching.__class__ = SecondMeta
+print("switched", type(Switching).__name__, isinstance(Switching, SecondMeta))
+attempt("class of type", lambda: setattr(Echo.__mro__[-1], "__class__", SecondMeta))
+attempt("builtin type", lambda: setattr(int, "__class__", SecondMeta))
+attempt("plain class", lambda: setattr(type("Plain", (), {}), "__class__", SecondMeta))
+attempt("not a class", lambda: setattr(Switching, "__class__", 5))
+attempt("delete", lambda: delattr(Switching, "__class__"))
+
+# type.__dict__'s getsets read the class's own slots, past a metaclass's
+# properties of the same names, as inspect.getattr_static needs.
+import inspect
+
+
+class MroMeta(type):
+    @property
+    def __mro__(cls):
+        return (object,)
+
+
+class MroBase:
+    found = 3
+
+
+class MroUser(MroBase, metaclass=MroMeta):
+    pass
+
+
+class DictMeta(type):
+    @property
+    def __dict__(cls):
+        cls.ran = True
+        return {}
+
+
+class DictUser(metaclass=DictMeta):
+    ran = False
+
+    def __init__(self):
+        self.value = 42
+
+
+print("getset __mro__", [k.__name__ for k in type.__dict__["__mro__"].__get__(MroUser)], MroUser.__mro__)
+print("getattr_static", inspect.getattr_static(MroUser(), "found"), inspect.getattr_static(MroUser, "found"),
+      inspect.getattr_static(DictUser(), "value"), DictUser.ran, "ran" in type.__dict__["__dict__"].__get__(DictUser))

@@ -309,3 +309,380 @@ hash_calls("set.update(dict)", lambda: set().update(src))
 hash_calls("set ops", lambda: (keys | keys, keys & keys, keys - keys, keys ^ keys))
 hash_calls("difference(dict)", lambda: keys.difference(src))
 hash_calls("issubset", lambda: keys.issubset(keys))
+
+
+# --- operator dispatch
+# A slot wrapper called directly checks its arguments: one, or one or two
+# for __pow__ and __rpow__, and no keywords.
+show("add no args", lambda: (1).__add__())
+show("add two args", lambda: (1.0).__sub__(1, 2))
+show("add keyword", lambda: (1).__add__(x=1))
+show("iadd no args", lambda: [].__iadd__())
+show("pow three args", lambda: (2).__pow__(3, 5, 7))
+show("pow keyword", lambda: (2).__pow__(3, mod=5))
+print("pow with a modulus", (2).__pow__(3, 5), (3).__rpow__(2, 5), (2.0).__pow__(3, None), (2).__pow__(3.0, 5))
+show("float pow modulus", lambda: (2.0).__pow__(3, 5))
+show("complex pow modulus", lambda: (2j).__pow__(3, 5))
+
+
+# pow(b, e, m): int's slot takes subclasses of int; the exponent's slot
+# goes first when its type is a subclass of the base's.
+class PowInt(int):
+    def __repr__(self):
+        return "PowInt(%r)" % int(self)
+
+    def __pow__(self, other, mod=None):
+        return PowInt(pow(int(self), int(other), None if mod is None else int(mod)))
+
+    def __rpow__(self, other, mod=None):
+        return PowInt(pow(int(other), int(self), None if mod is None else int(mod)))
+
+
+print("ternary pow", repr(pow(PowInt(2), 3, 5)), repr(pow(2, PowInt(3), 5)), repr(pow(2, 3, PowInt(5))))
+
+
+# An augmented assignment's error names the augmented operator.
+def augmented(op):
+    x = None
+    try:
+        exec(f"x {op} 2", {"x": x})
+    except TypeError as e:
+        print("augmented", e)
+
+
+for op in ["+=", "**=", "@=", "//=", ">>="]:
+    augmented(op)
+show("int += None", lambda: exec("y = 1\ny += None"))
+
+
+# The right operand goes first when its class is a proper subclass of the
+# left's that overrides the reflected method; never when both are of one
+# class.
+class Left:
+    def __floordiv__(self, other):
+        return "Left.__floordiv__"
+
+    def __rfloordiv__(self, other):
+        return "Left.__rfloordiv__"
+
+
+class Right(Left):
+    def __rfloordiv__(self, other):
+        return "Right.__rfloordiv__"
+
+
+class Plain(Left):
+    pass
+
+
+class Declines:
+    def __floordiv__(self, other):
+        return NotImplemented
+
+    def __rfloordiv__(self, other):
+        return "Declines.__rfloordiv__"
+
+
+print("reflected first", Left() // Right(), Right() // Left(), Left() // Plain())
+show("same class declines", lambda: Declines() // Declines())
+
+
+# A builtin subclass's NotImplemented stands when the right operand cannot
+# reflect the operator through its builtin value.
+class Refuses(int):
+    def __add__(self, other):
+        return NotImplemented
+
+
+class Refuses2(int):
+    def __add__(self, other):
+        return NotImplemented
+
+
+class RefusingList(list):
+    def __add__(self, other):
+        return NotImplemented
+
+
+class ReflectsOnly(list):
+    def __rmul__(self, other):
+        return NotImplemented
+
+
+show("subclass declines, same class", lambda: Refuses(1) + Refuses(2))
+show("subclass declines, other int", lambda: (Refuses(1) + 2, 2 + Refuses(1), Refuses(1) + Refuses2(2)))
+show("list subclass declines", lambda: RefusingList([1]) + RefusingList([2]))
+show("list subclass declines, list", lambda: RefusingList([1]) + [2])
+show("list subclass reflects only", lambda: ReflectsOnly([1]) * 2)
+
+
+# list(x) asks x's length first (PyObject_LengthHint): __len__, else
+# __length_hint__; tuple(x) does not.
+class LenRaises:
+    def __len__(self):
+        raise ValueError("len")
+
+    def __iter__(self):
+        return iter([1])
+
+
+class LenTypeError:
+    def __len__(self):
+        raise TypeError("len")
+
+    def __iter__(self):
+        return iter([1])
+
+    def __length_hint__(self):
+        print("hint asked")
+        return 1
+
+
+class BadHint:
+    def __iter__(self):
+        return iter([1])
+
+    def __length_hint__(self):
+        return "x"
+
+
+class NegativeHint:
+    def __iter__(self):
+        return iter([1])
+
+    def __length_hint__(self):
+        return -1
+
+
+for hinted in (LenRaises, LenTypeError, BadHint, NegativeHint):
+    show("list " + hinted.__name__, lambda: list(hinted()))
+    show("tuple " + hinted.__name__, lambda: tuple(hinted()))
+
+print("== slices whose __index__ changes the sequence")
+# CPython unpacks a slice (its __index__ calls) before it reads a list's or
+# bytearray's length; a list assignment then takes the value's items, and a
+# bytearray assignment of anything but another bytearray unpacks again.
+
+
+class Clearing:
+    def __init__(self, i=0):
+        self.i = i
+
+    def __index__(self):
+        target[:] = []
+        return self.i
+
+
+def clearing_slices():
+    return [slice(Clearing(), None), slice(None, Clearing(2)), slice(0, 2, Clearing(1)), slice(0, 2, Clearing(2)),
+            slice(0, 20, Clearing(1)), slice(0, 20, Clearing(2))]
+
+
+for op in ("get", "set", "set2", "del"):
+    for kind in (list, bytearray):
+        results = []
+        for s in clearing_slices():
+            target = kind(range(10))
+            try:
+                if op == "get":
+                    results.append(target[s])
+                elif op == "set":
+                    target[s] = kind()
+                elif op == "set2":
+                    target[s] = kind([7, 8])
+                else:
+                    del target[s]
+                results.append(target)
+            except ValueError as e:
+                results.append(str(e))
+        print(op, kind.__name__, results)
+
+
+class Counting:
+    calls = 0
+
+    def __index__(self):
+        Counting.calls += 1
+        return 1
+
+
+for value in (b"x", bytearray(b"x"), [1], (1,)):
+    Counting.calls = 0
+    target = bytearray(5)
+    target[Counting():] = value
+    print("bytearray[i:] =", type(value).__name__, Counting.calls, target)
+for kind in (list, bytearray):
+    for s in (slice(None, None, 2), slice(1, 3, 2), slice(None, None, -3)):
+        for value in ([], [7], [7, 8]):
+            target = kind(range(4))
+            try:
+                target[s] = kind(value)
+                print(kind.__name__, s, value, target)
+            except ValueError as e:
+                print(kind.__name__, s, value, "ValueError", e)
+for s in (slice(None, None, 2), slice(None, None, -2), slice(0, 0, 3)):
+    empty = []
+    try:
+        empty[s] = [7]
+    except ValueError as e:
+        print("[]", s, "ValueError", e)
+    print("[]", s, empty, [][s], bytearray()[s])
+
+print("== list searches whose __eq__ changes the list")
+# list.remove, index, count, `in` and ordering read the list's length at
+# each step, as CPython does.
+
+
+class Changing:
+    def __init__(self, result, action):
+        self.result = result
+        self.action = action
+
+    def __eq__(self, other):
+        if self.action == "clear":
+            target.clear()
+        elif self.action == "pop" and len(target) > 0:
+            target.pop()
+        elif self.action == "append" and len(target) < 6:
+            target.append(Changing(False, "none"))
+        return self.result
+
+    __hash__ = None
+
+    def __repr__(self):
+        return "C"
+
+
+for action in ("clear", "pop", "append"):
+    for result in (False, True):
+        row = []
+        for op in ("remove", "index", "count", "in", "eq", "lt", "gt-other"):
+            target = [Changing(result, action), Changing(result, action), 3]
+            probe = object()
+            try:
+                if op == "remove":
+                    value = target.remove(probe)
+                elif op == "index":
+                    value = target.index(probe)
+                elif op == "count":
+                    value = target.count(probe)
+                elif op == "in":
+                    value = probe in target
+                elif op == "eq":
+                    value = target == [1, 2, 3]
+                elif op == "lt":
+                    value = target < [1, 2, 3]
+                else:
+                    value = [1, 2, 3] > target
+                row.append((op, value, list(target)))
+            except (ValueError, TypeError) as e:
+                row.append((op, type(e).__name__ + ": " + str(e), list(target)))
+        print(action, result, row)
+
+print("== indices past 64 bits")
+# IndexError "cannot fit 'int' into an index-sized integer" for sequences
+# (also before tuple's, str's, bytes' and range's "does not support item
+# assignment"), "out of range" for range, and OverflowError for the
+# Py_ssize_t arguments of list.pop and list.insert.
+import array
+import collections
+huge = 2 ** 70
+for label, obj in (("list", [1, 2]), ("tuple", (1, 2)), ("str", "ab"), ("bytes", b"ab"), ("bytearray", bytearray(b"ab")),
+                   ("range", range(5)), ("memoryview", memoryview(b"ab")), ("array", array.array("b", [1])),
+                   ("deque", collections.deque([1]))):
+    row = []
+    for idx in (huge, -huge):
+        try:
+            row.append(obj[idx])
+        except Exception as e:
+            row.append(type(e).__name__ + ": " + str(e))
+        try:
+            obj[idx] = 1
+            row.append("set")
+        except Exception as e:
+            row.append(type(e).__name__ + ": " + str(e))
+        try:
+            del obj[idx]
+            row.append("del")
+        except Exception as e:
+            row.append(type(e).__name__ + ": " + str(e))
+    print(label, row)
+for label, call in (("[1].pop", lambda: [1].pop(huge)), ("[].pop", lambda: [].pop(huge)), ("[].pop('x')", lambda: [].pop("x")),
+                    ("insert", lambda: [1].insert(huge, 0)), ("index", lambda: [1].index(1, huge)),
+                    ("writable memoryview del", lambda: memoryview(bytearray(b"ab")).__delitem__(0))):
+    try:
+        print(label, call())
+    except Exception as e:
+        print(label, type(e).__name__, e)
+
+print("== a builtin base's __hash__ and a reflected __eq__")
+
+
+class HashMixin:
+    def __hash__(self) -> int:
+        return 7
+
+
+class IntFirst(int, HashMixin):
+    pass
+
+
+class MixinFirst(HashMixin, int):
+    pass
+
+
+class StrFirst(str, HashMixin):
+    pass
+
+
+class TupleFirst(tuple, HashMixin):
+    pass
+
+
+class ListFirst(list, HashMixin):
+    pass
+
+
+class PlainList(list):
+    pass
+
+
+class PlainDict(dict):
+    pass
+
+
+class PlainSet(set):
+    pass
+
+
+class PlainByteArray(bytearray):
+    pass
+
+
+print(hash(IntFirst(5)), hash(MixinFirst(5)), hash(StrFirst("a")) == hash("a"), hash(TupleFirst((1,))) == hash((1,)))
+print(5 in {IntFirst(5): 1}, {IntFirst(5)} == {5}, MixinFirst(7) in {7: 1})
+for unhashable in (ListFirst, PlainList, PlainDict, PlainSet, PlainByteArray):
+    try:
+        hash(unhashable())
+    except TypeError as exc:
+        print(exc)
+    try:
+        {unhashable(): 1}
+    except TypeError as exc:
+        print(exc)
+
+
+class EqualsData:
+    def __init__(self, data: object) -> None:
+        self.data = data
+        return
+
+    def __eq__(self, other: object) -> bool:
+        same = self.data == other
+        return same
+
+
+eq_bytes = EqualsData(b"x")
+print(b"x" == eq_bytes, eq_bytes == b"x", [b"x"] == [eq_bytes], {"a": b"x"} == {"a": eq_bytes}, (b"x",) == (eq_bytes,))
+print(b"x" != eq_bytes, b"y" == eq_bytes, bytearray(b"x") == eq_bytes, [bytearray(b"y")] == [eq_bytes])
+print(range(3) == EqualsData(range(3)), [range(3)] == [EqualsData(range(3))], range(3) == EqualsData(range(4)))

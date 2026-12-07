@@ -299,6 +299,9 @@ safe func crcArg(c: ExtCall, v: Value): int {
 ## argument, got 0").
 safe func checkPositional(c: ExtCall, name: string, lo: int, hi: int): void {
     let r = c.rt;
+    if (c.kwCount > 0) {
+        r.typeError(i"binascii.{$ name $}() takes no keyword arguments");
+    }
     let n = c.extra.len();
     if (n < lo) {
         if (lo == hi) {
@@ -1344,10 +1347,10 @@ pub safe func register(m: ExtModule): void {
     mm.function("unhexlify", ["hexstr", "/", "*", "ignorechars=None"], func(c: ExtCall): Value {
         return a2bHex(c, st);
     });
-    mm.function("crc_hqx", ["*args"], func(c: ExtCall): Value {
+    mm.function("crc_hqx", ["*args", "**kwargs"], func(c: ExtCall): Value {
         return crcHqx(c, st);
     });
-    mm.function("crc32", ["*args"], func(c: ExtCall): Value {
+    mm.function("crc32", ["*args", "**kwargs"], func(c: ExtCall): Value {
         return crc32(c, st);
     });
     mm.function("a2b_qp", ["data", "header=False"], func(c: ExtCall): Value {
@@ -1356,4 +1359,5 @@ pub safe func register(m: ExtModule): void {
     mm.function("b2a_qp", ["data", "quotetabs=False", "istext=True", "header=False"], func(c: ExtCall): Value {
         return b2aQp(c, st);
     });
+    mm.useClinicForAll();
 }

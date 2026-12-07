@@ -35,3 +35,24 @@ print("ß".casefold(), "Straße".lower(), "ﬁ".upper(), "İ".lower() == "i̇")
 print(str(123), str([1, "a"]), str({"k": (1,)}), repr({"a": [None, True]}))
 print("abc" * 2 + "d", "x".join("abc"), "".join(reversed("hello")))
 print("%.3s|%5.2s|" % ("abcdef", "xyz"), "%+.1e" % 12345.0, "%g %g %g" % (1e-5, 123456789.0, 0.1))
+
+print("== searches in a window of a long string")
+long_text = ("row,alpha,beta\r\n" * 4000) + "end"
+long_at = 0
+long_lines = 0
+while True:
+    long_hit = long_text.find("\n", long_at, len(long_text))
+    if long_hit < 0:
+        break
+    long_lines += 1
+    long_at = long_hit + 1
+print(long_lines, long_at, long_text.find("end"), long_text.find("end", 5, 300), long_text.find("end", 63990),
+      long_text.index("beta", 1000, 5000), long_text.rfind("row", 0, 40), long_text.count("alpha", 16, 64))
+print(("a" * 300 + "b").find("ab"), ("a" * 255 + "ab" + "a" * 3000).find("ab"), ("a" * 2500 + "xy").find("xy", 3),
+      ("a" * 2500).find("xy", 3), ("é" * 600 + "z").find("z", 100, 601), ("é" * 600 + "z").find("z", 100, 600))
+for window_text in ("abc", ""):
+    for window in ((2, 1), (3, 3), (4, 4), (0, 0), (1, 0), (-1, -2), (3, 2)):
+        print(repr(window_text), window, window_text.startswith("", *window), window_text.endswith("", *window),
+              window_text.find("", *window), window_text.count("", *window),
+              window_text.encode().startswith(b"", *window), window_text.encode().endswith(b"", *window))
+print(long_text.startswith("row"), long_text.startswith(("x", "row,")), long_text.endswith("end"), long_text.startswith("alpha", 4))

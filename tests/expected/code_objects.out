@@ -44,4 +44,37 @@ caught by an unparenthesized except
 caught by a mixed except
 SyntaxError: multiple exception types must be parenthesized when using 'as'
 compiled
+live __dict__ 1 {'through_dict': 1, 'direct': 2} True
+deleted through it False
+replaced 3 {'fresh': 3, 4: 5} False
+subclass DictSub 6
+set __name__ -> __name__ must be set to a string object
+set __qualname__ -> __qualname__ must be set to a string object
+set __dict__ -> __dict__ must be set to a dictionary, not a 'list'
+set __type_params__ -> __type_params__ must be set to a tuple
+del __name__ -> __name__ must be set to a string object
+del __dict__ -> cannot delete __dict__
+del __type_params__ -> __type_params__ must be set to a tuple
+del __code__ -> __code__ must be set to a code object
+del __doc__ -> None
+del __module__ -> None
+del __defaults__ -> None
+del __kwdefaults__ -> None
+update_wrapper generic copied True (T,) Generic. ['__wrapped__', 'attr']
+empty tuple True True True True True True True False True True
+dir True True
+set __class__ function -> __class__ assignment only supported for mutable types or ModuleType subclasses
+del __class__ function -> can't delete __class__ attribute
+set __class__ builtin -> __class__ assignment only supported for mutable types or ModuleType subclasses
+del __class__ builtin -> can't delete __class__ attribute
+set __class__ int -> __class__ assignment only supported for mutable types or ModuleType subclasses
+del __class__ int -> can't delete __class__ attribute
+set __class__ method -> __class__ assignment only supported for mutable types or ModuleType subclasses
+del __class__ method -> can't delete __class__ attribute
+__module__ append -> None
+__module__ from_bytes -> None
+__module__ maketrans -> 'builtins'
+__module__ len -> 'builtins'
+tuple key 1 True 1 1
+tuple hash True 2
 --- exit 0

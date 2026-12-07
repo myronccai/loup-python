@@ -1,0 +1,523 @@
+== module
+expat_2.11.0 (2, 11, 0) UTF-8
+[('sizeof(XML_Char)', 1), ('sizeof(XML_LChar)', 1), ('XML_DTD', 0), ('XML_CONTEXT_BYTES', 1024), ('XML_NS', 0), ('XML_BLAP_MAX_AMP', 100), ('XML_BLAP_ACT_THRES', 8388608), ('XML_GE', 0), ('XML_AT_MAX_AMP', 100), ('XML_AT_ACT_THRES', 67108864)]
+['EXPAT_VERSION', 'ErrorString', 'ExpatError', 'ParserCreate', 'XMLParserType', 'XML_PARAM_ENTITY_PARSING_ALWAYS', 'XML_PARAM_ENTITY_PARSING_NEVER', 'XML_PARAM_ENTITY_PARSING_UNLESS_STANDALONE', 'error', 'errors', 'features', 'model', 'native_encoding', 'version_info']
+True True
+xml.parsers.expat ExpatError (<class 'Exception'>, <class 'BaseException'>, <class 'object'>)
+xmlparser pyexpat XML parser
+pyexpat.errors Constants used to describe error conditions. pyexpat.model Constants used to interpret content model information.
+True True
+syntax error parser not started 44
+7 limit on input amplification factor (from DTD and entities) breached
+[('XML_CQUANT_NONE', 0), ('XML_CQUANT_OPT', 1), ('XML_CQUANT_PLUS', 3), ('XML_CQUANT_REP', 2), ('XML_CTYPE_ANY', 2), ('XML_CTYPE_CHOICE', 5), ('XML_CTYPE_EMPTY', 1), ('XML_CTYPE_MIXED', 3), ('XML_CTYPE_NAME', 4), ('XML_CTYPE_SEQ', 6)]
+0 1 2
+ErrorString(0) -> None
+ErrorString(1) -> 'out of memory'
+ErrorString(4) -> 'not well-formed (invalid token)'
+ErrorString(35) -> 'parsing aborted'
+ErrorString(44) -> 'parser not started'
+ErrorString(45) -> None
+ErrorString(-1) -> None
+ErrorString(4294967298) -> 'syntax error'
+ErrorString('x') -> TypeError 'str' object cannot be interpreted as an integer  
+ErrorString(2**70) -> OverflowError Python int too large to convert to C long  
+== ParserCreate
+encoding=1 -> TypeError ParserCreate() argument 'encoding' must be str or None, not int  
+namespace_separator=42 -> TypeError ParserCreate() argument 'namespace_separator' must be str or None, not int  
+namespace_separator='ab' -> ValueError namespace_separator must be at most one character, omitted, or None  
+namespace_separator='\xe9' -> ValueError namespace_separator must be at most one character, omitted, or None  
+intern=1 -> TypeError intern must be a dictionary  
+xmlparser() -> TypeError cannot create 'pyexpat.xmlparser' instances  
+dir ['AttlistDeclHandler', 'CharacterDataHandler', 'CommentHandler', 'CurrentByteIndex', 'CurrentColumnNumber', 'CurrentLineNumber', 'DefaultHandler', 'DefaultHandlerExpand', 'ElementDeclHandler', 'EndCdataSectionHandler', 'EndDoctypeDeclHandler', 'EndElementHandler', 'EndNamespaceDeclHandler', 'EntityDeclHandler', 'ErrorByteIndex', 'ErrorCode', 'ErrorColumnNumber', 'ErrorLineNumber', 'ExternalEntityParserCreate', 'ExternalEntityRefHandler', 'GetBase', 'GetInputContext', 'GetReparseDeferralEnabled', 'NotStandaloneHandler', 'NotationDeclHandler', 'Parse', 'ParseFile', 'ProcessingInstructionHandler', 'SetAllocTrackerActivationThreshold', 'SetAllocTrackerMaximumAmplification', 'SetBase', 'SetBillionLaughsAttackProtectionActivationThreshold', 'SetBillionLaughsAttackProtectionMaximumAmplification', 'SetParamEntityParsing', 'SetReparseDeferralEnabled', 'SkippedEntityHandler', 'StartCdataSectionHandler', 'StartDoctypeDeclHandler', 'StartElementHandler', 'StartNamespaceDeclHandler', 'UnparsedEntityDeclHandler', 'UseForeignDTD', 'XmlDeclHandler', 'buffer_size', 'buffer_text', 'buffer_used', 'intern', 'namespace_prefixes', 'ordered_attributes', 'specified_attributes']
+subclass -> type 'pyexpat.xmlparser' is not an acceptable base type
+[8192, False, 0, False, False, False, {}]
+[0, 1, 0, -1, 1, 0, -1]
+None None None None True
+None
+== attributes
+del StartElementHandler -> RuntimeError Cannot delete attribute
+del buffer_text -> RuntimeError Cannot delete attribute
+del buffer_size -> RuntimeError Cannot delete attribute
+del CurrentLineNumber -> AttributeError attribute 'CurrentLineNumber' of 'pyexpat.xmlparser' objects is not writable
+del ErrorCode -> AttributeError attribute 'ErrorCode' of 'pyexpat.xmlparser' objects is not writable
+del intern -> AttributeError readonly attribute
+del buffer_used -> AttributeError attribute 'buffer_used' of 'pyexpat.xmlparser' objects is not writable
+del foo -> AttributeError 'pyexpat.xmlparser' object has no attribute 'foo' and no __dict__ for setting new attributes
+set buffer_used -> AttributeError attribute 'buffer_used' of 'pyexpat.xmlparser' objects is not writable
+set ErrorCode -> AttributeError attribute 'ErrorCode' of 'pyexpat.xmlparser' objects is not writable
+set intern -> AttributeError readonly attribute
+set foo -> AttributeError 'pyexpat.xmlparser' object has no attribute 'foo' and no __dict__ for setting new attributes
+get foo -> 'pyexpat.xmlparser' object has no attribute 'foo'
+buffer_size -1 -> ValueError buffer_size must be greater than zero
+buffer_size 0 -> ValueError buffer_size must be greater than zero
+buffer_size 2147483648 -> ValueError buffer_size must not be greater than 2147483647
+buffer_size 512.0 -> TypeError buffer_size must be an integer
+buffer_size 'x' -> TypeError buffer_size must be an integer
+buffer_size 1180591620717411303424 -> OverflowError Python int too large to convert to C long
+buffer_size True -> 1 True
+same size False
+True False True
+== basic
+  xmldecl '1.0' 'utf-8' 0 @1:0:0
+  startdoctype 'doc' None None 1 @2:14:69
+  elementdecl 'doc' (5, 2, None, ((4, 0, 'a', ()), (4, 0, 'b', ()))) @3:20:91
+  elementdecl 'a' (3, 2, None, ((4, 0, 'b', ()),)) @4:24:119
+  elementdecl 'b' (1, 0, None, ()) @5:14:137
+  attlist ('a', 'x', 'CDATA', 'dflt', 0) @6:22:166
+  attlist ('a', 'y', '(p|q)', None, 1) @6:37:181
+  attlist ('a', 'z', 'ID', None, 0) @6:52:196
+  entitydecl ('e', 0, 'ent &amp; ity', None, None, None, None) @7:13:219
+  entitydecl ('ext', 0, None, None, 'ext.xml', None, None) @8:31:267
+  unparsed ('unp', None, 'pic.gif', None, 'gif') @9:38:307
+  notation ('gif', None, None, '-//gif//EN') @10:36:348
+  pi pi 'in dtd' @11:2:352
+  enddoctype @12:1:367
+  start doc {} @13:0:369
+  chars '\n' @13:5:374
+  chars '  ' @14:0:375
+  comment ' comment ' @14:2:377
+  chars '\n' @14:18:393
+  chars '  ' @15:0:394
+  start a {'y': 'p', 'x': 'dflt'} @15:2:396
+  chars 'text ' @15:11:405
+  chars 'ent ' @15:16:410
+  chars '&' @15:16:410
+  chars ' ity' @15:16:410
+  chars ' ' @15:19:413
+  chars 'A' @15:20:414
+  chars 'B' @15:25:419
+  startcdata @15:31:425
+  chars '<raw> & stuff' @15:40:434
+  endcdata @15:53:447
+  start b {} @15:56:450
+  end b @15:60:454
+  end a @15:60:454
+  chars '\n' @15:64:458
+  chars '  ' @16:0:459
+  pi target 'data here' @16:2:461
+  chars '\n' @16:22:481
+  chars '  ' @17:0:482
+  error undefined entity: line 17, column 7 code=11 line=17 offset=7 byte=489
+-- in pieces
+  xmldecl '1.0' 'utf-8' 0 @1:0:0
+  startdoctype 'doc' None None 1 @2:14:69
+  elementdecl 'doc' (5, 2, None, ((4, 0, 'a', ()), (4, 0, 'b', ()))) @3:20:91
+  elementdecl 'a' (3, 2, None, ((4, 0, 'b', ()),)) @4:24:119
+  elementdecl 'b' (1, 0, None, ()) @5:14:137
+  attlist ('a', 'x', 'CDATA', 'dflt', 0) @6:22:166
+  attlist ('a', 'y', '(p|q)', None, 1) @6:37:181
+  attlist ('a', 'z', 'ID', None, 0) @6:52:196
+  entitydecl ('e', 0, 'ent &amp; ity', None, None, None, None) @7:13:219
+  entitydecl ('ext', 0, None, None, 'ext.xml', None, None) @8:31:267
+  unparsed ('unp', None, 'pic.gif', None, 'gif') @9:38:307
+  notation ('gif', None, None, '-//gif//EN') @10:36:348
+  pi pi 'in dtd' @11:2:352
+  enddoctype @12:1:367
+  start doc {} @13:0:369
+  chars '\n' @13:5:374
+  chars '  ' @14:0:375
+  comment ' comment ' @14:2:377
+  chars '\n' @14:18:393
+  chars '  ' @15:0:394
+  start a {'y': 'p', 'x': 'dflt'} @15:2:396
+  chars 't' @15:11:405
+  chars 'ext ' @15:12:406
+  chars 'ent ' @15:16:410
+  chars '&' @15:16:410
+  chars ' ity' @15:16:410
+  chars ' ' @15:19:413
+  chars 'A' @15:20:414
+  chars 'B' @15:25:419
+  startcdata @15:31:425
+  chars '<raw> &' @15:40:434
+  chars ' stuff' @15:47:441
+  endcdata @15:53:447
+  start b {} @15:56:450
+  end b @15:60:454
+  end a @15:60:454
+  chars '\n' @15:64:458
+  chars '  ' @16:0:459
+  pi target 'data here' @16:2:461
+  chars '\n' @16:22:481
+  chars ' ' @17:0:482
+  chars ' ' @17:1:483
+  error undefined entity: line 17, column 7 code=11 line=17 offset=7 byte=489
+-- str input
+  start r {'a': 'é'} @1:0:0
+  chars '€😀' @1:9:10
+  end r @1:11:17
+== ordered and specified attributes
+startdoctype 'r' None None 1 @1:12:12
+attlist ('r', 'd', 'CDATA', 'D', 0) @1:33:33
+attlist ('r', 'e', 'CDATA', 'E', 0) @1:45:45
+enddoctype @1:50:50
+start r ['e', '1', 'b', '2', 'a', '3'] @1:51:51
+end r @1:73:73
+startdoctype 'r' None None 1 @1:12:12
+attlist ('r', 'd', 'CDATA', 'D', 0) @1:33:33
+attlist ('r', 'e', 'CDATA', 'E', 0) @1:45:45
+enddoctype @1:50:50
+start r ['e', '1', 'b', '2', 'a', '3', 'd', 'D'] @1:51:51
+end r @1:73:73
+startdoctype 'r' None None 1 @1:12:12
+attlist ('r', 'd', 'CDATA', 'D', 0) @1:33:33
+attlist ('r', 'e', 'CDATA', 'E', 0) @1:45:45
+enddoctype @1:50:50
+start r {'e': '1', 'b': '2', 'a': '3', 'd': 'D'} @1:51:51
+end r @1:73:73
+== namespaces
+  startns None 'http://d' @1:0:0
+  startns 'p' 'http://p' @1:0:0
+  start http://d!a {} @1:0:0
+  start http://p!b {'http://p!x': '1', 'y': '2'} @1:39:39
+  startns None None @1:58:58
+  start c {} @1:58:58
+  end c @1:71:71
+  endns None @1:71:71
+  end http://p!b @1:71:71
+  end http://d!a @1:77:77
+  endns 'p' @1:77:77
+  endns None @1:77:77
+startns None 'http://d' @1:0:0
+startns 'p' 'http://p' @1:0:0
+start http://d a {} @1:0:0
+start http://p b p {'http://p x p': '1', 'y': '2'} @1:39:39
+startns None None @1:58:58
+start c {} @1:58:58
+end c @1:71:71
+endns None @1:71:71
+end http://p b p @1:71:71
+end http://d a @1:77:77
+endns 'p' @1:77:77
+endns None @1:77:77
+  startns None 'http://d' @1:0:0
+  startns 'p' 'http://p' @1:0:0
+  start http://da {} @1:0:0
+  start http://pb {'http://px': '1', 'y': '2'} @1:39:39
+  startns None None @1:58:58
+  start c {} @1:58:58
+  end c @1:71:71
+  endns None @1:71:71
+  end http://pb @1:71:71
+  end http://da @1:77:77
+  endns 'p' @1:77:77
+  endns None @1:77:77
+  error unbound prefix: line 1, column 0 code=27 line=1 offset=0 byte=0
+  error reserved prefix (xml) must not be undeclared or bound to another namespace name: line 1, column 0 code=38 line=1 offset=0 byte=0
+== errors
+  error no element found: line 1, column 0 code=3 line=1 offset=0 byte=0
+  start a {} @1:0:0
+  error no element found: line 1, column 3 code=3 line=1 offset=3 byte=3
+  start a {} @1:0:0
+  error mismatched tag: line 1, column 5 code=7 line=1 offset=5 byte=5
+  error duplicate attribute: line 1, column 9 code=8 line=1 offset=9 byte=9
+  start a {} @1:0:0
+  error undefined entity: line 1, column 3 code=11 line=1 offset=3 byte=3
+  start a {} @1:0:0
+  end a @1:4:4
+  error junk after document element: line 1, column 4 code=9 line=1 offset=4 byte=4
+  start a {} @1:0:0
+  error not well-formed (invalid token): line 1, column 3 code=4 line=1 offset=3 byte=3
+  error XML declaration not well-formed: line 1, column 15 code=30 line=1 offset=15 byte=15
+  start a {} @1:0:0
+  error not well-formed (invalid token): line 1, column 3 code=4 line=1 offset=3 byte=3
+  start a {} @1:0:0
+  chars '\n' @1:3:3
+  chars '\n' @2:0:4
+  chars '  ' @3:0:5
+  start b {} @3:2:7
+  error reference to invalid character number: line 3, column 5 code=14 line=3 offset=5 byte=10
+  start a {} @1:0:0
+  chars 'é' @1:3:3
+  error mismatched tag: line 1, column 6 code=7 line=1 offset=6 byte=7
+first -> ExpatError mismatched tag: line 1, column 5 7 
+again -> ExpatError mismatched tag: line 1, column 5 7 
+7 1 5 5
+done -> 1
+after done -> ExpatError parsing finished: line 1, column 4 36 
+bad data -> TypeError a bytes-like object is required, not 'int'  
+surrogate -> UnicodeEncodeError 'utf-8' codec can't encode character '\ud800' in position 0: surrogates not allowed  
+bytearray -> 1
+memoryview -> 1
+== incremental
+-- fed b'<ro': line 1 col 0 byte 0
+-- fed b'ot a': line 1 col 0 byte 0
+start root {'a': '1'} @1:0:0
+chars 'hel' @1:12:12
+-- fed b"='1'>hel": line 1 col 15 byte 15
+chars 'lo' @1:15:15
+-- fed b'lo</r': line 1 col 17 byte 17
+end root @1:17:17
+-- fed b'oot>': line 1 col 24 byte 24
+== buffer_text
+  ['start a used=0', "chars 'one & two' used=0", 'comment', "chars 'three\\nfour' used=0", 'start b used=0', 'end b', "chars 'five' used=0", 'end a'] True
+  ['start a used=0', "chars 'on' used=0", "chars 'e ' used=0", "chars '& tw' used=0", "chars 'o' used=0", 'comment', "chars 't' used=0", "chars 'hree\\n' used=0", "chars 'four' used=0", 'start b used=0', 'end b', "chars 'fi' used=0", "chars 've' used=0", 'end a'] True
+  ['start a used=0', "chars 'abcdefghij' used=0", "chars '&' used=0", "chars 'klmnop' used=0", 'end a'] True
+  ['start a used=0', "chars 'abc&' used=0", "chars 'defgh<' used=0", "chars 'ij' used=0", 'end a'] True
+  ['start a used=0', "chars 'abc&' used=0", "chars 'defgh' used=0", "chars '<' used=0", "chars 'ij' used=0", 'start b used=0', 'end b', "chars 'x' used=0", 'end a'] False
+  ['start a used=0', "chars 'abc&' used=0", 'start b used=0', 'end b', 'end a'] True
+  ['start a used=0', "chars 'éééé' used=0", 'end a'] True
+ flushed at end of Parse: ['partial'] 0
+  ['partial', ' more']
+== intern
+{'e': 'e', None: None, 'b': 'b', 'a': 'a', 'r': 'r'}
+[('R?', {'x': '1'})] {'r': 'R?', 'x': 'x'} True
+None
+== default handlers
+DefaultHandler ['<!DOCTYPE', ' ', 'r', ' ', '[', '<!ENTITY', ' ', 'e', ' ', "'E<i/>'", '>', ']', '>', '<start r>', 'x', '&e;', '&amp;', '<?p d?>', '<!--c-->', '</r>']
+DefaultHandlerExpand ['<!DOCTYPE', ' ', 'r', ' ', '[', '<!ENTITY', ' ', 'e', ' ', "'E<i/>'", '>', ']', '>', '<start r>', 'x', 'E', '<start i>', '&amp;', '<?p d?>', '<!--c-->', '</r>']
+[('x', '<r>'), ('x', 'a'), ('x', '</r>')] True None
+== handler changes inside handlers
+['start a', "chars 'x'", 'start b', "default '</b>'", "default '</a>'"]
+== handler exceptions
+  StartElementHandler 2 KeyError 35 1 7 7 None None
+    then ExpatError parsing finished: line 1, column 7
+  CharacterDataHandler 1 KeyError 35 1 8 8 None None
+    then ExpatError parsing finished: line 1, column 8
+  CharacterDataHandler 2 KeyError 35 1 11 11 None None
+    then ExpatError parsing finished: line 1, column 11
+  CharacterDataHandler 1 KeyError 36 1 21 21 None None
+    then ExpatError parsing finished: line 1, column 21
+  CharacterDataHandler 1 KeyError 0 1 21 21 None None
+    then ExpatError parsing finished: line 1, column 21
+  StartElementHandler 2 KeyError 35 1 40 40 None None
+    then ExpatError parsing finished: line 1, column 40
+  StartElementHandler 3 KeyError 35 1 40 40 None None
+    then ExpatError parsing finished: line 1, column 40
+  EntityDeclHandler 1 KeyError 35 1 24 24 None None
+    then ExpatError parsing finished: line 1, column 24
+  StartDoctypeDeclHandler 1 KeyError 35 1 12 12 None None
+    then ExpatError parsing finished: line 1, column 12
+  EndDoctypeDeclHandler 1 KeyError 35 1 29 29 None None
+    then ExpatError parsing finished: line 1, column 29
+  CommentHandler 1 KeyError 35 2 8 13 None None
+    then ExpatError parsing finished: line 2, column 8
+  StartCdataSectionHandler 1 KeyError 35 1 14 14 None None
+    then ExpatError parsing finished: line 1, column 14
+  StartCdataSectionHandler 1 KeyError 35 1 12 12 None None
+    then ExpatError parsing finished: line 1, column 12
+  EndCdataSectionHandler 1 KeyError 35 1 14 14 None None
+    then ExpatError parsing finished: line 1, column 14
+  XmlDeclHandler 1 KeyError 35 1 0 0 None None
+    then ExpatError parsing finished: line 1, column 0
+  DefaultHandler 3 KeyError 35 1 8 8 None None
+    then ExpatError parsing finished: line 1, column 8
+  EndElementHandler 1 KeyError 35 1 8 8 None None
+    then ExpatError parsing finished: line 1, column 8
+  NotStandaloneHandler 1 KeyError 22 1 56 56 None None
+    then ExpatError parsing finished: line 1, column 56
+  ExternalEntityRefHandler 1 KeyError 21 1 40 40 None None
+    then ExpatError parsing finished: line 1, column 40
+== handler results
+  0 ExpatError document is not standalone: line 1, column 56 None 22 56 True
+  start called
+  1 ok
+  start called
+  -1 ok
+  1099511627776 ExpatError document is not standalone: line 1, column 56 None 22 56 True
+  None TypeError 'NoneType' object cannot be interpreted as an integer ["invalid 'NotStandalone' event handler return value"] 0 64 True
+  'x' TypeError 'str' object cannot be interpreted as an integer ["invalid 'NotStandalone' event handler return value"] 0 64 True
+  1.5 TypeError 'float' object cannot be interpreted as an integer ["invalid 'NotStandalone' event handler return value"] 0 64 True
+  18446744073709551616 OverflowError Python int too large to convert to C long ["invalid 'NotStandalone' event handler return value"] 0 64 True
+  start called
+  True ok
+  0 ExpatError error in processing external entity reference: line 1, column 62 21 62
+  None TypeError 'NoneType' object cannot be interpreted as an integer 21 65
+  1099511627776 ExpatError error in processing external entity reference: line 1, column 62 21 62
+  drained TypeError 7 65
+== reentrancy and input context
+[b'<root>\n<a>\n', 'cannot call Parse() from within a handler', 'cannot call ParseFile() from within a handler', b'<a>\n', 'cannot call Parse() from within a handler', 'cannot call ParseFile() from within a handler', b'<b/></a>\n</root>', 'cannot call Parse() from within a handler', 'cannot call ParseFile() from within a handler'] None
+== ParseFile
+1 7 ['end b @1:5007:5007', 'end a @1:5007:5007']
+no read -> TypeError argument must have 'read' attribute  
+str read -> TypeError read() did not return a bytes object (type=str)  
+big read -> ValueError read() returned too much data: 2048 bytes requested, 2049 returned  
+counting -> 1
+[2048, 2048]
+bad file -> ExpatError mismatched tag: line 1, column 5 7 
+finished -> ExpatError mismatched tag: line 1, column 5 7 
+after done -> ExpatError parsing finished: line 1, column 4 36 
+[]
+== encodings
+  xmldecl '1.0' 'iso-8859-1' -1 @1:0:0
+  start a {} @1:43:43
+  chars 'é' @1:46:46
+  end a @1:47:47
+  xmldecl '1.0' 'cp1252' -1 @1:0:0
+  start a {} @1:39:39
+  chars '€é' @1:42:42
+  end a @1:44:44
+  xmldecl '1.0' 'koi8-r' -1 @1:0:0
+  start a {'x': 'а'} @1:39:39
+  chars 'а' @1:48:48
+  end a @1:49:49
+  xmldecl '1.0' 'no-such-codec' -1 @1:0:0
+  raised LookupError unknown encoding: no-such-codec code=18 byte=30
+  xmldecl '1.0' 'utf-32' -1 @1:0:0
+  raised ValueError multi-byte encodings are not supported code=18 byte=30
+  start a {} @1:0:0
+  chars 'é' @1:3:3
+  end a @1:4:4
+  start a {} @1:0:0
+  chars 'а' @1:3:3
+  end a @1:4:4
+  start a {} @1:1:2
+  chars 'é' @1:4:8
+  end a @1:5:10
+  start a {} @1:1:2
+  end a @1:5:10
+== external entities
+startdoctype 'a' 'dtd' None 1 @1:25:25
+entitydecl ('e1', 0, None, 'base/', 'e1', None, None) @1:49:49
+entitydecl ('e2', 0, None, 'base/', 'e2', None, None) @1:73:73
+entitydecl ('bad', 0, None, 'base/', 'bad', None, None) @1:99:99
+extref None 'base/' 'dtd' None @1:101
+child None False True
+entitydecl ('fromdtd', 0, 'from the dtd', None, None, None, None) @1:101:101
+attlist ('a', 'x', 'CDATA', 'xd', 0) @1:101:101
+enddoctype @1:101:101
+start a {'x': 'xd'} @1:102:102
+extref 'e1' 'base/' 'e1' None @1:105
+child None False True
+start b {} @1:105:105
+chars 'one' @1:105:105
+end b @1:105:105
+extref 'e2' 'base/' 'e2' None @1:109
+child None False True
+xmldecl None 'utf-8' -1 @1:109:109
+chars 'two' @1:109:109
+start c {} @1:109:109
+end c @1:109:109
+extref 'bad' 'base/' 'bad' None @1:113
+child None False True
+start b {} @1:113:113
+child error asynchronous entity: line 1, column 3
+chars 'from the dtd' @1:118:118
+end a @1:127:127
+startdoctype 'a' None None 1 @1:12:12
+entitydecl ('e', 0, None, None, 'e', None, None) @1:34:34
+enddoctype @1:36:36
+startns None 'urn:d' @1:37:37
+startns 'p' 'urn:p' @1:37:37
+start urn:d|a {} @1:37:37
+start urn:p|b {} @1:70:70
+context ['=urn:d', 'e', 'p=urn:p', 'xml=http://www.w3.org/XML/1998/namespace']
+startns 'x' 'urn:x' @1:75:75
+start urn:x|y {} @1:75:75
+start urn:d|z {} @1:75:75
+end urn:d|z @1:75:75
+end urn:x|y @1:75:75
+endns 'x' @1:75:75
+end urn:p|b @1:78:78
+end urn:d|a @1:84:84
+endns 'p' @1:84:84
+endns None @1:84:84
+eepc 1 -> TypeError ExternalEntityParserCreate() argument 1 must be str or None, not int  
+eepc enc -> TypeError ExternalEntityParserCreate() argument 2 must be str, not int  
+eepc none enc -> TypeError ExternalEntityParserCreate() argument 2 must be str, not None  
+sub threshold -> ExpatError parser must be a root parser 41 
+sub factor -> ExpatError parser must be a root parser 41 
+sub low factor -> ExpatError 'max_factor' must be at least 1.0 41 
+sub alloc -> ExpatError parser must be a root parser 41 
+== foreign DTD and parameter entities
+SetParamEntityParsing(0) -> 1
+SetParamEntityParsing(1) -> 1
+SetParamEntityParsing(2) -> 1
+SetParamEntityParsing(-1) -> 1
+SetParamEntityParsing(1.5) -> TypeError 'float' object cannot be interpreted as an integer  
+SetParamEntityParsing(9223372036854775808) -> OverflowError Python int too large to convert to C int  
+extref None None None None
+entitydecl ('greeting', 0, 'hello', None, None, None, None) @1:0:0
+start a {} @1:0:0
+chars 'hello' @1:3:3
+end a @1:13:13
+UseForeignDTD late -> None
+UseForeignDTD parsing -> ExpatError cannot change setting once parsing has begun: line 1, column 3 26 
+SetParamEntityParsing parsing -> 0
+False
+== limits
+threshold None -> TypeError 'NoneType' object cannot be interpreted as an integer  
+threshold 'x' -> TypeError 'str' object cannot be interpreted as an integer  
+threshold 1.0 -> TypeError 'float' object cannot be interpreted as an integer  
+threshold -1 -> ValueError Cannot convert negative int  
+threshold 18446744073709551616 -> OverflowError Python int too large for C unsigned long long  
+threshold 0 -> None
+threshold 1000000 -> None
+factor None -> TypeError must be real number, not NoneType  
+factor 'x' -> TypeError must be real number, not str  
+factor nan -> ExpatError 'max_factor' must be at least 1.0 41 
+factor 0.5 -> ExpatError 'max_factor' must be at least 1.0 41 
+factor 1 -> None
+factor 10000.0 -> None
+factor inf -> None
+alloc threshold None -> TypeError 'NoneType' object cannot be interpreted as an integer  
+alloc threshold -1 -> ValueError Cannot convert negative int  
+alloc threshold 18446744073709551616 -> OverflowError Python int too large for C unsigned long long  
+alloc threshold 0 -> None
+alloc factor 'x' -> TypeError must be real number, not str  
+alloc factor 0.99 -> ExpatError 'max_factor' must be at least 1.0 41 
+alloc factor 100.0 -> None
+laughs 3 1.0 43 limit on input amplification factor (from DTD and entities) breached
+laughs 100000 1.0 ok
+laughs 0 10000.0 ok
+alloc 3 1.0 1 out of memory
+alloc 100000 1.0 ok
+alloc 0 10000.0 ok
+== external parameter entities in entity values
+  one read False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", "entitydecl e 'before  after'", "entitydecl f 'later'", "chars 'before  after'", "chars 'later'", 'skipped g']
+  one ignore False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", "entitydecl e 'before  after'", "chars 'before  after'", 'skipped f', 'skipped g']
+  one refuse False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", 'error error in processing external entity reference: line 1, column 43 28']
+  two read False ["extref None 'doc.dtd'", 'entitydecl x1 None', 'entitydecl x2 None', "extref None 'a.ent'", "entitydecl g '1G'", "extref None 'b.ent'", "entitydecl e '23'", "entitydecl f 'later'", "chars '23'", "chars 'later'", "chars '1G'"]
+  two ignore False ["extref None 'doc.dtd'", 'entitydecl x1 None', 'entitydecl x2 None', "extref None 'a.ent'", "extref None 'b.ent'", "entitydecl e '123'", "chars '123'", 'skipped f', 'skipped g']
+  two refuse False ["extref None 'doc.dtd'", 'entitydecl x1 None', 'entitydecl x2 None', "extref None 'a.ent'", 'error error in processing external entity reference: line 1, column 69 28']
+  nested read False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", "entitydecl in 'ij'", "entitydecl e 'aijb'", "entitydecl f 'later'", "chars 'aijb'", "chars 'later'", 'skipped g']
+  nested ignore False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", "entitydecl in 'ij'", 'skipped e', 'skipped f', 'skipped g']
+  nested refuse False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", 'error error in processing external entity reference: line 1, column 46 28']
+  self read False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'self.ent'", 'child error recursive entity reference: line 1, column 14', "entitydecl e 'w'", "chars 'w'", 'skipped f', 'skipped g']
+  self ignore False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'self.ent'", "entitydecl e 'vw'", "chars 'vw'", 'skipped f', 'skipped g']
+  self refuse False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'self.ent'", 'error error in processing external entity reference: line 1, column 44 28']
+  undef read False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", "entitydecl e 'vwz'", "chars 'vwz'", 'skipped f', 'skipped g']
+  undef ignore False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", "entitydecl e 'vwz'", "chars 'vwz'", 'skipped f', 'skipped g']
+  undef refuse False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", 'error error in processing external entity reference: line 1, column 43 28']
+  error read False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", 'error reference to invalid character number: line 1, column 51 28']
+  error ignore False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", 'error reference to invalid character number: line 1, column 51 28']
+  error refuse False ["extref None 'doc.dtd'", 'entitydecl ext None', "extref None 'val.ent'", 'error error in processing external entity reference: line 1, column 43 28']
+  two read True ['default "\'doc.dtd\'"', "extref None 'doc.dtd'", 'default "\'a.ent\'"', 'default "\'b.ent\'"', "extref None 'a.ent'", 'default "\'G\'"', "extref None 'b.ent'", 'default "\'1%x1;2%x2;3\'"', 'default "\'later\'"', 'skipped e', 'skipped f', 'skipped g']
+  one ignore True ['default "\'doc.dtd\'"', "extref None 'doc.dtd'", 'default "\'val.ent\'"', "extref None 'val.ent'", 'default "\'before %ext; after\'"', 'default "\'later\'"', 'skipped e', 'skipped f', 'skipped g']
+  undef2 read False ["extref None 'doc.dtd'", "entitydecl e 'vz'", "chars 'vz'", 'skipped f', 'skipped g']
+  undef2 read False ["extref None 'doc.dtd'", "entitydecl i 'ij'", 'skipped e', 'skipped f', 'skipped g']
+== parameter entities read into an entity value
+  decls 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', 'entitydecl v "[<!ENTITY fromq \'q\'>]"', "entitydecl w 'later'", "chars '['", 'error not well-formed (invalid token): line 1, column 26']
+  refs 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', "xmldecl ('1.0', 'utf-8', -1)", 'child error not well-formed (invalid token): line 1, column 0', "entitydecl v '[]'", "entitydecl w 'later'", "chars '['", "chars ']'", "chars 'later'"]
+  bom 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', "entitydecl v '[B]'", "entitydecl w 'later'", "chars '[B'", "chars ']'", "chars 'later'"]
+  utf16 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', "entitydecl v '[Ué]'", "entitydecl w 'later'", "chars '[Ué'", "chars ']'", "chars 'later'"]
+  tag 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', 'child error not well-formed (invalid token): line 1, column 0', "entitydecl v '[]'", "entitydecl w 'later'", "chars '['", "chars ']'", "chars 'later'"]
+  bad 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', 'child error not well-formed (invalid token): line 1, column 0', "entitydecl v '[]'", "entitydecl w 'later'", "chars '['", "chars ']'", "chars 'later'"]
+  undef 0 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', "entitydecl v '[a]'", "chars '[a'", "chars ']'"]
+  refs 1 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', "xmldecl ('1.0', 'utf-8', -1)", 'child error not well-formed (invalid token): line 1, column 0', "entitydecl v '[]'", "entitydecl w 'later'", "chars '['", "chars ']'", "chars 'later'"]
+  utf16 1 ['extref d @22', "entitydecl pe 'PE'", 'extref t @54', "entitydecl v '[Ué]'", "entitydecl w 'later'", "chars '[Ué'", "chars ']'", "chars 'later'"]
+== handlers changed while buffered text is flushed
+  StartElementHandler clear ["old ('r', {'a': '1'})", "chars 'tttzt'", "chars 'ttt'"]
+  StartElementHandler replace ["old ('r', {'a': '1'})", "chars 'tttzt'", "new ('s', {})", "chars 't'", "new ('x:y', {'xmlns:x': 'u'})", "chars 'tt'"]
+  EndElementHandler clear ["chars 'tttzt'", "chars 'ttt'"]
+  EndElementHandler replace ["chars 'tttzt'", "new ('s',)", "chars 't'", "new ('x:y',)", "chars 'tt'", "new ('r',)"]
+  ProcessingInstructionHandler clear ["chars 't'", "chars 'ttztttt'"]
+  ProcessingInstructionHandler replace ["chars 't'", "new ('p', 'd')", "chars 'ttztttt'"]
+  CommentHandler clear ["chars 'tt'", "chars 'tztttt'"]
+  CommentHandler replace ["chars 'tt'", "new ('c',)", "chars 'tztttt'"]
+  StartCdataSectionHandler clear ["chars 'ttt'", "chars 'ztttt'"]
+  StartCdataSectionHandler replace ["chars 'ttt'", 'new ()', "chars 'ztttt'"]
+  EndCdataSectionHandler clear ["chars 'tttz'", "chars 'tttt'"]
+  EndCdataSectionHandler replace ["chars 'tttz'", 'new ()', "chars 'tttt'"]
+  StartNamespaceDeclHandler clear ["chars 'tttztt'", "chars 'tt'"]
+  StartNamespaceDeclHandler replace ["chars 'tttztt'", "new ('x', 'u')", "chars 'tt'"]
+  EndNamespaceDeclHandler clear ["chars 'tttztt'", "chars 'tt'"]
+  EndNamespaceDeclHandler replace ["chars 'tttztt'", "new ('x',)", "chars 'tt'"]
+  ExternalEntityRefHandler clear ["chars 'tttzttt'", 'error error in processing external entity reference: line 1, column 104']
+  ExternalEntityRefHandler replace ["chars 'tttzttt'", "new ('ext', None, 'x', None)", "chars 't'"]
+== an empty Parse that is not final
+  (b'<doc', b'>') True ['fed', ('start', 'doc'), 'empty'] 5
+  (b'<doc', b'>') False ['fed', 'empty'] 0
+  (b'<a>text', b' more') True [('start', 'a'), ('chars', 'text'), ('chars', ' more'), 'fed', 'empty'] 12
+  (b'<a', b" x='1'", b'/>') True ['fed', ('start', 'a'), ('end', 'a'), 'empty'] 10
+--- exit 0

@@ -615,7 +615,9 @@ class _IOBase:
         for line in self:
             lines.append(line)
             n += len(line)
-            if n >= hint:
+            # (As the C _io: reading stops once the total is past the
+            # hint; _pyio stops when it reaches it.)
+            if n > hint:
                 break
         return lines
 
@@ -940,6 +942,20 @@ class BytesIO(_BufferedIOBase):
     def __setstate__(self, state):
         self.__dict__.update(state)
         self._lock = Lock()
+
+    def readlines(self, hint=None):
+        # As Modules/_io/bytesio.c: reading stops once the total reaches
+        # the hint (the other streams read until it is passed).
+        if hint is None or hint <= 0:
+            return list(self)
+        n = 0
+        lines = []
+        for line in self:
+            lines.append(line)
+            n += len(line)
+            if n >= hint:
+                break
+        return lines
 
     def getvalue(self):
         """Return the bytes value (contents) of the buffer
@@ -1904,6 +1920,12 @@ class FileIO(_RawIOBase):
             and not stat.S_ISCHR(self._stat_atopen.st_mode)):
             return False
         return os.isatty(self._fd)
+
+    @property
+    def closed(self):
+        """True if the file is closed"""
+        result = super().closed
+        return result
 
     @property
     def closefd(self):
@@ -3079,20 +3101,18 @@ class StringIO(_TextIOBase):
             found = text.find(newline, start, limit)
             end = limit if found < 0 else found + len(newline)
         else:
+            # Universal newlines, untranslated: the line ends at the first
+            # "\n", "\r" or "\r\n".
             end = limit
-            index = start
-            while index < limit:
-                char = text[index]
-                if char == "\n":
-                    end = index + 1
-                    break
-                if char == "\r":
-                    if index + 1 < limit and text[index + 1] == "\n":
-                        end = index + 2
-                    else:
-                        end = index + 1
-                    break
-                index += 1
+            found = text.find("\n", start, limit)
+            if found >= 0:
+                end = found + 1
+            found = text.find("\r", start, end)
+            if found >= 0:
+                if found + 1 < limit and text[found + 1] == "\n":
+                    end = found + 2
+                else:
+                    end = found + 1
         self._pos = end
         return text[start:end]
 

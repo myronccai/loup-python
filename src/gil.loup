@@ -67,6 +67,10 @@
 @symbol("pthread_threadid_np") extern native "c" func gThreadIdNp(t: int, out: int): int32;
 @symbol("pthread_setname_np") extern native "c" func gSetName(name: int): int32;
 @symbol("pthread_getname_np") extern native "c" func gGetName(t: int, buf: int, n: int): int32;
+@symbol("pthread_get_stackaddr_np") extern native "c" func gStackAddr(t: int): int;
+@symbol("pthread_get_stacksize_np") extern native "c" func gStackSize(t: int): int;
+@symbol("unw_getcontext") extern native "c" func gUnwGetContext(ctx: int): int32;
+@symbol("OSAtomicAdd64") extern native "c" func gAtomicAdd64(amount: int, p: int): int;
 
 ## PTHREAD_CREATE_DETACHED: nobody joins the OS thread (a Python join
 ## waits for the thread's handle instead, lib/_thread.py).
@@ -76,6 +80,9 @@ const ATTR_SIZE: int = 64;
 ## DISPATCH_TIME_NOW and DISPATCH_TIME_FOREVER.
 const TIME_NOW: int = 0;
 const TIME_FOREVER: int = -1;
+## Where unw_getcontext() saves the stack pointer in its buffer (after x0 to
+## x30 on arm64).
+const UNW_SP_OFFSET: int = 248;
 
 ## What the interpreter does for the GIL: save and load a thread's state
 ## when the GIL changes hands, and run a new thread's Python code.
@@ -113,6 +120,13 @@ var gilFinalizing: bool = false;
 ## Semaphores of threads that ended, for new threads.
 var gilPool: list[int] = [];
 var gilClient: Option[GilBox] = None;
+## unw_getcontext()'s register buffer (an arm64 unw_context_t is 528
+## bytes), made on first use; only the GIL's holder uses it.
+var gilRegs: int = 0;
+## The thread whose stack gilStackLow to gilStackTop is (pthread_self()).
+var gilStackThread: int = 0;
+var gilStackTop: int = 0;
+var gilStackLow: int = 0;
 
 ## Whether the C library can be called (not under `loup run`).
 pub func gilNative(): bool {
@@ -122,6 +136,45 @@ pub func gilNative(): bool {
     } catch (TypeError as e) {
         return false;
     }
+}
+
+## The calling thread's stack pointer, as unw_getcontext() saves it
+## (OSAtomicAdd64 of 0 reads the saved word).
+func gilStackPointer(): int {
+    if (gilRegs == 0) {
+        gilRegs = gMalloc(1024);
+    }
+    let rc = gUnwGetContext(gilRegs);
+    let sp = gAtomicAdd64(0, gilRegs + UNW_SP_OFFSET);
+    return sp;
+}
+
+## How many bytes of the calling thread's native stack are left below its
+## stack pointer (what CPython's _Py_ReachedRecursionLimitWithMargin
+## measures); -1 when the stack pointer is not inside the thread's stack,
+## which would mean the registers are not saved as on arm64. Native only:
+## under `loup run` the C calls raise TypeError.
+pub func gilStackLeft(): int {
+    let me = gPthreadSelf();
+    let top = gStackAddr(me);
+    if (me != gilStackThread or top != gilStackTop) {
+        gilStackLow = top - gStackSize(me);
+        gilStackTop = top;
+        gilStackThread = me;
+    }
+    let sp = gilStackPointer();
+    if (sp <= gilStackLow or sp > gilStackTop) {
+        return -1;
+    }
+    let left = sp - gilStackLow;
+    return left;
+}
+
+## How many bytes of the calling thread's native stack are in use.
+pub func gilStackUsed(): int {
+    let sp = gilStackPointer();
+    let used = gStackAddr(gPthreadSelf()) - sp;
+    return used;
 }
 
 ## Whether threads have started (the GIL exists).

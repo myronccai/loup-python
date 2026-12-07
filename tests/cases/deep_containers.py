@@ -26,3 +26,17 @@ try:
     x == y
 except RecursionError as e:
     print("reflexive dicts RecursionError", "comparison" in str(e))
+
+
+# object.__str__ calls repr(), so a class whose __repr__ is object.__str__
+# recurses until RecursionError.
+class ReprAsStr:
+    pass
+
+
+ReprAsStr.__repr__ = ReprAsStr.__str__
+for repr_func in (str, repr):
+    try:
+        repr_func(ReprAsStr())
+    except RecursionError:
+        print("repr as str", repr_func.__name__, "RecursionError")

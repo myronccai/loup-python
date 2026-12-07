@@ -33,6 +33,7 @@ BufferedRandom b'\x00\x01b' 0 2 0 b'XYbinary\nmore'
 FileIO <_io.FileIO name='<root>/text.txt' mode='rb' closefd=True> b'XYb' b'inary\nmore' b''
 b'XYbinary\nmore!'
 <_io.FileIO name='<root>/text.txt' mode='rb' closefd=True> rb True b'XYbinary\nmore!' None True
+True if the file is closed | True if the file descriptor will be closed by close(). | String giving the file mode
 True b'XY'
 b''
 'XYbi'
@@ -84,4 +85,39 @@ BufferedReader b'XY'
 'captured 2\n' <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'> utf-8 surrogateescape backslashreplace
 True <built-in function excepthook>
 False
+== StringIO lines in every newline mode, and readlines' hint
+None 'a\nb\r\nc\rd' ['a\n', 'b\n', 'c\n', 'd'] ['a\n', 'b\n', '', 'c', 5]
+None '\r\n\r\n' ['\n', '\n'] ['\n', '\n', '', '', 2]
+None 'x\r' ['x\n'] ['x\n', '', '', '', 2]
+None '\n\rq\n' ['\n', '\n', 'q\n'] ['\n', '\n', '', 'q', 3]
+None '' [] ['', '', '', '', 0]
+'' 'a\nb\r\nc\rd' ['a\n', 'b\r\n', 'c\r', 'd'] ['a\n', 'b\r\n', '', 'c', 6]
+'' '\r\n\r\n' ['\r\n', '\r\n'] ['\r\n', '\r\n', '', '', 4]
+'' 'x\r' ['x\r'] ['x\r', '', '', '', 2]
+'' '\n\rq\n' ['\n', '\r', 'q\n'] ['\n', '\r', '', 'q', 3]
+'' '' [] ['', '', '', '', 0]
+'\n' 'a\nb\r\nc\rd' ['a\n', 'b\r\n', 'c\rd'] ['a\n', 'b\r\n', '', 'c', 6]
+'\n' '\r\n\r\n' ['\r\n', '\r\n'] ['\r\n', '\r\n', '', '', 4]
+'\n' 'x\r' ['x\r'] ['x\r', '', '', '', 2]
+'\n' '\n\rq\n' ['\n', '\rq\n'] ['\n', '\rq\n', '', '', 4]
+'\n' '' [] ['', '', '', '', 0]
+'\r' 'a\nb\r\nc\rd' ['a\r', 'b\r', '\r', 'c\r', 'd'] ['a\r', 'b\r', '', '\r', 5]
+'\r' '\r\n\r\n' ['\r', '\r', '\r', '\r'] ['\r', '\r', '', '\r', 3]
+'\r' 'x\r' ['x\r'] ['x\r', '', '', '', 2]
+'\r' '\n\rq\n' ['\r', '\r', 'q\r'] ['\r', '\r', '', 'q', 3]
+'\r' '' [] ['', '', '', '', 0]
+'\r\n' 'a\nb\r\nc\rd' ['a\r\n', 'b\r\r\n', 'c\rd'] ['a\r', '\nb\r\r\n', '', 'c', 8]
+'\r\n' '\r\n\r\n' ['\r\r\n', '\r\r\n'] ['\r\r', '\n\r\r\n', '', '', 6]
+'\r\n' 'x\r' ['x\r'] ['x\r', '', '', '', 2]
+'\r\n' '\n\rq\n' ['\r\n', '\rq\r\n'] ['\r\n', '\rq\r\n', '', '', 6]
+'\r\n' '' [] ['', '', '', '', 0]
+None ['ab\n', 'cd\n', 'ef\n'] [b'ab\n', b'cd\n', b'ef\n']
+-1 ['ab\n', 'cd\n', 'ef\n'] [b'ab\n', b'cd\n', b'ef\n']
+0 ['ab\n', 'cd\n', 'ef\n'] [b'ab\n', b'cd\n', b'ef\n']
+1 ['ab\n'] [b'ab\n']
+2 ['ab\n'] [b'ab\n']
+3 ['ab\n', 'cd\n'] [b'ab\n']
+4 ['ab\n', 'cd\n'] [b'ab\n', b'cd\n']
+5 ['ab\n', 'cd\n'] [b'ab\n', b'cd\n']
+100 ['ab\n', 'cd\n', 'ef\n'] [b'ab\n', b'cd\n', b'ef\n']
 --- exit 0

@@ -10,4 +10,7 @@ Perm.R|W <Perm.R|W: 6> True False [<Perm.R: 4>, <Perm.W: 2>] False <Perm: 0>
 3 <IP.A|B: 3> 4
 ValueError: duplicate values found in <enum 'Dup'>: B -> A
 5.97e+24 (5.97e+24, 6370000.0)
+== an IntEnum member hashes as its int
+400 True True bad
+62 Not Found 404
 --- exit 0

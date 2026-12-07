@@ -1,0 +1,154 @@
+@mode(host.native)
+
+## The "Did you mean" suggestions of CPython 3.15's error messages
+## (Python/suggestions.c): the candidate name closest to a name that was
+## not found, by a Levenshtein distance that weighs a case change half as
+## much as other edits. A TypeError for an unexpected keyword argument
+## suggests one of the function's parameter names.
+
+## The cost of an edit in CPython's suggestion distance
+## (Python/suggestions.c): a move, and an ASCII case change.
+const MOVE_COST: int = 2;
+const CASE_COST: int = 1;
+const MAX_SUGGESTION_SIZE: int = 40;
+const MAX_CANDIDATES: int = 750;
+
+## The UTF-8 bytes of s.
+func utf8Bytes(s: string): list[int] {
+    var out: list[int] = [];
+    let n = s.byteLength();
+    var i = 0;
+    while (i < n) {
+        out.push(s.byteAt(i));
+        i += 1;
+    }
+    return out;
+}
+
+## xs[start:end].
+func bytesBetween(xs: list[int], start: int, end: int): list[int] {
+    var out: list[int] = [];
+    var i = start;
+    while (i < end) {
+        out.push(xs[i]);
+        i += 1;
+    }
+    return out;
+}
+
+## The cost of replacing byte a by byte b (suggestions.c's
+## substitution_cost).
+func substitutionCost(a0: int, b0: int): int {
+    if (a0 % 32 != b0 % 32) {
+        return MOVE_COST;
+    }
+    if (a0 == b0) {
+        return 0;
+    }
+    var a = a0;
+    var b = b0;
+    if (a >= 65 and a <= 90) {
+        a += 32;
+    }
+    if (b >= 65 and b <= 90) {
+        b += 32;
+    }
+    if (a == b) {
+        return CASE_COST;
+    }
+    return MOVE_COST;
+}
+
+## The weighted Levenshtein distance of a and b, or more than maxCost once
+## it must exceed it (suggestions.c's levenshtein_distance).
+func editDistance(a0: list[int], b0: list[int], maxCost: int): int {
+    var start = 0;
+    var aEnd = a0.len();
+    var bEnd = b0.len();
+    while (start < aEnd and start < bEnd and a0[start] == b0[start]) {
+        start += 1;
+    }
+    while (aEnd > start and bEnd > start and a0[aEnd - 1] == b0[bEnd - 1]) {
+        aEnd -= 1;
+        bEnd -= 1;
+    }
+    var a = bytesBetween(a0, start, aEnd);
+    var b = bytesBetween(b0, start, bEnd);
+    if (a.len() == 0 or b.len() == 0) {
+        let whole = (a.len() + b.len()) * MOVE_COST;
+        return whole;
+    }
+    if (a.len() > MAX_SUGGESTION_SIZE or b.len() > MAX_SUGGESTION_SIZE) {
+        return maxCost + 1;
+    }
+    if (b.len() < a.len()) {
+        let t = a;
+        a = b;
+        b = t;
+    }
+    if ((b.len() - a.len()) * MOVE_COST > maxCost) {
+        return maxCost + 1;
+    }
+    var buffer: list[int] = [];
+    var i = 0;
+    while (i < a.len()) {
+        buffer.push((i + 1) * MOVE_COST);
+        i += 1;
+    }
+    var result = 0;
+    var bi = 0;
+    while (bi < b.len()) {
+        let code = b[bi];
+        var distance = bi * MOVE_COST;
+        result = distance;
+        var minimum = maxCost + 1;
+        var ai = 0;
+        while (ai < a.len()) {
+            let substitute = distance + substitutionCost(code, a[ai]);
+            distance = buffer[ai];
+            let insertDelete = (if (result < distance) { result } else { distance }) + MOVE_COST;
+            result = if (insertDelete < substitute) { insertDelete } else { substitute };
+            buffer[ai] = result;
+            if (result < minimum) {
+                minimum = result;
+            }
+            ai += 1;
+        }
+        if (minimum > maxCost) {
+            return maxCost + 1;
+        }
+        bi += 1;
+    }
+    return result;
+}
+
+## The candidate closest to name, as CPython suggests one after an
+## unexpected keyword (Python/suggestions.c's _Py_CalculateSuggestions);
+## None when none is close enough.
+pub func closestName(candidates: list[string], name: string): Option[string] {
+    if (candidates.len() >= MAX_CANDIDATES) {
+        return None;
+    }
+    let nameBytes = utf8Bytes(name);
+    var best: Option[string] = None;
+    var bestDistance = -1;
+    for (cand in candidates) {
+        if (cand == name) {
+            continue;
+        }
+        let candBytes = utf8Bytes(cand);
+        var maxDistance = (nameBytes.len() + candBytes.len() + 3) * MOVE_COST / 6;
+        if (bestDistance >= 0 and bestDistance - 1 < maxDistance) {
+            maxDistance = bestDistance - 1;
+        }
+        let distance = editDistance(nameBytes, candBytes, maxDistance);
+        if (distance > maxDistance) {
+            continue;
+        }
+        if (bestDistance < 0 or distance < bestDistance) {
+            best = Some(cand);
+            bestDistance = distance;
+        }
+    }
+    return best;
+}

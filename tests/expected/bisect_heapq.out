@@ -1,0 +1,132 @@
+== bisect
+left 20 -> 1
+right 20 -> 3
+left lo hi -> 2
+right keywords -> 3
+hi -1 means len -> 1
+hi -2 -> 0
+lo past the end -> 5
+lo __index__ -> 2
+hi __index__ -> 1
+key -> 2
+key not callable -> TypeError: 'int' object is not callable
+range -> 6
+str -> 2
+insorted [0, 1, 2, 3, 3]
+insort key ['a', 'BB', 'DD', 'ccc']
+insert called with 1 2
+bisect module uses _bisect True True
+== bisect argument errors
+no args -> TypeError: bisect_left() missing required argument 'a' (pos 1)
+no x -> TypeError: bisect_left() missing required argument 'x' (pos 2)
+only x -> TypeError: bisect_left() missing required argument 'a' (pos 1)
+5 positional -> TypeError: bisect_left() takes at most 4 positional arguments (5 given)
+6 arguments -> TypeError: bisect_left() takes at most 5 arguments (6 given)
+7 arguments -> TypeError: bisect_left() takes at most 5 arguments (7 given)
+6 keywords -> TypeError: bisect_left() takes at most 5 keyword arguments (6 given)
+misspelled key -> TypeError: bisect_left() got an unexpected keyword argument 'kee'. Did you mean 'key'?
+unknown keyword -> TypeError: bisect_left() got an unexpected keyword argument 'zzzzzz'
+a twice -> TypeError: argument for bisect_left() given by name ('a') and position (1)
+x twice -> TypeError: argument for insort_left() given by name ('x') and position (2)
+negative lo -> ValueError: lo cannot be negative
+float lo -> TypeError: 'float' object cannot be interpreted as an integer
+huge lo -> OverflowError: Python int too large to convert to C ssize_t
+float hi -> TypeError: argument should be integer or None, not 'float'
+str hi -> TypeError: argument should be integer or None, not 'str'
+huge hi -> OverflowError: cannot fit 'int' into an index-sized integer
+insort tuple -> AttributeError: 'tuple' object has no attribute 'insert'
+== bisect sequences
+dict hi=None -> TypeError: dict is not a sequence
+dict hi=2 -> TypeError: dict is not a sequence
+dict subclass hi=None -> 0
+dict subclass hi=2 -> 0
+mappingproxy hi=None -> TypeError: mappingproxy is not a sequence
+mappingproxy hi=2 -> TypeError: mappingproxy is not a sequence
+Counter hi=None -> 0
+Counter hi=2 -> 2
+UserDict hi=None -> 0
+UserDict hi=2 -> KeyError: 1
+deque hi=None -> 0
+deque hi=2 -> 0
+array hi=None -> 0
+array hi=2 -> 0
+UserList hi=None -> 0
+UserList hi=2 -> 0
+set hi=None -> TypeError: 'set' object does not support indexing
+set hi=2 -> TypeError: 'set' object does not support indexing
+type hi=None -> TypeError: object of type 'type' has no len()
+type hi=2 -> TypeError: 'type' object does not support indexing
+bytes hi=None -> 0
+bytes hi=2 -> 0
+memoryview hi=None -> 0
+memoryview hi=2 -> 0
+LenOnly hi=None -> TypeError: 'LenOnly' object does not support indexing
+LenOnly hi=2 -> TypeError: 'LenOnly' object does not support indexing
+GetOnly hi=None -> TypeError: object of type 'GetOnly' has no len()
+GetOnly hi=2 -> 1
+Both hi=None -> 1
+Both hi=2 -> 1
+None hi=None -> TypeError: object of type 'NoneType' has no len()
+None hi=2 -> TypeError: 'NoneType' object does not support indexing
+generator hi=None -> TypeError: object of type 'generator' has no len()
+generator hi=2 -> TypeError: 'generator' object does not support indexing
+tuple hi=None -> 0
+tuple hi=2 -> 0
+== heapq
+pushed [1, 3, 2, 5, 9, 8]
+replace 1 [2, 3, 7, 5, 9, 8]
+pushpop 0 2 [3, 4, 7, 5, 9, 8]
+pushed max [9, 8, 5, 1, 3, 2]
+replace max 9 [8, 4, 5, 1, 3, 2]
+pushpop max 10 8 [5, 4, 2, 1, 3, 1]
+heapify 0 True True
+heapify 1 True True
+heapify 2 True True
+heapify 7 True True
+heapify 100 True True
+heapify 2600 True True
+heapify comparisons [(2, 6), (7, 2), (1, 8), (4, 1), (1, 2), (4, 8), (9, 4)]
+cache friendly heapify 4269 [(2369, 4462), (3817, 2369), (1626, 3445), (953, 1626), (953, 2369), (1626, 3445)] [(1184, 831), (2325, 2841), (2339, 2325)]
+list subclass [1, 3, 2] ListSub
+heapq module uses _heapq True True
+== heapq errors
+push 1 arg -> TypeError: heappush expected 2 arguments, got 1
+push 3 args -> TypeError: heappush expected 2 arguments, got 3
+push keyword -> TypeError: _heapq.heappush() takes no keyword arguments
+push int heap -> TypeError: heappush() argument 1 must be list, not int
+pop no args -> TypeError: _heapq.heappop() takes exactly one argument (0 given)
+pop 2 args -> TypeError: _heapq.heappop() takes exactly one argument (2 given)
+pop keyword -> TypeError: _heapq.heappop() takes no keyword arguments
+pop empty -> IndexError: index out of range
+pop tuple -> TypeError: heappop() argument must be list, not tuple
+heapify None -> TypeError: heapify() argument must be list, not None
+replace empty -> IndexError: index out of range
+pushpop empty -> 5
+pushpop_max int -> TypeError: heappushpop_max() argument 1 must be list, not int
+pop_max empty -> IndexError: index out of range
+heapify_max 2 args -> TypeError: _heapq.heapify_max() takes exactly one argument (2 given)
+heappush clearing -> RuntimeError: list changed size during iteration
+heappush_max clearing -> RuntimeError: list changed size during iteration
+heappop clearing -> RuntimeError: list changed size during iteration
+heappop_max clearing -> RuntimeError: list changed size during iteration
+heapify clearing -> RuntimeError: list changed size during iteration
+pushpop with a clearing __lt__ -> IndexError: index out of range
+== docs and signatures
+_bisect 'Bisection algorithms.\n\nThis module provides support for main'
+   bisect_left _bisect bisect_left ($module, /, a, x, lo=0, hi=None, *, key=None) 'Return the index where to insert item x in list a,'
+   bisect_right _bisect bisect_right ($module, /, a, x, lo=0, hi=None, *, key=None) 'Return the index where to insert item x in list a,'
+   insort_left _bisect insort_left ($module, /, a, x, lo=0, hi=None, *, key=None) 'Insert item x in list a, and keep it sorted assumi'
+   insort_right _bisect insort_right ($module, /, a, x, lo=0, hi=None, *, key=None) 'Insert item x in list a, and keep it sorted assumi'
+_heapq 'Heap queue algorithm (a.k.a. priority queue).\n\nHeaps are arr'
+   heapify _heapq heapify ($module, heap, /) 'Transform list into a heap, in-place, in O(len(hea'
+   heapify_max _heapq heapify_max ($module, heap, /) 'Maxheap variant of heapify.'
+   heappop _heapq heappop ($module, heap, /) 'Pop the smallest item off the heap, maintaining th'
+   heappop_max _heapq heappop_max ($module, heap, /) 'Maxheap variant of heappop.'
+   heappush _heapq heappush ($module, heap, item, /) 'Push item onto heap, maintaining the heap invarian'
+   heappush_max _heapq heappush_max ($module, heap, item, /) 'Push item onto max heap, maintaining the heap inva'
+   heappushpop _heapq heappushpop ($module, heap, item, /) 'Push item on the heap, then pop and return the sma'
+   heappushpop_max _heapq heappushpop_max ($module, heap, item, /) 'Maxheap variant of heappushpop.\n\nThe combined acti'
+   heapreplace _heapq heapreplace ($module, heap, item, /) 'Pop and return the current smallest value, and add'
+   heapreplace_max _heapq heapreplace_max ($module, heap, item, /) 'Maxheap variant of heapreplace.'
+__about__ 4718 'Heap queues\n\n[explanation by François Pi'
+--- exit 0

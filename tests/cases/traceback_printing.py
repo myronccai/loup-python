@@ -42,7 +42,7 @@ SCRIPTS = [
     ("excepthook_missing", "import sys\ndel sys.excepthook\nraise ValueError('v')\n"),
     ("atexit_error", "import atexit\ndef bye():\n    raise ValueError('at exit')\natexit.register(bye)\nprint('end')\n"),
     ("thread", "import threading\ndef work():\n    return {}['missing']\nt = threading.Thread(target=work, name='worker')\nt.start()\nt.join()\n"),
-    ("thread_unraisable", "import _thread, time\ndone = []\ndef work():\n    try:\n        raise ValueError('in thread')\n    finally:\n        done.append(1)\n_thread.start_new_thread(work, ())\nwhile not done:\n    time.sleep(0.01)\ntime.sleep(0.1)\n"),
+    ("thread_unraisable", "import _thread, time\ndone = []\ndef work():\n    try:\n        raise ValueError('in thread')\n    finally:\n        done.append(1)\n_thread.start_new_thread(work, ())\nwhile not done:\n    time.sleep(0.01)\nwhile _thread._count() > 0:\n    time.sleep(0.01)\n"),
     ("carets", "def f(a, b):\n    return a['x'] + b['y']\nf({'x': 1}, {})\n"),
     ("long_line", "x = {'a': 1}\nresult = x['a'] + x['b'] + x['a'] + x['a'] + x['a'] + x['a'] + x['a'] + x['a']\n"),
 ]

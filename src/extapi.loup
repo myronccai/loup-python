@@ -18,7 +18,7 @@
 ## a bad call. The ExtCall gives typed access to the arguments and, through
 ## `rt`, to the interpreter.
 
-from values import (Value, PyInstance, PyDict, ExtObject);
+from values import (Value, PyInstance, PyDict, ExtObject, vget);
 from runtime import (PyRuntime);
 from bigint import (bigToFloat);
 from system.text import (parseInt, parseFloat);
@@ -46,6 +46,8 @@ pub class ExtParams {
     pub var kwOnly: int = -1;
     pub var varArgs: string = "";
     pub var varKw: string = "";
+    ## Calls bind as Argument Clinic binds them (ExtCall.bindClinic).
+    pub var clinic: bool = false;
 
     pub modifier func add(name: string, dflt: Value, has: bool): void {
         this.names.push(name);
@@ -67,6 +69,10 @@ pub class ExtParams {
 
     pub modifier func setVarKw(n: string): void {
         this.varKw = n;
+    }
+
+    pub modifier func setClinic(): void {
+        this.clinic = true;
     }
 }
 
@@ -157,6 +163,17 @@ pub class ExtFunc {
     pub modifier func setTextSignature(sig: string): void {
         this.textSig = sig;
     }
+
+    ## Binds calls as CPython's Argument Clinic binds them, with its error
+    ## messages, for a function written with Argument Clinic in CPython.
+    ## The parameter spec must have no *args or **kwargs.
+    pub safe modifier func useClinic(): void {
+        if (this.params.varArgs != "" or this.params.varKw != "") {
+            throw ValueError("an Argument Clinic function takes no *args or **kwargs: " + this.qualname);
+        }
+        let pp = this.params;
+        pp.setClinic();
+    }
 }
 
 ## A Python type backed by a Loup class.
@@ -204,6 +221,17 @@ pub class ExtType {
 
     pub modifier func setAttrName(n: string): void {
         this.attrName = n;
+    }
+
+    ## Makes each method registered so far without *args or **kwargs bind
+    ## its calls as Argument Clinic does (ExtFunc.useClinic).
+    pub safe modifier func useClinicForAll(): void {
+        for (f in this.methods) {
+            if (f.params.varArgs == "" and f.params.varKw == "") {
+                let ff = f;
+                ff.useClinic();
+            }
+        }
     }
 
     pub modifier func method(name: string, spec: list[string], impl: fn(ExtCall): Value): ExtFunc {
@@ -291,6 +319,18 @@ pub class ExtModule {
         return f;
     }
 
+    ## Makes each module function registered so far without *args or
+    ## **kwargs bind its calls as Argument Clinic does (ExtFunc.useClinic):
+    ## for a module ported from C code that Argument Clinic wrote.
+    pub safe modifier func useClinicForAll(): void {
+        for (f in this.funcs) {
+            if (f.params.varArgs == "" and f.params.varKw == "") {
+                let ff = f;
+                ff.useClinic();
+            }
+        }
+    }
+
     pub modifier func constant(name: string, v: Value): void {
         this.constNames.push(name);
         this.constVals.push(v);
@@ -333,6 +373,9 @@ pub class ExtCall {
     ## 1 for a method or constructor: error messages count `self`, as
     ## CPython's do for a method defined in Python.
     pub let selfCount: int;
+    ## The function's qualified name ("binascii.a2b_uu"), which some of
+    ## Argument Clinic's messages give.
+    pub var qualname: string = "";
 
     new(rt: PyRuntime, fname: string, selfv: Value, selfCount: int) {
         this.rt = rt;
@@ -344,6 +387,10 @@ pub class ExtCall {
     ## Binds positional and keyword arguments to the parameters, as CPython
     ## binds a call to a Python function, with its error messages.
     pub safe modifier func bind(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+        if (p.clinic) {
+            this.bindClinic(p, args, kwargs);
+            return;
+        }
         let r = this.rt;
         this.params = p;
         let n = p.names.len();
@@ -405,7 +452,13 @@ pub class ExtCall {
                 } else if (at >= 0) {
                     posAsKw.push(k);
                 } else {
-                    r.typeError(i"{$ this.fname $}() got an unexpected keyword argument '{$ k $}'");
+                    var keywords: list[string] = [];
+                    var kk = p.posOnly;
+                    while (kk < n) {
+                        keywords.push(p.names[kk]);
+                        kk += 1;
+                    }
+                    r.typeError(r.unexpectedKeywordText(this.fname, k, keywords));
                 }
             }
             if (posAsKw.len() > 0) {
@@ -435,6 +488,122 @@ pub class ExtCall {
         if (missing.len() > 0) {
             r.typeError(i"{$ this.fname $}() missing {$ missing.len() $} required keyword-only argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
         }
+    }
+
+    pub modifier func setQualname(q: string): void {
+        this.qualname = q;
+    }
+
+    ## Binds positional and keyword arguments as the code Argument Clinic
+    ## generates does, in its three shapes:
+    ## - one positional-only parameter (METH_O): "m.f() takes exactly one
+    ##   argument (2 given)", "m.f() takes no keyword arguments";
+    ## - positional-only parameters (METH_FASTCALL, _PyArg_CheckPositional):
+    ##   "f expected at most 2 arguments, got 3";
+    ## - any others (_PyArg_UnpackKeywords): "f() takes at most 4 positional
+    ##   arguments (5 given)", "f() missing required argument 'x' (pos 2)",
+    ##   "argument for f() given by name ('x') and position (2)", and an
+    ##   unexpected keyword with a suggestion.
+    pub safe modifier func bindClinic(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+        if (p.posOnly == p.names.len()) {
+            this.bindPositionalOnly(p, args, kwargs);
+            return;
+        }
+        this.bindKeywords(p, args, kwargs);
+        return;
+    }
+
+    ## bindClinic for a function whose parameters are all positional-only
+    ## (none for METH_NOARGS: "m.f() takes no arguments (1 given)"). A
+    ## module function's messages give its module ("binascii.a2b_uu()"), a
+    ## method's its type ("SHA256Type.digest()").
+    pub safe modifier func bindPositionalOnly(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+        let r = this.rt;
+        this.params = p;
+        let shown = if (this.selfCount == 0 and this.qualname != "") { this.qualname } else { this.fname };
+        if (kwargs.len() > 0) {
+            r.typeError(i"{$ shown $}() takes no keyword arguments");
+        }
+        let n = p.names.len();
+        let nargs = args.len();
+        if (n == 0) {
+            if (nargs > 0) {
+                r.typeError(i"{$ shown $}() takes no arguments ({$ nargs $} given)");
+            }
+            return;
+        }
+        var required = 0;
+        while (required < n and !p.hasDefault[required]) {
+            required += 1;
+        }
+        if (n == 1 and required == 1) {
+            if (nargs != 1) {
+                r.typeError(i"{$ shown $}() takes exactly one argument ({$ nargs $} given)");
+            }
+        } else {
+            let f = this.fname;
+            if (nargs < required) {
+                let bound = if (required == n) { "" } else { "at least " };
+                let plural = if (required == 1) { "" } else { "s" };
+                r.typeError(i"{$ f $} expected {$ bound $}{$ required $} argument{$ plural $}, got {$ nargs $}");
+            }
+            if (nargs > n) {
+                let bound = if (required == n) { "" } else { "at most " };
+                let plural = if (n == 1) { "" } else { "s" };
+                r.typeError(i"{$ f $} expected {$ bound $}{$ n $} argument{$ plural $}, got {$ nargs $}");
+            }
+        }
+        var i = 0;
+        while (i < n) {
+            if (i < nargs) {
+                this.vals.push(args[i]);
+                this.given.push(true);
+            } else {
+                this.vals.push(p.defaults[i]);
+                this.given.push(false);
+            }
+            i += 1;
+        }
+        return;
+    }
+
+    ## bindClinic for a function with keyword parameters
+    ## (_PyArg_UnpackKeywords, as PyRuntime.clinicCheck checks).
+    pub safe modifier func bindKeywords(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+        let r = this.rt;
+        this.params = p;
+        let n = p.names.len();
+        var required: list[bool] = [];
+        var i = 0;
+        while (i < n) {
+            required.push(!p.hasDefault[i]);
+            i += 1;
+        }
+        r.clinicCheck(this.fname, args.len(), kwargs, p.names, required, p.posOnly, p.kwOnly);
+        this.kwCount = kwargs.len();
+        i = 0;
+        while (i < n) {
+            if (i < args.len()) {
+                this.vals.push(args[i]);
+                this.given.push(true);
+            } else {
+                var v = p.defaults[i];
+                var passed = false;
+                if (i >= p.posOnly) {
+                    match vget(kwargs, p.names[i]) {
+                        Some(kv) => {
+                            v = kv;
+                            passed = true;
+                        },
+                        None => {},
+                    }
+                }
+                this.vals.push(v);
+                this.given.push(passed);
+            }
+            i += 1;
+        }
+        return;
     }
 
     ## How error messages name parameter k: by position when it is

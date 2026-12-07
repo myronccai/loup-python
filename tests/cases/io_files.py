@@ -119,6 +119,7 @@ with open(path, "ab") as f:
 print(open(path, "rb").read())
 raw = io.FileIO(path, "r")
 print(shown(repr(raw)), raw.mode, raw.closefd, raw.read(), raw.close(), raw.closed)
+print(io.FileIO.closed.__doc__, "|", io.FileIO.closefd.__doc__, "|", io.FileIO.mode.__doc__)
 
 # File descriptors.
 fd = os.open(path, os.O_RDONLY)
@@ -227,3 +228,13 @@ for name in sorted(os.listdir(root)):
     os.remove(root + "/" + name)
 os.rmdir(root)
 print(os.path.isdir(root))
+
+print("== StringIO lines in every newline mode, and readlines' hint")
+for sio_newline in (None, "", "\n", "\r", "\r\n"):
+    for sio_text in ("a\nb\r\nc\rd", "\r\n\r\n", "x\r", "\n\rq\n", ""):
+        lines_seen = list(io.StringIO(sio_text, newline=sio_newline))
+        sized = io.StringIO(sio_text, newline=sio_newline)
+        pieces = [sized.readline(2), sized.readline(), sized.readline(0), sized.readline(1), sized.tell()]
+        print(repr(sio_newline), repr(sio_text), lines_seen, pieces)
+for hint in (None, -1, 0, 1, 2, 3, 4, 5, 100):
+    print(hint, io.StringIO("ab\ncd\nef\n").readlines(hint), io.BytesIO(b"ab\ncd\nef\n").readlines(hint))

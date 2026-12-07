@@ -14,9 +14,12 @@ from ext.sha2 import (register as register5);
 from ext.cmath import (register as register6);
 from ext.statisticsmod import (register as register7);
 from ext.json import (register as register8);
+from ext.bisectmod import (register as register9);
+from ext.heapqmod import (register as register10);
+from ext.loupxml import (register as register11);
 
 pub func extensionNames(): list[string] {
-    return ["_loupext_demo", "_loupext_api", "unicodedata", "binascii", "_random", "_sha2", "cmath", "_statistics", "_json"];
+    return ["_loupext_demo", "_loupext_api", "unicodedata", "binascii", "_random", "_sha2", "cmath", "_statistics", "_json", "_bisect", "_heapq", "_loupxml"];
 }
 
 pub safe func registerExtension(name: string, m: ExtModule): void {
@@ -54,6 +57,18 @@ pub safe func registerExtension(name: string, m: ExtModule): void {
     }
     if (name == "_json") {
         register8(m);
+        return;
+    }
+    if (name == "_bisect") {
+        register9(m);
+        return;
+    }
+    if (name == "_heapq") {
+        register10(m);
+        return;
+    }
+    if (name == "_loupxml") {
+        register11(m);
         return;
     }
 }

@@ -1,0 +1,74 @@
+== the accelerator
+True True True True
+<built-in function reduce> <built-in function cmp_to_key> _functools cmp_to_key
+functools functools Placeholder
+(function, iterable, /, initial=_initial_missing) (mycmp)
+not methods 6 True
+== partial
+((1, 2, 4), {'a': 3, 'b': 5})
+True True
+flattened True (1, 2, 6) {'a': 7}
+with a __dict__ True (8,)
+(('a', 'b', 'c', 'd', 'e'), {})
+missing -> TypeError: missing positional arguments in 'partial' call; expected at least 2, got 1
+trailing Placeholder -> TypeError: trailing Placeholders are not allowed
+keyword Placeholder -> TypeError: Placeholder cannot be passed as a keyword argument
+not callable -> TypeError: the first argument must be callable
+no arguments -> TypeError: type 'partial' takes at least one argument
+set func -> AttributeError: readonly attribute
+set args -> AttributeError: readonly attribute
+del keywords -> AttributeError: readonly attribute
+function object to use in future partial calls
+del __dict__ -> TypeError: cannot delete __dict__
+setstate list -> TypeError: invalid partial state
+setstate 3 -> TypeError: invalid partial state
+setstate bad args -> TypeError: invalid partial state
+setstate trailing -> TypeError: trailing Placeholders are not allowed
+setstate ((0, 2), {'k': 1}) 5
+pickled 0 (([1],), {'k': [2]}) [3]
+pickled 2 (([1],), {'k': [2]}) [3]
+pickled 5 (([1],), {'k': [2]}) [3]
+deepcopy (([1],), {'k': [2]}) False True
+reduce True True
+binds True method
+subclass True ((1, 2), {})
+generic functools.partial[int]
+== reduce
+120 10
+empty -> TypeError: reduce() of empty iterable with no initial value
+not iterable -> TypeError: reduce() arg 2 must support iteration
+no arguments -> TypeError: reduce() takes at least 2 positional arguments (0 given)
+one argument -> TypeError: reduce() takes at least 2 positional arguments (1 given)
+four arguments -> TypeError: reduce() takes at most 3 arguments (4 given)
+initial twice -> TypeError: reduce() takes at most 3 arguments (4 given)
+misspelled -> TypeError: reduce() got an unexpected keyword argument 'inital'. Did you mean 'initial'?
+unknown keyword -> TypeError: reduce() got an unexpected keyword argument 'zzz'
+by name -> TypeError: reduce() takes at least 2 positional arguments (0 given)
+1 abc
+== cmp_to_key
+[3, 2, 1] 5
+True True True True True False
+compare with int -> TypeError: other argument must be K instance
+hash -> TypeError
+instantiate -> TypeError: cannot create 'functools.KeyWrapper' instances
+keyword -> True
+functools KeyWrapper (obj)
+== lru_cache
+[1, 4, 1, 9, 4, 1] [1, 2, 3, 2, 1] CacheInfo(hits=1, misses=5, maxsize=2, currsize=2)
+CacheInfo(hits=0, misses=0, maxsize=2, currsize=0) 16 square
+int float 2
+keyword order CacheInfo(hits=0, misses=2, maxsize=None, currsize=2)
+hashed 2 CacheInfo(hits=1, misses=2, maxsize=1, currsize=1)
+unhashable -> TypeError: unhashable type: 'list'
+not callable -> TypeError: the first argument must be callable
+bad maxsize -> TypeError: Expected first argument to be an integer, a callable, or None
+wrapper args -> TypeError: lru_cache() missing required argument 'cache_info_type' (pos 4)
+2 2 CacheInfo(hits=0, misses=2, maxsize=0, currsize=0)
+True True True
+2 1 (x: int) -> int
+() ()
+== ** with str subclass names
+((), {'k': 1}) ((), {'a': 1, 'b': 2})
+dict subclass ((), {'y': 1})
+int key -> TypeError: keywords must be strings
+--- exit 0

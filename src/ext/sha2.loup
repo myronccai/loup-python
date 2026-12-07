@@ -420,7 +420,12 @@ safe func addType(m: ExtModule, bits: int): void {
         throw ValueError("unreachable");
     });
     let tt = t;
-    tt.method("copy", [], func(c: ExtCall): Value {
+    tt.method("copy", ["*args", "**kwargs"], func(c: ExtCall): Value {
+        # (A METH_METHOD function: its message gives no count.)
+        if (c.extra.len() > 0 or c.kwCount > 0) {
+            let r = c.rt;
+            r.typeError("copy() takes no arguments");
+        }
         let o = shaOf(c);
         return c.wrap("_sha2." + tname, o.copyObj());
     });
@@ -460,6 +465,7 @@ safe func addType(m: ExtModule, bits: int): void {
     tt.readonly("block_size", func(c: ExtCall): Value {
         return Value.VInt(i_ = shaOf(c).blockSize());
     });
+    tt.useClinicForAll();
 }
 
 pub safe func register(m: ExtModule): void {

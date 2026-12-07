@@ -1,0 +1,185 @@
+@mode(host.native)
+
+## Tests of data.xmlparser that need no Python: documents fed whole and in
+## pieces, with the events and errors expat gives for them. Run them with
+## tests/loup/run.sh, which compares the output with xmlparser_test.out.
+
+from data.xmlparser import (XmlParser, XmlEvent, XmlContentModel, EV_START_ELEMENT, EV_END_ELEMENT,
+    EV_CHARACTERS, EV_PROCESSING_INSTRUCTION, EV_COMMENT, EV_START_CDATA, EV_END_CDATA,
+    EV_START_NAMESPACE, EV_END_NAMESPACE, EV_XML_DECL, EV_START_DOCTYPE, EV_END_DOCTYPE,
+    EV_ENTITY_DECL, EV_ELEMENT_DECL, EV_ATTLIST_DECL, EV_SKIPPED_ENTITY, EV_NOTATION_DECL,
+    EV_UNPARSED_ENTITY_DECL, xmlErrorString);
+
+func opt(s: Option[string]): string {
+    match s {
+        Some(v) => { return "'" + v + "'"; },
+        None => { return "None"; },
+    }
+}
+
+func model(m: XmlContentModel): string {
+    var parts: list[string] = [];
+    for (c in m.children) {
+        parts.push(model(c));
+    }
+    let r = "(" + m.kind.to_string() + "," + m.quant.to_string() + "," + opt(m.name) + ",[" + parts.join(",") + "])";
+    return r;
+}
+
+## The events of a document fed in pieces of `chunk` bytes (0: whole), one
+## line each, with the line, column and byte of each.
+safe func events(doc: string, chunk: int, ns: bool): list[string] {
+    var p = XmlParser("");
+    let pp = p;
+    if (ns) {
+        pp.enableNamespaces(" ");
+    }
+    var k = 0;
+    while (k < 20) {
+        pp.setInterest(k, true);
+        k += 1;
+    }
+    var out: list[string] = [];
+    var start = 0;
+    let n = doc.byteLength();
+    var done = false;
+    while (!done) {
+        var stop = n;
+        if (chunk > 0 and start + chunk < n) {
+            stop = start + chunk;
+        }
+        var piece: list[int] = [];
+        var i = start;
+        while (i < stop) {
+            piece.push(doc.byteAt(i));
+            i += 1;
+        }
+        pp.feedBytes(piece, stop == n);
+        start = stop;
+        while (true) {
+            let ev = pp.next();
+            let at = " @" + pp.line().to_string() + ":" + pp.column().to_string() + ":" + pp.byteIndex().to_string();
+            match ev {
+                XmlEvent.NeedInput => { break; },
+                XmlEvent.Done => {
+                    done = true;
+                    break;
+                },
+                XmlEvent.Failed => {
+                    out.push("error " + pp.errorCode().to_string() + " " + pp.errorMessage() + at);
+                    done = true;
+                    break;
+                },
+                XmlEvent.StartElement(name_, attrs_, specified_) => {
+                    out.push("start " + name_ + " [" + attrs_.join(",") + "] " + specified_.to_string() + at);
+                },
+                XmlEvent.EndElement(name_) => { out.push("end " + name_ + at); },
+                XmlEvent.Characters(text_) => { out.push("chars '" + text_ + "'" + at); },
+                XmlEvent.ProcessingInstruction(target_, data_) => { out.push("pi " + target_ + " '" + data_ + "'" + at); },
+                XmlEvent.Comment(text_) => { out.push("comment '" + text_ + "'" + at); },
+                XmlEvent.StartCdata => { out.push("startcdata" + at); },
+                XmlEvent.EndCdata => { out.push("endcdata" + at); },
+                XmlEvent.StartNamespace(prefix_, uri_) => { out.push("startns " + opt(prefix_) + " " + opt(uri_) + at); },
+                XmlEvent.EndNamespace(prefix_) => { out.push("endns " + opt(prefix_) + at); },
+                XmlEvent.XmlDecl(version_, encoding_, standalone_) => {
+                    out.push("xmldecl " + opt(version_) + " " + opt(encoding_) + " " + standalone_.to_string() + at);
+                },
+                XmlEvent.StartDoctype(name_, sysid_, pubid_, internal_) => {
+                    out.push("startdoctype " + name_ + " " + opt(sysid_) + " " + opt(pubid_) + " " + internal_.to_string() + at);
+                },
+                XmlEvent.EndDoctype => { out.push("enddoctype" + at); },
+                XmlEvent.EntityDecl(name_, isParam_, value_, base_, sysid_, pubid_, notation_) => {
+                    out.push("entitydecl " + name_ + " " + isParam_.to_string() + " " + opt(value_) + " " + opt(sysid_) + " " + opt(pubid_) + " " + opt(notation_) + at);
+                },
+                XmlEvent.ElementDecl(name_, model_) => { out.push("elementdecl " + name_ + " " + model(model_) + at); },
+                XmlEvent.AttlistDecl(element_, attr_, kind_, dflt_, required_) => {
+                    out.push("attlist " + element_ + " " + attr_ + " " + kind_ + " " + opt(dflt_) + " " + required_.to_string() + at);
+                },
+                XmlEvent.SkippedEntity(name_, isParam_) => { out.push("skipped " + name_ + " " + isParam_.to_string() + at); },
+                XmlEvent.NotationDecl(name_, base_, sysid_, pubid_) => { out.push("notation " + name_ + " " + opt(sysid_) + " " + opt(pubid_) + at); },
+                XmlEvent.UnparsedEntityDecl(name_, base_, sysid_, pubid_, notation_) => { out.push("unparsed " + name_ + " " + notation_ + at); },
+                XmlEvent.Default(text_) => { out.push("default '" + text_ + "'" + at); },
+                XmlEvent.ExternalEntityRef(context_, base_, sysid_, pubid_) => {
+                    out.push("extref " + opt(context_) + " " + opt(base_) + " " + opt(sysid_) + " " + opt(pubid_) + at);
+                },
+                XmlEvent.NotStandalone => { out.push("notstandalone" + at); },
+                _ => { out.push("other" + at); },
+            }
+        }
+    }
+    return out;
+}
+
+func main(): void {
+    let docs = ["<a x='1' y=\"2\">hi &amp; bye<b/>\n<![CDATA[x]]y]]><!--c--><?p d?></a>",
+        "<?xml version='1.0'?>\n<!DOCTYPE a [<!ENTITY e 'v&#65;'><!ELEMENT a (#PCDATA|b)*><!ATTLIST a z CDATA 'q'>]><a>&e;</a>",
+        "<a xmlns='u' xmlns:p='v'><p:b p:c='1'/></a>",
+        "<?xml version='1.0' encoding='utf-8' standalone='yes'?><r a='&#x20AC; &lt;'>\u{e9}t\u{e9} &#169;\r\nline</r>",
+        "<!DOCTYPE r [<!ENTITY ext SYSTEM 'e.xml'><!NOTATION n PUBLIC 'pub'><!ENTITY u SYSTEM 'u.bin' NDATA n>]><r>&ext;</r>",
+        "<?xml version='1.0' standalone='no'?><!DOCTYPE r SYSTEM 'r.dtd'><r/>",
+        "<!DOCTYPE r [<!ELEMENT r (a?,(b|c)+,d*)><!ATTLIST r k (x|y) 'x' i ID #REQUIRED f CDATA #FIXED 'F'>]><r i='1'/>",
+        "<!-- before --><?pi before?>\n<r/>\n<!-- after -->",
+        "<a></b>", "<a>", "<a/><b/>", "<a>&nope;</a>", "<a x='1' x='2'/>", "", "<a>\n  <b>\u{1}</b></a>",
+        "<p:a xmlns:p='urn:p'><q:b/></p:a>", "<?xml version='1.0' encoding='bogus'?><a/>"];
+    safe {
+        check(docs);
+    }
+    return;
+}
+
+## The events with adjacent character data joined, at the position of its
+## first piece: a feed that ends inside text splits it, as expat does.
+func joinChars(lines: list[string]): list[string] {
+    var out: list[string] = [];
+    var text = "";
+    var at = "";
+    var inText = false;
+    for (line in lines) {
+        if (line.startsWith("chars '")) {
+            let cut = line.lastIndexOf("' @");
+            if (!inText) {
+                at = line.slice(cut + 2, line.len());
+                text = "";
+                inText = true;
+            }
+            text = text + line.slice(7, cut);
+            continue;
+        }
+        if (inText) {
+            out.push("chars '" + text + "' " + at);
+            inText = false;
+        }
+        out.push(line);
+    }
+    if (inText) {
+        out.push("chars '" + text + "' " + at);
+    }
+    return out;
+}
+
+## Prints each document's events fed whole, then checks that feeding it in
+## pieces of 1, 2 and 3 bytes gives the same events, but for the splitting
+## of character data.
+safe func check(docs: list[string]): void {
+    for (d in docs) {
+        println("== " + d);
+        let ns = d.contains("xmlns");
+        let whole = events(d, 0, ns);
+        for (line in whole) {
+            println(line);
+        }
+        let expected = joinChars(whole).join("\n");
+        var k = 1;
+        while (k <= 3) {
+            let parts = events(d, k, ns);
+            if (joinChars(parts).join("\n") != expected) {
+                println("pieces of " + k.to_string() + " differ:");
+                for (line in parts) {
+                    println("  " + line);
+                }
+            }
+            k += 1;
+        }
+    }
+    return;
+}

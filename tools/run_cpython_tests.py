@@ -48,7 +48,9 @@ DEFAULT_MODULES = [
     "test_listcomps", "test_setcomps", "test_dictcomps", "test_fstring", "test_string_literals",
     "test_eof", "test_type_params", "test_unparse", "test_tokenize", "test_sys_settrace",
     "test_sys_setprofile", "test_bdb", "test_pdb", "test_trace", "test_profile", "test_monitoring",
-    "test_threading",
+    "test_threading", "test_pyexpat", "test_sax", "test_minidom", "test_pulldom",
+    "test_xml_dom_minicompat", "test_xml_dom_xmlbuilder", "test_xml_etree", "test_xmlrpc",
+    "test_plistlib", "test_csv",
 ]
 
 RESULT_TAG = "LOUP-RESULT "

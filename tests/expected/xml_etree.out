@@ -1,0 +1,109 @@
+== fromstring
+'{urn:books}catalog' [] text='\n  ' tail=None
+  '{urn:books}book' [('id', 'b1'), ('{urn:extra}rating', '5')] text='\n    ' tail='\n  '
+    '{urn:books}title' [] text='XML & You' tail='\n    '
+    '{urn:books}price' [('currency', 'EUR')] text='12.50' tail='\n    '
+    '{urn:extra}note' [] text='first ' tail='\n  '
+      '{urn:books}b' [] text='bold' tail=' after'
+  '{urn:books}book' [('id', 'b2')] text=None tail='\n  \n'
+    '{urn:books}title' [] text='<raw> text' tail=None
+    '{urn:books}price' [] text='7' tail=None
+['b1', 'b2']
+XML & You 7
+['{urn:books}catalog', '{urn:books}book', '{urn:books}title', '{urn:books}price', '{urn:extra}note', '{urn:books}b']
+first bold after
+== XML and XMLID
+r ['one', 'two'] 1
+{'a': 'A<'}
+== tostring
+xml <ns0:book xmlns:ns0="urn:books" xmlns:ns1="urn:extra" id="b1" ns1:rating="5">
+    <ns0:title>XML &amp; You</ns0:title>
+ 
+html <ns0:book xmlns:ns0="urn:books" xmlns:ns1="urn:extra" id="b1" ns1:rating="5">
+    <ns0:title>XML &amp; You</ns0:title>
+ 
+text 
+    XML & You
+    12.50
+    first bold after
+  
+  
+b'<a><b /><c>t</c></a>'
+b'<a x="&quot;\'&lt;">&#233;</a>'
+b"<?xml version='1.0' encoding='iso-8859-1'?>\n<a>\xe9</a>"
+<a xmlns:ns0="urn:p"><ns0:b /></a>
+b"<?xml version='1.0' encoding='utf-8'?>\n<a><b>x</b></a>"
+<?xml version='1.0' encoding='utf-8'?>
+<a><b>x</b></a>
+<a a="1" b="2"><c></c></a>
+<a a="1" b="2"><!--c--><c></c></a>
+== indent
+<a>
+  <b>
+    <c>t</c>
+  </b>
+  <d />
+</a>
+== parse
+r été
+€
+== entities and the doctype
+hello, world! {'dflt': 'D'}
+ParseError undefined entity: line 1, column 3 11 (1, 3)
+CUSTOM
+== errors
+'<a>' ParseError no element found: line 1, column 3 3 (1, 3)
+'<a></b>' ParseError mismatched tag: line 1, column 5 7 (1, 5)
+'' ParseError no element found: line 1, column 0 3 (1, 0)
+'<a/><b/>' ParseError junk after document element: line 1, column 4 9 (1, 4)
+"<a x='1' x='2'/>" ParseError duplicate attribute: line 1, column 9 8 (1, 9)
+'text' ParseError syntax error: line 1, column 0 2 (1, 0)
+'<a>\x01</a>' ParseError not well-formed (invalid token): line 1, column 3 4 (1, 3)
+"<?xml version='1.0'?>" ParseError no element found: line 1, column 21 3 (1, 21)
+'<a>\n<b>\n</a>' ParseError mismatched tag: line 3, column 2 7 (3, 2)
+LookupError unknown encoding: no-such
+== iterparse
+start-ns ('p', 'urn:p')
+start r None
+start {urn:p}a 1
+end {urn:p}a 1
+comment Comment c
+start b 2
+start c None
+end c None
+end b 2
+pi ProcessingInstruction pi x
+end r None
+end-ns None
+end a
+ParseError mismatched tag: line 1, column 12
+== XMLPullParser
+"<root xmlns='urn:d'>" [('start-ns', ('', 'urn:d')), ('start', '{urn:d}root')]
+'<item>one</it' [('start', '{urn:d}item')]
+'em><item>two' [('end', '{urn:d}item'), ('start', '{urn:d}item')]
+'</item></root>' [('end', '{urn:d}item'), ('end', '{urn:d}root')]
+close ParseError no element found: line 1, column 6
+read_events ParseError mismatched tag: line 1, column 5
+[('end', 5000)]
+== target
+('doctype', 'r', '-//pub//EN', 'sys.dtd')
+('start_ns', 'q', 'urn:q')
+('start', 'r', [('a', '1')])
+('start', '{urn:q}s', [])
+('data', 't&u')
+('end', '{urn:q}s')
+('comment', 'c')
+('pi', 'p', 'd')
+('end', 'r')
+('end_ns', 'q')
+[('function', 'c'), ('function', 'p d')]
+Expat 2.11.0
+== SubElement and building
+<top xmlns:n="urn:ns" a="1"><child b="2">text &lt;&amp;&gt;</child>
+<n:q>ns</n:q></top>
+'top' [('a', '1')] text=None tail=None
+  'child' [('b', '2')] text='text <&>' tail='\n'
+  '{urn:ns}q' [] text='ns' tail=None
+True False
+{urn:ns}local {urn:ns}local
+--- exit 0

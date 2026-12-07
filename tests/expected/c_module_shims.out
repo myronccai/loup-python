@@ -2,5 +2,6 @@
 1 x
 True True <capsule object "datetime.datetime_
 2020-01-05 03:04:00
+_scproxy builtin_function_or_method True True True True True
 --- exit 0
   f()

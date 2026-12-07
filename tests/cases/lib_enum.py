@@ -51,3 +51,15 @@ class Planet(Enum):
         self.mass = mass
         self.radius = radius
 print(Planet.EARTH.mass, Planet.EARTH.value)
+
+print("== an IntEnum member hashes as its int")
+import http
+
+
+class HashedCode(IntEnum):
+    BAD = 400
+
+
+print(hash(HashedCode.BAD), 400 in {HashedCode.BAD: 1}, HashedCode.BAD in {400: 1}, {HashedCode.BAD: "bad"}[400])
+status_phrases = {member: member.phrase for member in http.HTTPStatus.__members__.values()}
+print(len(status_phrases), status_phrases[404], hash(http.HTTPStatus.NOT_FOUND))

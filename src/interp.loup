@@ -31,7 +31,7 @@ from parser import (parseProgram, parseEvalProgram, parseTokens, compIsAsync, sc
 from astcompile import (PyAstCode, astCompile, astTokens, sourceFromBytes);
 from astparse import (lexErrMsg, lexErrLine, sourceSyntaxError);
 from unparse import (unparseAnnotation);
-from runtime import (PyExc, Flow, excValue, excTb);
+from runtime import (PyExc, Flow, excValue, excTb, STACK_CHECK_FRAMES);
 from builtins import (Builtins, latin1FromLoupBytes);
 from strutil import (strRepr, asciiRepr, asciiEscape, stripChars, intText, charOf, codeOf, nameIndex);
 from bytesutil import (decodeBytes, byteHex);
@@ -966,6 +966,27 @@ pub class Interp : Builtins implements GilClient {
         }
     }
 
+    ## Calls a special method the interpreter looks up itself (`with`'s
+    ## __enter__ and __exit__): found on the type and bound (a descriptor's
+    ## __get__ runs), not through the instance's __getattribute__ or
+    ## __dict__ (_PyObject_LookupSpecial).
+    pub safe modifier func callSpecialMethod(obj: Value, name: string, args: list[Value], kwargs: dict[string, Value]): Value {
+        match obj {
+            Value.VInst(o) => {
+                match this.classLookup(o.cls, name) {
+                    Some(attr) => {
+                        let bound = this.bindAttr(attr, obj, o.cls);
+                        let result = this.callValue(bound, args, kwargs);
+                        return result;
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return this.callMethod(obj, name, args, kwargs);
+    }
+
     pub safe modifier override func callMethod(obj: Value, name: string, args: list[Value], kwargs: dict[string, Value]): Value {
         match obj {
             Value.VInst(o) => {
@@ -1013,6 +1034,9 @@ pub class Interp : Builtins implements GilClient {
         if (n >= this.recursionLimit) {
             this.raiseErr("RecursionError", "maximum recursion depth exceeded");
         }
+        if (n >= STACK_CHECK_FRAMES) {
+            this.checkNativeStack();
+        }
         if (n > 0) {
             this.frameLines[n - 1] = this.curLine;
         }
@@ -1048,8 +1072,12 @@ pub class Interp : Builtins implements GilClient {
         if (bound and !name.contains(".") and name != "__new__") {
             match selfv {
                 # (a builtin type's method stored on another class and
-                # bound to its instance: `__eq__ = str.__eq__`)
-                Value.VInst(_) => { this.checkDescrSelf(name, ownerKind, selfv); },
+                # bound to its instance: `__eq__ = str.__eq__`,
+                # `__neg__ = dict.copy`)
+                Value.VInst(_) => {
+                    this.checkDescrSelf(name, ownerKind, selfv);
+                    return this.typeMethod(name, ownerKind, this.descrSelfValue(name, ownerKind, selfv), args, kwargs);
+                },
                 _ => {},
             }
             return this.typeMethod(name, ownerKind, selfv, args, kwargs);
@@ -1137,13 +1165,31 @@ pub class Interp : Builtins implements GilClient {
         return this.intOpSlow(op, a, b);
     }
 
+    ## Two ints, strs or floats go straight to binop; the rest, and the
+    ## error of an operand without the operator, go through inplaceOpSlow.
     pub safe modifier override func inplaceOp(op: int, a: Value, b: Value): Value {
         match a {
-            VInt(_) => { return this.binop(op, a, b); },
-            VStr(_) => { return this.binop(op, a, b); },
-            VFloat(_) => { return this.binop(op, a, b); },
-            _ => { return this.inplaceOpSlow(op, a, b); },
+            VInt(_) => {
+                match b {
+                    VInt(_) => { return this.binop(op, a, b); },
+                    _ => {},
+                }
+            },
+            VStr(_) => {
+                match b {
+                    VStr(_) => { return this.binop(op, a, b); },
+                    _ => {},
+                }
+            },
+            VFloat(_) => {
+                match b {
+                    VFloat(_) => { return this.binop(op, a, b); },
+                    _ => {},
+                }
+            },
+            _ => {},
         }
+        return this.inplaceOpSlow(op, a, b);
     }
 
     pub safe modifier override func truthy(v: Value): bool {
@@ -2928,11 +2974,7 @@ pub class Interp : Builtins implements GilClient {
         if (args.len() > 6) {
             return this.typeError(i"function() takes at most 6 arguments ({$ args.len() $} given)");
         }
-        for (key in kwargs.keys()) {
-            if (!argNames.contains(key)) {
-                return this.typeError(i"function() got an unexpected keyword argument '{$ key $}'");
-            }
-        }
+        this.rejectUnexpectedKeywords("function", kwargs, argNames);
         var vals: list[Value] = [];
         var k = 0;
         while (k < 6) {
@@ -3057,6 +3099,31 @@ pub class Interp : Builtins implements GilClient {
                     }
                 },
                 _ => {},
+            }
+        }
+        if (linked == None) {
+            # The function's builtins (func_builtins): its globals' own
+            # __builtins__, else those of the code calling FunctionType.
+            var own: Option[Value] = None;
+            match this.nativeOf(g) {
+                Value.VDict(gd) => { own = this.dictGet(gd, Value.VStr(s_ = "__builtins__")); },
+                _ => {},
+            }
+            match own {
+                Some(bv) => { this.setScopeBuiltins(gscope, bv); },
+                None => {
+                    if (this.frameFns.len() > 0) {
+                        match this.frameGlobalsScope(this.frameFns.len() - 1) {
+                            Some(caller) => {
+                                if (caller.hasBuiltinsMap) {
+                                    let gm = gscope;
+                                    gm.setBuiltinsMap(true, caller.builtinsMap);
+                                }
+                            },
+                            None => {},
+                        }
+                    }
+                },
             }
         }
         let cl = Scope(SC_CELLS, None, None, Some(gscope), None);
@@ -3507,13 +3574,11 @@ pub class Interp : Builtins implements GilClient {
                 var d = this.newDict();
                 this.dictUpdate(d, [m], {}, "argument after **");
                 for (slot in d.liveSlots()) {
-                    let key = match d.keys[slot] {
-                        Value.VStr(s) => s,
-                        _ => {
-                            this.typeError("keywords must be strings");
-                            ""
-                        },
-                    };
+                    var key = "";
+                    match this.keywordName(d.keys[slot]) {
+                        Some(s) => { key = s; },
+                        None => { this.typeError("keywords must be strings"); },
+                    }
                     if (kwSeen.contains(key)) {
                         this.typeError(i"__build_class__() got multiple values for keyword argument '{$ key $}'");
                     }
@@ -4029,7 +4094,7 @@ pub class Interp : Builtins implements GilClient {
                 let wpos = if ((wp0 >> 20) != 0) { wp0 } else { this.curLine };
                 this.curPos = wpos;
                 this.withCheck(mgr);
-                let entered = this.callMethod(mgr, "__enter__", [], {});
+                let entered = this.callSpecialMethod(mgr, "__enter__", [], {});
                 match target {
                     Some(t) => { this.assignTarget(t, entered, scope); },
                     None => {},
@@ -4046,7 +4111,7 @@ pub class Interp : Builtins implements GilClient {
                     this.curLine = wpos & 1048575;
                     this.curPos = wpos;
                     try {
-                        ex = this.callMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {});
+                        ex = this.callSpecialMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {});
                     } catch (PyExc as xe) {
                         this.setExcContext(excValue(xe), ev, false);
                         throw xe;
@@ -4064,7 +4129,7 @@ pub class Interp : Builtins implements GilClient {
                 }
                 this.curLine = wpos & 1048575;
                 this.curPos = wpos;
-                this.callMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
+                this.callSpecialMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
                 return r;
             },
         }
@@ -4468,18 +4533,20 @@ pub class Interp : Builtins implements GilClient {
                 },
                 Arg.DStar(e) => {
                     let m = this.evalExpr(e, scope);
-                    var d = this.newDict();
-                    this.mergeMapping(d, m, true);
-                    for (slot in d.liveSlots()) {
-                        let key = d.keys[slot];
-                        match key {
-                            Value.VStr(s) => {
+                    let (dKeys, dVals) = this.starStarItems(m);
+                    var di = 0;
+                    while (di < dKeys.len()) {
+                        let key = dKeys[di];
+                        let val = dVals[di];
+                        di += 1;
+                        match this.keywordName(key) {
+                            Some(s) => {
                                 if (kw.contains_key(s)) {
                                     this.repeatedKeyword(this.argsCallee(fnv, mname), key);
                                 }
-                                kw[s] = d.vals[slot];
+                                kw[s] = val;
                             },
-                            _ => {
+                            None => {
                                 # Refused after every argument, as in CPython.
                                 for (b in badKeys) {
                                     if (this.pyEq(b, key)) {
@@ -5964,6 +6031,59 @@ pub class Interp : Builtins implements GilClient {
 
     # ------------------------------------------------------------ calls
 
+    ## Raises the TypeError of a keyword argument a Python function does not
+    ## take, with CPython's suggestion among the names it takes by keyword
+    ## (its parameters after the positional-only ones).
+    pub safe modifier func unexpectedKeyword(fname: string, key: string, normalNames: list[string], posOnly: int,
+            kwonlyNames: list[string]): void {
+        var candidates: list[string] = [];
+        var i = posOnly;
+        while (i < normalNames.len()) {
+            candidates.push(normalNames[i]);
+            i += 1;
+        }
+        for (name in kwonlyNames) {
+            candidates.push(name);
+        }
+        this.typeError(this.unexpectedKeywordText(fname, key, candidates));
+        return;
+    }
+
+    ## Raises CPython's too_many_positional TypeError: the positional count
+    ## the function takes, the nargs given and, when keyword-only arguments
+    ## were bound, how many.
+    pub safe modifier func tooManyPositional(fname: string, pfn: PyFunction, normalNames: list[string],
+            kwonlyNames: list[string], bound: set[string], nargs: int): void {
+        var nreq = 0;
+        for (n in normalNames) {
+            if (!pfn.defaults.contains_key(n)) {
+                nreq += 1;
+            }
+        }
+        var kwonlyGiven = 0;
+        for (n in kwonlyNames) {
+            if (bound.contains(n)) {
+                kwonlyGiven += 1;
+            }
+        }
+        let total = normalNames.len();
+        var countText = i"{$ total $} positional argument";
+        if (total != 1) {
+            countText = countText + "s";
+        }
+        if (nreq != total) {
+            countText = i"from {$ nreq $} to {$ total $} positional arguments";
+        }
+        var givenText = str(nargs);
+        if (kwonlyGiven > 0) {
+            let argPlural = if (nargs != 1) { "s" } else { "" };
+            let kwPlural = if (kwonlyGiven != 1) { "s" } else { "" };
+            givenText = i"{$ nargs $} positional argument{$ argPlural $} (and {$ kwonlyGiven $} keyword-only argument{$ kwPlural $})";
+        }
+        let was = if (nargs == 1 and kwonlyGiven == 0) { "was" } else { "were" };
+        this.typeError(i"{$ fname $}() takes {$ countText $} but {$ givenText $} {$ was $} given");
+        return;
+    }
 
     pub safe modifier func bindArgsFull(pfn: PyFunction, scope: Scope, args: list[Value], kwargs: dict[string, Value]): void {
         let params = pfn.fd.params;
@@ -6021,25 +6141,17 @@ pub class Interp : Builtins implements GilClient {
                 },
             }
         }
+        # Too many positional arguments is reported after the keyword
+        # arguments are bound, as CPython's initialize_locals does (an
+        # unexpected keyword is the error then).
+        var tooMany = false;
         if (ai < nargs) {
             if (hasStar) {
                 if (starName != "") {
                     scope.setVar(starName, this.mkTuple(args.slice(ai)));
                 }
             } else {
-                var nreq = 0;
-                for (n in normalNames) {
-                    if (!pfn.defaults.contains_key(n)) {
-                        nreq += 1;
-                    }
-                }
-                let total = normalNames.len();
-                let was = if (nargs == 1) { "was" } else { "were" };
-                if (nreq == total) {
-                    let plural = if (total == 1) { "" } else { "s" };
-                    this.typeError(i"{$ fname $}() takes {$ total $} positional argument{$ plural $} but {$ nargs $} {$ was $} given");
-                }
-                this.typeError(i"{$ fname $}() takes from {$ nreq $} to {$ total $} positional arguments but {$ nargs $} {$ was $} given");
+                tooMany = true;
             }
         } else if (hasStar and starName != "") {
             scope.setVar(starName, this.mkTuple([]));
@@ -6070,8 +6182,11 @@ pub class Interp : Builtins implements GilClient {
             } else if (hasDstar) {
                 this.dictSet(edits: extra, Value.VStr(s_ = k), v);
             } else {
-                this.typeError(i"{$ fname $}() got an unexpected keyword argument '{$ k $}'");
+                this.unexpectedKeyword(fname, k, normalNames, posOnly, kwonlyNames);
             }
+        }
+        if (tooMany) {
+            this.tooManyPositional(fname, pfn, normalNames, kwonlyNames, bound, nargs);
         }
         if (hasDstar) {
             scope.setVar(dstarName, Value.VDict(o_ = extra));
@@ -8243,7 +8358,7 @@ pub class Interp : Builtins implements GilClient {
         for (kn in kw.keys()) {
             let at = nameIndex(importParams, kn);
             if (at < 0) {
-                return this.typeError(i"__import__() got an unexpected keyword argument '{$ kn $}'");
+                return this.typeError(this.unexpectedKeywordText("__import__", kn, importParams));
             }
             if (at < pargs.len()) {
                 return this.typeError(i"argument for __import__() given by name ('{$ kn $}') and position ({$ at + 1 $})");
@@ -8772,6 +8887,10 @@ pub class Interp : Builtins implements GilClient {
         }
         let sc = m.scope;
         if (this.machineryBusy or (sc.vars.contains_key("__spec__") and sc.vars.contains_key("__loader__"))) {
+            return;
+        }
+        # (One module.__new__ made, without a __name__ yet, has none.)
+        if (!sc.vars.contains_key("__name__")) {
             return;
         }
         this.moduleSpecAttr(m, "__loader__");
@@ -10305,11 +10424,7 @@ pub class Interp : Builtins implements GilClient {
             }
             k += 1;
         }
-        for (kn in kwargs.keys()) {
-            if (!names.contains(kn)) {
-                return this.typeError(i"traceback() got an unexpected keyword argument '{$ kn $}'");
-            }
-        }
+        this.rejectUnexpectedKeywords("traceback", kwargs, names);
         match vals[0] {
             Value.VNone => {},
             _ => {
@@ -11777,14 +11892,88 @@ pub class Interp : Builtins implements GilClient {
         this.typeError(i"{$ who $}got multiple values for keyword argument '{$ this.pyStr(key) $}'");
     }
 
+    ## The name a keyword argument unpacked from a mapping has: a str, or
+    ## the text of an instance of a str subclass (CPython takes either);
+    ## None for any other key.
+    pub safe modifier func keywordName(key: Value): Option[string] {
+        match key {
+            Value.VStr(s) => { return Some(s); },
+            Value.VInst(_) => {
+                match this.nativeOf(key) {
+                    Value.VStr(s) => { return Some(s); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return None;
+    }
+
+    ## A key of a call's **mapping as the call's keyword dict holds it: an
+    ## instance of a str subclass as its str, so its __hash__ and __eq__ do
+    ## not run again; any other key as it is.
+    pub safe modifier func keywordKey(key: Value): Value {
+        match key {
+            Value.VInst(_) => {
+                match this.keywordName(key) {
+                    Some(s) => {
+                        let plain = Value.VStr(s_ = s);
+                        return plain;
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return key;
+    }
+
+    ## The keys and values a call's **mapping passes: a dict's own (CPython
+    ## copies them with the hashes the dict stored, so no key's __hash__
+    ## runs), also a dict subclass's that does not define __iter__, whose
+    ## keys() is then not called; else those of a dict made from the
+    ## mapping's keys() and __getitem__.
+    pub safe modifier func starStarItems(m: Value): (list[Value], list[Value]) {
+        var d = this.newDict();
+        var own = false;
+        match m {
+            Value.VDict(md) => {
+                d = md;
+                own = true;
+            },
+            Value.VInst(o) => {
+                match o.native {
+                    Value.VDict(nd) => {
+                        if (this.userMethod(o.cls, "__iter__") == None) {
+                            d = nd;
+                            own = true;
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        if (!own) {
+            this.mergeMapping(d, m, true);
+        }
+        var keys: list[Value] = [];
+        var vals: list[Value] = [];
+        for (slot in d.liveSlots()) {
+            keys.push(d.keys[slot]);
+            vals.push(d.vals[slot]);
+        }
+        return (keys, vals);
+    }
+
     pub safe modifier func vmKwargs(v: Value): dict[string, Value] {
         var out: dict[string, Value] = {};
         match v {
             Value.VDict(d) => {
                 for (slot in d.liveSlots()) {
-                    match d.keys[slot] {
-                        Value.VStr(k) => { out[k] = d.vals[slot]; },
-                        _ => { this.typeError("keywords must be strings"); },
+                    match this.keywordName(d.keys[slot]) {
+                        Some(k) => { out[k] = d.vals[slot]; },
+                        None => { this.typeError("keywords must be strings"); },
                     }
                 }
             },
@@ -12070,13 +12259,13 @@ pub class Interp : Builtins implements GilClient {
                 # WITH_ENTER
                 let mgr = vs.s[vs.s.len() - 1];
                 this.withCheck(mgr);
-                vs.s.push(if (this.monOn == 0) { this.callMethod(mgr, "__enter__", [], {}) } else { this.monCallMethod(code, fnv, ip - 2, mgr, "__enter__", [], {}) });
+                vs.s.push(if (this.monOn == 0) { this.callSpecialMethod(mgr, "__enter__", [], {}) } else { this.monCallMethod(code, fnv, ip - 2, mgr, "__enter__", [], {}) });
             },
             57 => {
                 # WITH_EXIT
                 let mgr = vs.s.pop();
                 if (this.monOn == 0) {
-                    this.callMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
+                    this.callSpecialMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
                 } else {
                     this.monCallMethod(code, fnv, ip - 2, mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
                 }
@@ -12094,7 +12283,7 @@ pub class Interp : Builtins implements GilClient {
                         this.handling.push(ev);
                         this.handlingTb.push(vs.tbs[vs.tbs.len() - 1]);
                         try {
-                            let ex = this.callMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {});
+                            let ex = this.callSpecialMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {});
                             suppressed = this.truthy(ex);
                         } catch (PyExc as xe) {
                             this.setExcContext(excValue(xe), ev, false);
@@ -12155,19 +12344,20 @@ pub class Interp : Builtins implements GilClient {
             62 => {
                 # DICT_MERGE: a call's **mapping (arg: cArgsEx's meth)
                 let m = vs.s.pop();
-                var src = this.newDict();
-                this.mergeMapping(src, m, true);
+                let (srcKeys, srcVals) = this.starStarItems(m);
                 match vs.s[vs.s.len() - 1] {
                     Value.VDict(d) => {
                         # Keys that are not strings are refused by the call
                         # (vmKwargs), after every argument, as in CPython.
-                        for (slot in src.liveSlots()) {
-                            let key = src.keys[slot];
+                        var si = 0;
+                        while (si < srcKeys.len()) {
+                            let key = this.keywordKey(srcKeys[si]);
                             match this.dictGet(d, key) {
                                 Some(_) => { this.repeatedKeyword(this.vmCallee(code, vs, arg), key); },
                                 None => {},
                             }
-                            this.dictSet(edits: d, key, src.vals[slot]);
+                            this.dictSet(edits: d, key, srcVals[si]);
+                            si += 1;
                         }
                     },
                     _ => {},
@@ -12288,7 +12478,7 @@ pub class Interp : Builtins implements GilClient {
             68 => {
                 # ASYNC_WITH_EXIT
                 let mgr = vs.s.pop();
-                vs.s.push(this.callMethod(mgr, "__aexit__", [Value.VNone, Value.VNone, Value.VNone], {}));
+                vs.s.push(this.callSpecialMethod(mgr, "__aexit__", [Value.VNone, Value.VNone, Value.VNone], {}));
             },
             69 => {
                 # ASYNC_WITH_EXC
@@ -12301,7 +12491,7 @@ pub class Interp : Builtins implements GilClient {
                     },
                     _ => {},
                 }
-                vs.s.push(this.callMethod(mgr, "__aexit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {}));
+                vs.s.push(this.callSpecialMethod(mgr, "__aexit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {}));
             },
             70 => {
                 # ASYNC_WITH_EXC_END
@@ -14957,7 +15147,7 @@ pub class Interp : Builtins implements GilClient {
                     this.curLine = wpos & 1048575;
                     this.curPos = wpos;
                     try {
-                        ex = this.callMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {});
+                        ex = this.callSpecialMethod(mgr, "__exit__", [Value.VClass(o_ = this.typeOf(ev)), ev, this.excTb(ev)], {});
                     } catch (PyExc as xe) {
                         this.setExcContext(excValue(xe), ev, false);
                         throw xe;

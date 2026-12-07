@@ -14,3 +14,20 @@ import _warnings, _datetime, types
 print(_warnings.warn is warnings.warn, isinstance(_datetime.datetime_CAPI, types.CapsuleType), repr(_datetime.datetime_CAPI)[:35])
 import datetime
 print(datetime.datetime(2020, 1, 2, 3, 4) + datetime.timedelta(days=3))
+
+# _scproxy, which urllib.request imports on macOS: the system's proxy
+# settings (their form; the values depend on the machine).
+if sys.platform == "darwin":
+    import _scproxy
+    import urllib.request
+    _settings = _scproxy._get_proxy_settings()
+    if _settings is None:
+        # (The system's settings are unknown: under `loup run`, which runs
+        # no processes.)
+        _settings = {"exclude_simple": False}
+    _proxies = _scproxy._get_proxies()
+    print("_scproxy", type(_scproxy._get_proxies).__name__, isinstance(_settings["exclude_simple"], bool),
+          isinstance(_settings.get("exceptions", ()), tuple), isinstance(_proxies, dict),
+          all(url.startswith("http://") for url in _proxies.values()), isinstance(urllib.request.getproxies(), dict))
+else:
+    print("_scproxy builtin_function_or_method True True True True True")

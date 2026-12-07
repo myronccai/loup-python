@@ -156,3 +156,15 @@ class Ty(type):
 
 for c in (Plain, Slotted, WeakOnly, L, T, D, E, Ty):
     print("class flags", c.__name__, hex(c.__flags__))
+
+# Constructors refuse keywords they do not take, as Argument Clinic does.
+show("str bogus", lambda: str(bogus=1))
+show("str object twice", lambda: str(1, object=2))
+show("str object", lambda: str(object=5))
+show("bytes bogus", lambda: bytes(b"", bogus=1))
+show("bytearray bogus", lambda: bytearray(bogus=1))
+show("slice keyword", lambda: slice(1, x=2))
+show("memoryview none", lambda: memoryview())
+show("memoryview two", lambda: memoryview(b"", b""))
+show("memoryview keyword", lambda: memoryview(bogus=1))
+show("memoryview object", lambda: memoryview(object=b"ab").tobytes())

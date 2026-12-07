@@ -47,4 +47,140 @@ method hash True True False 1
 type.__call__ 5 6 1 <class 'int'>
 type.__call__ non-type TypeError descriptor '__call__' requires a 'type' object but received a 'int'
 type.mro non-type TypeError descriptor 'mro' for 'type' objects doesn't apply to a 'int' object
+classmethod {'__module__': '__main__', '__name__': 'wrapped_fn', '__qualname__': 'wrapped_fn', '__doc__': 'wrapped doc'} True True
+classmethod False no extra True
+classmethod {'a': <class 'int'>, 'return': <class 'str'>} ['__annotations__', '__doc__', '__module__', '__name__', '__qualname__']
+classmethod 42 True
+classmethod del x AttributeError 'classmethod' object has no attribute 'x'
+classmethod set __func__ AttributeError readonly attribute
+classmethod set __isabstractmethod__ AttributeError attribute '__isabstractmethod__' of 'classmethod' objects is not writable
+classmethod set __dict__ TypeError __dict__ must be set to a dictionary, not a 'int'
+classmethod del __dict__ TypeError cannot delete __dict__
+classmethod keyword TypeError classmethod() takes no keyword arguments
+classmethod no args TypeError classmethod expected 1 argument, got 0
+classmethod 1 {'a': 1} no name
+staticmethod {'__module__': '__main__', '__name__': 'wrapped_fn', '__qualname__': 'wrapped_fn', '__doc__': 'wrapped doc'} True True
+staticmethod False no extra True
+staticmethod {'a': <class 'int'>, 'return': <class 'str'>} ['__annotations__', '__doc__', '__module__', '__name__', '__qualname__']
+staticmethod 42 True
+staticmethod del x AttributeError 'staticmethod' object has no attribute 'x'
+staticmethod set __func__ AttributeError readonly attribute
+staticmethod set __isabstractmethod__ AttributeError attribute '__isabstractmethod__' of 'staticmethod' objects is not writable
+staticmethod set __dict__ TypeError __dict__ must be set to a dictionary, not a 'int'
+staticmethod del __dict__ TypeError cannot delete __dict__
+staticmethod keyword TypeError staticmethod() takes no keyword arguments
+staticmethod no args TypeError staticmethod expected 1 argument, got 0
+staticmethod 1 {'a': 1} no name
+ImplicitWrappers.__new__ __init_subclass__
+True 2 3 False
+property set fget readonly attribute
+property del fset readonly attribute
+property set __isabstractmethod__ attribute '__isabstractmethod__' of 'property' objects is not writable
+property names given getter doc
+property names after del getter_fn None
+non-str key [('RuntimeWarning', 'non-string key in the __dict__ of class NonStr')] 3
+set-only meta descriptor 42
+key eq KeyError 'from __get__'
+key lt KeyError 'from __get__'
+method __get__ True True
+method __get__ none TypeError __get__(None, None) is invalid
+method repr <bound method ? of 5>
+method repr <bound method name of 5>
+method repr <bound method qualname of 5>
+proxy isinstance True True Proxy
+proxy super ProxSub.f ProxBase.f <super: <class 'ProxBase'>, <ProxSub object>>
+layout ['WeakSlot', 'DictSlot'] (True, True)
+layout ['NamedSlot', 'DictSlot'] (True, False)
+layout ['NamedSlot', 'WeakSlot'] (False, True)
+layout ['int', 'WeakSlot'] (False, True)
+layout ['int', 'Plain'] (True, True)
+layout ['tuple', 'WeakSlot'] (False, True)
+layout ['tuple', 'Plain'] (True, True)
+layout dict {'foo': 42}
+layout getsets ['__dict__']
+layout getsets ['__dict__', '__weakref__']
+layout int weakref slot (False, True)
+layout int plain (True, False)
+member set other TypeError descriptor 'a' for 'NamedSlot' objects doesn't apply to a 'Plain' object
+member get other TypeError descriptor 'a' for 'NamedSlot' objects doesn't apply to a 'Plain' object
+member del other TypeError descriptor 'a' for 'NamedSlot' objects doesn't apply to a 'int' object
+funny new FunnySub 1
+object dict AttributeError 'object' object has no attribute '__dict__'
+type doc set list TypeError cannot set '__doc__' attribute of immutable type 'list'
+type doc set int TypeError descriptor '__doc__' for 'type' objects doesn't apply to a 'int' object
+type doc del TypeError cannot delete '__doc__' attribute of type 'Documented'
+type doc banana
+type mro set AttributeError attribute '__mro__' of 'type' objects is not writable
+int real set AttributeError attribute 'real' of 'int' objects is not writable
+slice start set AttributeError readonly attribute
+bare module <module '?'> False {}
+bare module dict {'foo': 1}
+dict getset bool AttributeError This object has no __dict__
+dict getset slots AttributeError This object has no __dict__
+dict getset type mappingproxy
+weakref getset slots AttributeError This object has no __weakref__
+weakref getset type None
+meta dict getset mappingproxy
+meta dict set AttributeError attribute '__dict__' of 'type' objects is not writable
+module slot unset AttributeError module 'slotted' has no attribute 'a'
+module slots 1 2 False
+module slot deleted AttributeError module 'slotted' has no attribute 'a'
+set_real AttributeError attribute 'real' of 'int' objects is not writable
+del_start AttributeError readonly attribute
+del_method AttributeError 'int' object attribute 'bit_length' is read-only
+del_missing AttributeError 'int' object has no attribute 'foo' and no __dict__ for setting new attributes
+mixed slots 42 {'y': 42} True
+bytearray init bytearray(b'abc\xbd?')
+bytearray subclasses PlainBytes(b'abc') PlainBytes(b'ab') OwnInitBytes(b'') SuperInitBytes(b'h\xe9')
+bytearray subclass str TypeError string argument without an encoding
+devious mro TypeError devious_mro.<locals>.Devious.mro() returned base with unsuitable layout ('dict')
+class assign same slots SlotsBA
+class assign other base TypeError __class__ assignment: 'MoreBA' object layout differs from 'MoreAB'
+bases with list TypeError __bases__ assignment: 'list' object layout differs from 'LayoutC'
+bad classcell TypeError __classcell__ must be a nonlocal cell, not <class 'int'>
+bad qualname TypeError type __qualname__ must be a str, not object
+qualname slot QualnameSlot member_descriptor False
+qualname slot set q
+classmethod new True True
+staticmethod new True
+nameless module False False {} True
+with special lookup ['descr get']
+bases plain ok
+bases dict only TypeError __bases__ assignment: 'TargetPlain' object layout differs from 'object' ok
+bases weak only TypeError __bases__ assignment: 'TargetDictOnly' object layout differs from 'object'
+bases named TypeError __bases__ assignment: 'BasesNamed' object layout differs from 'object'
+bases final TypeError type 'bool' is not an acceptable base type
+str subclass names Fresh Outer.Fresh
+objclass <class 'list'> <class 'int'>
+objclass plain method AttributeError 'builtin_function_or_method' object has no attribute '__objclass__'
+slotnames state (None, {'spam': 42})
+mro pending [None, None, "Cannot extend an incomplete type 'PendingMro'"] PendingMro
+mro without class TypeError super(type, obj): obj (type Dropped) is not an instance or subtype of type (Dropped).
+reentrant bases ['ReB2'] [] ['ReC'] ['ReC', 'ReB2', 'ReA', 'object']
+descriptor docs the real part of a complex number | the imaginary part of a complex number | None | attribute name
+descriptor doc lines 'An integer indicating how many dimensions of a multi-dimensional\n array the memory represents.'
+descriptor kind getset_descriptor True False True False
+descriptor kind member_descriptor True False False True
+descriptor kind member_descriptor True False False True
+descriptor kind getset_descriptor True False True False
+getset __get__ 7 True
+member __set__ 3 3
+member __delete__ False
+finddoc the real part of a complex number | the imaginary part of a complex number
+getset __set__ readonly attribute 'real' of 'int' objects is not writable
+hooked instance hook:x
+object.__getattribute__ no hook: '_HookA' object has no attribute 'x'
+meta hooks M-special 1 M-hook:zzz M-hook:q True
+type.__getattribute__ no hook: type object '_HookC' has no attribute 'zzz'
+meta __getattr__ 1 True dflt
+meta __getattr__ super: 'super' object has no attribute '__getattr__'
+super in metaclass _HookC1
+descriptor type dict getset_descriptor ['__name__', '__qualname__', '__objclass__', '__get__', '__set__', '__delete__'] <attribute '__qualname__' of 'getset_descriptor' objects> real
+descriptor type dict member_descriptor ['__name__', '__qualname__', '__objclass__', '__get__', '__set__', '__delete__'] <attribute '__qualname__' of 'member_descriptor' objects> a
+property AttributeError hook hook:p hook:p True
+DynamicClassAttribute hook scrambled spam scrambled
+property AttributeError without hook: no hook
+descriptor __new__ (2, 1) (2, 1) 1 __main__._NewWrapperDescr | int int | __main__._NewMethodWrapper
+signatures (a) (a) (a) (cls, a)
+method descriptor __get__ a-b False False False
 --- exit 0

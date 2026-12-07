@@ -32,4 +32,6 @@ flags negative ValueError compile(): unrecognised flags
 flags big OverflowError Python int too large to convert to C int
 flags float TypeError 'float' object cannot be interpreted as an integer
 flags known code
+function __builtins__ True
+exec builtins (42, 42) True True False
 --- exit 0

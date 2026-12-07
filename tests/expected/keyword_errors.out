@@ -1,0 +1,82 @@
+== Python functions
+near -> plain() got an unexpected keyword argument 'dat'. Did you mean 'data'?
+near keyword-only -> plain() got an unexpected keyword argument 'usedforsecurty'. Did you mean 'usedforsecurity'?
+far -> plain() got an unexpected keyword argument 'zzzz'
+case -> plain() got an unexpected keyword argument 'DATA'
+positional-only name -> positional_only() got some positional-only arguments passed as keyword arguments: 'a'
+near after positional-only -> positional_only() got an unexpected keyword argument 'd'
+**kwargs takes any -> returned None
+method -> Box.put() got an unexpected keyword argument 'lable'. Did you mean 'label'?
+lambda -> <lambda>.<locals>.<lambda>() got an unexpected keyword argument 'valu'. Did you mean 'value'?
+== builtin functions and types
+print -> print() got an unexpected keyword argument 'sepp'. Did you mean 'sep'?
+print sep first -> print() got an unexpected keyword argument 'sepp'. Did you mean 'sep'?
+sum -> sum() got an unexpected keyword argument 'strat'. Did you mean 'start'?
+sorted -> sort() got an unexpected keyword argument 'kee'. Did you mean 'key'?
+max -> max() got an unexpected keyword argument 'kee'. Did you mean 'key'?
+min -> min() got an unexpected keyword argument 'defualt'. Did you mean 'default'?
+round missing first -> round() missing required argument 'number' (pos 1)
+round -> round() got an unexpected keyword argument 'ndigit'. Did you mean 'ndigits'?
+round too many -> round() takes at most 2 arguments (3 given)
+round by name and position -> argument for round() given by name ('number') and position (1)
+pow missing first -> pow() missing required argument 'exp' (pos 2)
+pow -> pow() got an unexpected keyword argument 'mood'. Did you mean 'mod'?
+int -> int() got an unexpected keyword argument 'bas'. Did you mean 'base'?
+complex -> complex() got an unexpected keyword argument 'rea'. Did you mean 'real'?
+zip -> zip() got an unexpected keyword argument 'strikt'. Did you mean 'strict'?
+map -> map() got an unexpected keyword argument 'strikt'. Did you mean 'strict'?
+bytes -> bytes() got an unexpected keyword argument 'sorce'. Did you mean 'source'?
+str -> str() got an unexpected keyword argument 'objct'. Did you mean 'object'?
+open -> open() got an unexpected keyword argument 'mod'. Did you mean 'mode'?
+module -> module() got an unexpected keyword argument 'dc'. Did you mean 'doc'?
+len -> len() takes no keyword arguments
+isclose -> isclose() got an unexpected keyword argument 'rel_tl'. Did you mean 'rel_tol'?
+prod -> prod() got an unexpected keyword argument 'strt'. Did you mean 'start'?
+nextafter -> nextafter() got an unexpected keyword argument 'step'. Did you mean 'steps'?
+== methods of builtin types
+str.replace -> replace() got an unexpected keyword argument 'cont'. Did you mean 'count'?
+str.replace old -> replace() takes at least 2 positional arguments (0 given)
+str.split -> split() got an unexpected keyword argument 'sepp'. Did you mean 'sep'?
+str.split ok -> returned ['a', 'b']
+list.sort -> sort() got an unexpected keyword argument 'revers'. Did you mean 'reverse'?
+int.to_bytes -> to_bytes() got an unexpected keyword argument 'lenght'. Did you mean 'length'?
+int.to_bytes ok -> returned b'\x01\x00'
+dict.pop -> dict.pop() takes no keyword arguments
+dict.get -> dict.get() takes no keyword arguments
+list.index -> list.index() takes no keyword arguments
+dict.update ok -> returned None
+slot wrapper -> wrapper __add__() takes no keyword arguments
+== exceptions
+NameError -> NameError() got an unexpected keyword argument 'nme'. Did you mean 'name'?
+AttributeError -> AttributeError() got an unexpected keyword argument 'nam'. Did you mean 'name'?
+ImportError -> ImportError() got an unexpected keyword argument 'nam'. Did you mean 'name'?
+== Argument Clinic in extension modules
+a2b_uu() -> binascii.a2b_uu() takes exactly one argument (0 given)
+a2b_uu(x, y) -> binascii.a2b_uu() takes exactly one argument (2 given)
+a2b_uu(data=) -> binascii.a2b_uu() takes no keyword arguments
+b2a_uu() -> b2a_uu() takes exactly 1 positional argument (0 given)
+b2a_uu(backtic=) -> b2a_uu() got an unexpected keyword argument 'backtic'. Did you mean 'backtick'?
+b2a_uu(data=) -> b2a_uu() takes exactly 1 positional argument (0 given)
+hexlify() -> hexlify() missing required argument 'data' (pos 1)
+hexlify(4 args) -> hexlify() takes at most 3 arguments (4 given)
+hexlify(x, data=) -> argument for hexlify() given by name ('data') and position (1)
+hexlify(datum=) -> hexlify() missing required argument 'data' (pos 1)
+crc32(data=) -> binascii.crc32() takes no keyword arguments
+b2a_qp(5 args) -> b2a_qp() takes at most 4 arguments (5 given)
+cmath.sqrt() -> cmath.sqrt() takes exactly one argument (0 given)
+cmath.sqrt(z=) -> cmath.sqrt() takes no keyword arguments
+cmath.log() -> log expected at least 1 argument, got 0
+cmath.log(3 args) -> log expected at most 2 arguments, got 3
+cmath.rect(1) -> rect expected 2 arguments, got 1
+cmath.isclose(1) -> isclose() missing required argument 'b' (pos 2)
+cmath.isclose(3 args) -> isclose() takes exactly 2 positional arguments (3 given)
+cmath.isclose(rel_tl=) -> isclose() got an unexpected keyword argument 'rel_tl'. Did you mean 'rel_tol'?
+bisect_left(kee=) -> bisect_left() got an unexpected keyword argument 'kee'. Did you mean 'key'?
+bisect_left(7 args) -> bisect_left() takes at most 5 arguments (7 given)
+sha256().digest(1) -> SHA256Type.digest() takes no arguments (1 given)
+sha256().hexdigest(x=) -> SHA256Type.hexdigest() takes no keyword arguments
+sha256().copy(1) -> copy() takes no arguments
+sha256(dat=) -> sha256() got an unexpected keyword argument 'dat'. Did you mean 'data'?
+Random().random(1) -> Random.random() takes no arguments (1 given)
+Random().random(x=) -> Random.random() takes no keyword arguments
+--- exit 0

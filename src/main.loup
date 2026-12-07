@@ -161,7 +161,7 @@ safe func runStdin(edits it: Interp): int {
         cfg.inspect = 0;
         it.mainModule();
         if (cfg.quiet == 0) {
-            it.writeErr(i"Python 3.15.2 (loup-python) on {$ it.platformName $}\n");
+            it.writeErr(i"Python 3.15.2 (loup-python) [Loup] on {$ it.platformName $}\n");
             if (cfg.noSite == 0) {
                 it.writeErr("Type \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n");
             }

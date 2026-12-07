@@ -232,10 +232,24 @@ pub class PyByteArray {
 pub class PyTuple {
     pub let id: int;
     pub let items: list[Value];
+    ## Its dict key and hash once computed ("" and false before): CPython
+    ## 3.15 caches a tuple's hash, so its items are hashed once.
+    pub var keyCache: string = "";
+    pub var hashCache: int = 0;
+    pub var hashKnown: bool = false;
 
     new(id: int, items: list[Value]) {
         this.id = id;
         this.items = items;
+    }
+
+    pub modifier func setKeyCache(k: string): void {
+        this.keyCache = k;
+    }
+
+    pub modifier func setHashCache(h: int): void {
+        this.hashCache = h;
+        this.hashKnown = true;
     }
 }
 
@@ -723,6 +737,13 @@ pub class PyFunction {
     ## whether it has CO_ITERABLE_COROUTINE (types.coroutine).
     pub var codeOverride: Value = Value.VNone;
     pub var iterCoro: bool = false;
+    ## Its __dict__ (CPython's func_dict), made when first read or assigned:
+    ## from then on the attributes a program sets are in it, and attrs keeps
+    ## only the special ones (__doc__, __module__, __annotations__, ...).
+    ## `dictShown` is what __dict__ gives: the dict, or the dict subclass
+    ## instance assigned to it.
+    pub var dictObj: Option[PyDict] = None;
+    pub var dictShown: Value = Value.VNone;
 
     new(id: int, fd: FuncDef, closure: Scope, globals: Scope, defaults: dict[string, Value], filename: string, qualname: string) {
         this.id = id;
@@ -770,6 +791,17 @@ pub class PyFunction {
     pub func delAttr(n: string): void {
         this.attrs.remove(n);
     }
+
+    pub modifier func setDict(d: PyDict, shown: Value): void {
+        this.dictObj = Some(d);
+        this.dictShown = shown;
+    }
+}
+
+## The attributes of a function kept in its attrs rather than its __dict__.
+pub func isFuncSpecialAttr(name: string): bool {
+    return name == "__doc__" or name == "__module__" or name == "__annotations__" or name == "__annotate__"
+        or name == "__type_params__" or name == "__closure__";
 }
 
 ## A function implemented by the interpreter. `ownerKind` is the builtin class
@@ -1595,6 +1627,33 @@ pub class PySlice {
     }
 }
 
+## Whether slice s of a sequence of `length` items takes all of them in
+## order, judged from parts that are None or ints only (any other part
+## would need its __index__ called): CPython then returns an exact tuple
+## itself.
+pub func sliceIsWhole(s: PySlice, length: int): bool {
+    var startOk = false;
+    match s.start {
+        VNone => { startOk = true; },
+        VInt(i) => { startOk = i == 0 or i <= 0 - length; },
+        _ => {},
+    }
+    var stopOk = false;
+    match s.stop {
+        VNone => { stopOk = true; },
+        VInt(j) => { stopOk = j >= length; },
+        _ => {},
+    }
+    var stepOk = false;
+    match s.step {
+        VNone => { stepOk = true; },
+        VInt(k) => { stepOk = k == 1; },
+        _ => {},
+    }
+    let whole = startOk and stopOk and stepOk;
+    return whole;
+}
+
 ## staticmethod, classmethod and property objects.
 pub class PyWrapper {
     pub let id: int;
@@ -1611,6 +1670,8 @@ pub class PyWrapper {
     ## Whether a property's doc came from its getter (CPython's getter_doc):
     ## a copy with a new getter then takes the new getter's.
     pub var getterDoc: bool;
+    ## A classmethod's or staticmethod's __dict__, made when first needed.
+    pub var pyd: Option[PyDict] = None;
 
     new(id: int, kind: int, fnv: Value, fset: Value, fdel: Value, doc: Value) {
         this.id = id;
@@ -1635,6 +1696,16 @@ pub class PyWrapper {
     pub modifier func setName(n: Value): void {
         this.name = n;
         this.hasName = true;
+    }
+
+    pub modifier func setDict(d: PyDict): void {
+        this.pyd = Some(d);
+    }
+
+    ## Deleting a property's __name__: it is the getter's again.
+    pub modifier func clearName(): void {
+        this.name = Value.VNone;
+        this.hasName = false;
     }
 }
 

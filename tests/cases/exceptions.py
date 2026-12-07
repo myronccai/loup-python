@@ -241,6 +241,27 @@ for args, kwargs in [((1,), {}), ((1, 2, 3), {}), ((1, 2), {"c": 3, "d": 4}), ((
         print("TypeError:", e)
 
 
+# Too many positional arguments is reported after the keyword arguments
+# are bound: an unexpected or duplicate keyword is the error then, and the
+# count mentions keyword-only arguments given.
+def kw_default(a, b=1, *, k):
+    return a
+
+
+for args, kwargs in [((1,), {"x": 1}), ((1, 2), {"a": 3}), ((1, 2, 3), {"k": 4}), ((1, 2, 3), {}),
+                     ((1, 2, 3), {"k": 4, "z": 5})]:
+    try:
+        print(kw_default(*args, **kwargs))
+    except TypeError as e:
+        print("TypeError:", e)
+for func, args, kwargs in [(lambda: None, (1,), {"x": 1}), (lambda: None, (1,), {}), (lambda: None, (1, 2), {}),
+                           (lambda a: None, (1, 2), {"a": 3})]:
+    try:
+        func(*args, **kwargs)
+    except TypeError as e:
+        print("TypeError:", e)
+
+
 # Exception fields are members: deleting one leaves None (a numeric one
 # cannot be deleted), and args takes any iterable.
 member_cases = [(SyntaxError, ('m',), n) for n in ['msg', 'filename', 'lineno', 'offset', 'end_lineno', 'end_offset', 'text', 'print_file_and_line', '_metadata']]
@@ -278,3 +299,63 @@ se = SubSyntaxError("x")
 se.msg = 3
 del se.msg
 print("sub", se.msg)
+
+
+print("== the C struct's fields stay out of __dict__")
+
+
+class DictFault(Exception):
+    __str__ = object.__str__
+
+    def __init__(self, code: int, text: str) -> None:
+        Exception.__init__(self)
+        self.code = code
+        self.text = text
+        return
+
+    def __repr__(self) -> str:
+        shown = "<DictFault %s: %r>" % (self.code, self.text)
+        return shown
+
+
+df = DictFault(42, "x")
+print(repr(df), "|", str(df), "|", object.__str__(df), "|", df.__dict__, vars(df))
+ve = ValueError(1, 2)
+print(ve.__dict__, vars(ve), object.__str__(ve), object.__repr__(ve)[:20])
+ve.note = 5
+print(ve.__dict__, sorted(dir(ve))[-6:])
+ve.args = ("b",)
+print(ve.__dict__, ve.args, str(ve))
+ve.__dict__["args"] = 9
+print(ve.args, ve.__dict__)
+print(KeyError("k").__dict__, StopIteration(3).__dict__, OSError(2, "no").__dict__, SyntaxError("m").__dict__)
+print(object.__str__(KeyError("k")), object.__str__(OSError(2, "no")), BaseException.__str__(DictFault(1, "y")))
+print(BaseException.__repr__(df), Exception.__repr__(df), super(DictFault, df).__repr__())
+print(object.__repr__([])[:12], object.__repr__(3)[:11], object.__repr__(DictFault(1, "z"))[:27])
+
+ose = OSError(2, "no", "f")
+ose_dict = ose.__dict__
+ose.extra = 1
+print(ose_dict, ose.errno, ose.strerror, ose.filename, str(ose))
+ose.errno = 5
+ose.__dict__["errno"] = 99
+print(ose.errno, ose_dict, str(ose))
+del ose.filename
+print(ose.filename, ose.args)
+sye = SyntaxError("m", ("f.py", 1, 2, "txt", 1, 5))
+print(sye.__dict__, sye.msg, sye.lineno, str(sye))
+sye.__dict__ = {"z": 1}
+print(sye.z, sye.msg, sye.args, vars(sye))
+try:
+    raise KeyError("k")
+except KeyError as ke:
+    print(ke.__dict__, ke.__traceback__ is not None)
+    ke.__traceback__ = None
+    print(ke.__dict__, ke.__traceback__)
+noted = ValueError("v")
+noted.__notes__ = ["n"]
+noted.add_note("m")
+print(noted.__dict__)
+sti = StopIteration(7)
+sti.value = 8
+print(vars(sti), sti.value, sti.args)

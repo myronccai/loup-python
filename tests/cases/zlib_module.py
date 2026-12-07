@@ -51,7 +51,7 @@ o += zd2.decompress(b"", -1); print(len(o), zd2.needs_input, zd2.eof, zd2.unused
 try: zd2.decompress(b"x")
 except EOFError as e: print("EOF", e)
 print(zlib.crc32_combine(zlib.crc32(b"ab"), zlib.crc32(b"cd"), 2) == zlib.crc32(b"abcd"), zlib.adler32_combine(zlib.adler32(b"ab"), zlib.adler32(b"cd"), 2) == zlib.adler32(b"abcd"))
-try: zlib.Compress()
+try: type(zlib.compressobj())()
 except TypeError as e: print("T", e)
 print(zlib.decompress(zlib.compress(bytearray(b"ba"))), zlib.compress(memoryview(b"mv")).hex())
 print(type(zlib.compressobj()).__name__, type(zlib.decompressobj()).__name__, hasattr(zlib, "Compress"))

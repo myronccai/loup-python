@@ -3,4 +3,6 @@ repr RecursionError True
 eq RecursionError True
 True
 reflexive dicts RecursionError True
+repr as str str RecursionError
+repr as str repr RecursionError
 --- exit 0

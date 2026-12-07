@@ -34,8 +34,10 @@ _basic_proxies = {}
 def _supports_weakref(ob: object) -> bool:
     """
         Whether CPython lets ob be weakly referenced: builtin types decide
-        for themselves, and a class whose every class in the MRO declares
-        __slots__ must name __weakref__ in one of them.
+        for themselves; a class written in Python takes weak references
+        when its layout has a __weakref__ (one of its bases has one, or it
+        adds one: implicitly, without __slots__, unless its builtin base has
+        items, or by naming __weakref__ in __slots__).
 
         :param ob: The object.
 
@@ -46,21 +48,12 @@ def _supports_weakref(ob: object) -> bool:
         return False
     if cls.__module__ == "builtins" and cls.__name__.endswith("iterator") and cls.__name__ != "generator":
         return False
-    for klass in cls.__mro__:
-        if klass is object:
-            break
-        own = klass.__dict__
-        if "__slots__" not in own:
-            if klass.__module__ == "builtins":
-                result = klass not in _NO_WEAKREF
-                return result
-            return True
-        slots = own["__slots__"]
-        if isinstance(slots, str):
-            slots = (slots,)
-        if "__weakref__" in slots:
-            return True
-    return False
+    if cls.__module__ == "builtins" and "__slots__" not in cls.__dict__:
+        result = cls not in _NO_WEAKREF
+        return result
+    layout = _loup.type_layout(cls)
+    has_dict, has_weakref = layout
+    return has_weakref
 
 
 def _type_name(cls: type) -> str:

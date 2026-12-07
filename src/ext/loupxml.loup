@@ -1,0 +1,339 @@
+@mode(host.native)
+
+## _loupxml: the Python binding of data.xmlparser (specs/loup-xml.md), on
+## which lib/pyexpat.py builds CPython's pyexpat. A Parser holds one
+## XmlParser. Python feeds it bytes and pulls events with next(), each a
+## tuple whose first item is its kind:
+## - -1 needs input, -2 done, -3 failed (no more items);
+## - 0 to 20, the data.xmlparser EV_ kinds, with the event's fields;
+## - 21, a Default event, with its text.
+## Strings expat passes as NULL are None. Flags expat passes as ints are
+## ints.
+
+from extapi import (ExtModule, ExtCall);
+from values import (Value, ExtObject);
+from runtime import (PyRuntime);
+from bytesutil import (intsFromLatin1, latin1FromInts);
+from data.xmlparser import (XmlParser, XmlEvent, XmlContentModel, xmlErrorString);
+
+## The event kinds next() adds to data.xmlparser's.
+const KIND_NEED_INPUT: int = -1;
+const KIND_DONE: int = -2;
+const KIND_FAILED: int = -3;
+const KIND_DEFAULT: int = 21;
+
+## The Loup object behind a _loupxml.Parser.
+pub class LxParser : ExtObject {
+    pub let p: XmlParser;
+
+    new(p: XmlParser) {
+        this.p = p;
+    }
+}
+
+## The parser a method runs on.
+safe func parserOf(c: ExtCall): XmlParser {
+    let o = c.obj() as LxParser;
+    return o.p;
+}
+
+safe func optStr(v: Option[string]): Value {
+    match v {
+        Some(s) => { return Value.VStr(s_ = s); },
+        None => { return Value.VNone; },
+    }
+}
+
+safe func flag(b: bool): Value {
+    if (b) {
+        return Value.VInt(i_ = 1);
+    }
+    return Value.VInt(i_ = 0);
+}
+
+## A str or None argument as an Option.
+safe func optArg(c: ExtCall, k: int): Option[string] {
+    if (c.isNone(k)) {
+        return None;
+    }
+    let s = c.strArg(k);
+    return Some(s);
+}
+
+## The bytes of a bytes argument.
+safe func bytesArg(c: ExtCall, k: int): list[int] {
+    let r = c.rt;
+    match c.arg(k) {
+        Value.VBytes(b) => {
+            let xs = intsFromLatin1(b);
+            return xs;
+        },
+        _ => {},
+    }
+    r.typeError(i"argument {$ k + 1 $} must be bytes, not {$ r.typeName(c.arg(k)) $}");
+    return [];
+}
+
+## pyexpat's content model tuple: (type, quant, name, children). It
+## recurses as pyexpat's conv_content_model does, so a model nested too
+## deep for the native stack raises RecursionError, as there.
+safe func modelValue(r: PyRuntime, m: XmlContentModel): Value {
+    let rr = r;
+    rr.checkNativeStackIn(" in conv_content_model");
+    var kids: list[Value] = [];
+    for (k in m.children) {
+        kids.push(modelValue(r, k));
+    }
+    let t = rr.mkTuple([Value.VInt(i_ = m.kind), Value.VInt(i_ = m.quant), optStr(m.name), rr.mkTuple(kids)]);
+    return t;
+}
+
+## The tuple of an event.
+safe func eventValue(r: PyRuntime, ev: XmlEvent): Value {
+    let rr = r;
+    var xs: list[Value] = [];
+    match ev {
+        XmlEvent.NeedInput => { xs = [Value.VInt(i_ = KIND_NEED_INPUT)]; },
+        XmlEvent.Done => { xs = [Value.VInt(i_ = KIND_DONE)]; },
+        XmlEvent.Failed => { xs = [Value.VInt(i_ = KIND_FAILED)]; },
+        XmlEvent.StartElement(name_, attrs_, specified_) => {
+            var atts: list[Value] = [];
+            for (a in attrs_) {
+                atts.push(Value.VStr(s_ = a));
+            }
+            xs = [Value.VInt(i_ = 0), Value.VStr(s_ = name_), rr.mkList(atts), Value.VInt(i_ = specified_)];
+        },
+        XmlEvent.EndElement(name_) => { xs = [Value.VInt(i_ = 1), Value.VStr(s_ = name_)]; },
+        XmlEvent.Characters(text_) => {
+            # with its UTF-8 length, which pyexpat's buffer counts
+            xs = [Value.VInt(i_ = 2), Value.VStr(s_ = text_), Value.VInt(i_ = text_.byteLength())];
+        },
+        XmlEvent.ProcessingInstruction(target_, data_) => {
+            xs = [Value.VInt(i_ = 3), Value.VStr(s_ = target_), Value.VStr(s_ = data_)];
+        },
+        XmlEvent.Comment(text_) => { xs = [Value.VInt(i_ = 4), Value.VStr(s_ = text_)]; },
+        XmlEvent.StartCdata => { xs = [Value.VInt(i_ = 5)]; },
+        XmlEvent.EndCdata => { xs = [Value.VInt(i_ = 6)]; },
+        XmlEvent.StartNamespace(prefix_, uri_) => { xs = [Value.VInt(i_ = 7), optStr(prefix_), optStr(uri_)]; },
+        XmlEvent.EndNamespace(prefix_) => { xs = [Value.VInt(i_ = 8), optStr(prefix_)]; },
+        XmlEvent.XmlDecl(version_, encoding_, standalone_) => {
+            xs = [Value.VInt(i_ = 9), optStr(version_), optStr(encoding_), Value.VInt(i_ = standalone_)];
+        },
+        XmlEvent.StartDoctype(name_, sysid_, pubid_, internal_) => {
+            xs = [Value.VInt(i_ = 10), Value.VStr(s_ = name_), optStr(sysid_), optStr(pubid_), flag(internal_)];
+        },
+        XmlEvent.EndDoctype => { xs = [Value.VInt(i_ = 11)]; },
+        XmlEvent.EntityDecl(name_, isParam_, value_, base_, sysid_, pubid_, notation_) => {
+            xs = [Value.VInt(i_ = 12), Value.VStr(s_ = name_), flag(isParam_), optStr(value_), optStr(base_),
+                optStr(sysid_), optStr(pubid_), optStr(notation_)];
+        },
+        XmlEvent.UnparsedEntityDecl(name_, base_, sysid_, pubid_, notation_) => {
+            xs = [Value.VInt(i_ = 13), Value.VStr(s_ = name_), optStr(base_), optStr(sysid_), optStr(pubid_),
+                Value.VStr(s_ = notation_)];
+        },
+        XmlEvent.NotationDecl(name_, base_, sysid_, pubid_) => {
+            xs = [Value.VInt(i_ = 14), Value.VStr(s_ = name_), optStr(base_), optStr(sysid_), optStr(pubid_)];
+        },
+        XmlEvent.ElementDecl(name_, model_) => {
+            xs = [Value.VInt(i_ = 15), Value.VStr(s_ = name_), modelValue(r, model_)];
+        },
+        XmlEvent.AttlistDecl(element_, attr_, kind_, dflt_, required_) => {
+            xs = [Value.VInt(i_ = 16), Value.VStr(s_ = element_), Value.VStr(s_ = attr_), Value.VStr(s_ = kind_),
+                optStr(dflt_), flag(required_)];
+        },
+        XmlEvent.ExternalEntityRef(context_, base_, sysid_, pubid_) => {
+            xs = [Value.VInt(i_ = 17), optStr(context_), optStr(base_), optStr(sysid_), optStr(pubid_)];
+        },
+        XmlEvent.SkippedEntity(name_, isParam_) => {
+            xs = [Value.VInt(i_ = 18), Value.VStr(s_ = name_), flag(isParam_)];
+        },
+        XmlEvent.NotStandalone => { xs = [Value.VInt(i_ = 19)]; },
+        XmlEvent.UnknownEncoding(name_) => { xs = [Value.VInt(i_ = 20), Value.VStr(s_ = name_)]; },
+        XmlEvent.Default(text_) => { xs = [Value.VInt(i_ = KIND_DEFAULT), Value.VStr(s_ = text_)]; },
+    }
+    let t = rr.mkTuple(xs);
+    return t;
+}
+
+safe func intValue(n: int): Value {
+    return Value.VInt(i_ = n);
+}
+
+safe func boolValue(b: bool): Value {
+    return Value.VBool(b_ = b);
+}
+
+## The Parser type.
+safe func addParser(m: ExtModule): void {
+    let mm = m;
+    let t = mm.newType("Parser", ["encoding=None", "separator=None"], func(c: ExtCall): ExtObject {
+        var enc = "";
+        match optArg(c, 0) {
+            Some(e) => { enc = e; },
+            None => {},
+        }
+        let p = XmlParser(enc);
+        match optArg(c, 1) {
+            Some(sep) => {
+                let pp = p;
+                pp.enableNamespaces(sep);
+            },
+            None => {},
+        }
+        return LxParser(p);
+    });
+    let tt = t;
+    tt.method("feed", ["data", "final"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.feedBytes(bytesArg(c, 0), c.boolArg(1));
+        return Value.VNone;
+    });
+    tt.method("feed_buffer", ["data", "request", "final"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.feedBuffer(bytesArg(c, 0), c.intArg(1), c.boolArg(2));
+        return Value.VNone;
+    });
+    tt.method("next", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        let ev = p.next();
+        return eventValue(c.rt, ev);
+    });
+    tt.method("set_interest", ["kind", "on"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.setInterest(c.intArg(0), c.boolArg(1));
+        return Value.VNone;
+    });
+    tt.method("set_default", ["on", "expand"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.setDefaultReporting(c.boolArg(0), c.boolArg(1));
+        return Value.VNone;
+    });
+    tt.method("set_triplets", ["on"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.setReturnTriplets(c.boolArg(0));
+        return Value.VNone;
+    });
+    tt.method("set_base", ["base"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.setBase(optArg(c, 0));
+        return Value.VNone;
+    });
+    tt.method("get_base", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return optStr(p.base());
+    });
+    tt.method("set_pe_parsing", ["mode"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setParamEntityParsing(c.intArg(0)));
+    });
+    tt.method("use_foreign_dtd", ["on"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return intValue(p.useForeignDtd(c.boolArg(0)));
+    });
+    tt.method("set_deferral", ["on"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.setReparseDeferral(c.boolArg(0));
+        return Value.VNone;
+    });
+    tt.method("get_deferral", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.reparseDeferral());
+    });
+    tt.method("set_encoding", ["name"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setEncoding(c.strArg(0)));
+    });
+    tt.method("set_encoding_map", ["map"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setEncodingMap(c.intsArg(0)));
+    });
+    tt.method("line", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return intValue(p.line());
+    });
+    tt.method("column", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return intValue(p.column());
+    });
+    tt.method("byte_index", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return intValue(p.byteIndex());
+    });
+    tt.method("byte_count", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return intValue(p.byteCount());
+    });
+    tt.method("error_code", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return intValue(p.errorCode());
+    });
+    tt.method("fail", ["code"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.fail(c.intArg(0));
+        return Value.VNone;
+    });
+    tt.method("abort", ["code"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.abort(c.intArg(0));
+        return Value.VNone;
+    });
+    tt.method("stop", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        p.stop();
+        return Value.VNone;
+    });
+    tt.method("input_context", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        match p.inputContext() {
+            Some(xs) => { return Value.VBytes(b_ = latin1FromInts(xs)); },
+            None => { return Value.VNone; },
+        }
+    });
+    tt.method("external_parser", ["context", "encoding"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        var enc = "";
+        match optArg(c, 1) {
+            Some(e) => { enc = e; },
+            None => {},
+        }
+        let child = p.externalEntityParser(optArg(c, 0), enc);
+        return c.wrap("_loupxml.Parser", LxParser(child));
+    });
+    tt.method("set_amplification_threshold", ["n"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setAmplificationThreshold(c.intArg(0)));
+    });
+    tt.method("set_amplification_factor", ["f"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setAmplificationFactor(c.floatArg(0)));
+    });
+    tt.method("set_memory_threshold", ["n"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setMemoryThreshold(c.intArg(0)));
+    });
+    tt.method("set_memory_factor", ["f"], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.setMemoryFactor(c.floatArg(0)));
+    });
+    tt.method("is_finished", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.isFinished());
+    });
+    tt.method("is_root", [], func(c: ExtCall): Value {
+        let p = parserOf(c);
+        return boolValue(p.isRoot());
+    });
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc("The Loup XML parser (data.xmlparser), on which pyexpat is built.");
+    addParser(m);
+    mm.function("error_string", ["code"], func(c: ExtCall): Value {
+        let msg = xmlErrorString(c.intArg(0));
+        if (msg == "") {
+            return Value.VNone;
+        }
+        return Value.VStr(s_ = msg);
+    });
+}

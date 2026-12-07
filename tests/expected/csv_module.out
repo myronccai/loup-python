@@ -1,0 +1,608 @@
+default -> (',', True, None, '\r\n', '"', 0, False, False)
+delimiter=None !! builtins.TypeError "delimiter" must be a unicode character, not NoneType
+delimiter='' !! builtins.TypeError "delimiter" must be a unicode character, not a string of length 0
+delimiter='a' -> ('a', True, None, '\r\n', '"', 0, False, False)
+delimiter='ab' !! builtins.TypeError "delimiter" must be a unicode character, not a string of length 2
+delimiter=',' -> (',', True, None, '\r\n', '"', 0, False, False)
+delimiter=' ' -> (' ', True, None, '\r\n', '"', 0, False, False)
+delimiter='\n' !! builtins.ValueError bad delimiter value
+delimiter='\r' !! builtins.ValueError bad delimiter value
+delimiter='\t' -> ('\t', True, None, '\r\n', '"', 0, False, False)
+delimiter='"' !! builtins.ValueError bad delimiter or quotechar value
+delimiter=b'x' !! builtins.TypeError "delimiter" must be a unicode character, not bytes
+delimiter=1 !! builtins.TypeError "delimiter" must be a unicode character, not int
+delimiter=0 !! builtins.TypeError "delimiter" must be a unicode character, not int
+delimiter=1.5 !! builtins.TypeError "delimiter" must be a unicode character, not float
+delimiter=True !! builtins.TypeError "delimiter" must be a unicode character, not bool
+delimiter=[] !! builtins.TypeError "delimiter" must be a unicode character, not list
+delimiter='\x00' -> ('\x00', True, None, '\r\n', '"', 0, False, False)
+delimiter='é' -> ('é', True, None, '\r\n', '"', 0, False, False)
+delimiter='😀' -> ('😀', True, None, '\r\n', '"', 0, False, False)
+delimiter=-1 !! builtins.TypeError "delimiter" must be a unicode character, not int
+delimiter=6 !! builtins.TypeError "delimiter" must be a unicode character, not int
+delimiter=7 !! builtins.TypeError "delimiter" must be a unicode character, not int
+delimiter=1180591620717411303424 !! builtins.TypeError "delimiter" must be a unicode character, not int
+delimiter='xxx' !! builtins.TypeError "delimiter" must be a unicode character, not a string of length 3
+escapechar=None -> (',', True, None, '\r\n', '"', 0, False, False)
+escapechar='' !! builtins.TypeError "escapechar" must be a unicode character or None, not a string of length 0
+escapechar='a' -> (',', True, 'a', '\r\n', '"', 0, False, False)
+escapechar='ab' !! builtins.TypeError "escapechar" must be a unicode character or None, not a string of length 2
+escapechar=',' !! builtins.ValueError bad delimiter or escapechar value
+escapechar=' ' -> (',', True, ' ', '\r\n', '"', 0, False, False)
+escapechar='\n' !! builtins.ValueError bad escapechar value
+escapechar='\r' !! builtins.ValueError bad escapechar value
+escapechar='\t' -> (',', True, '\t', '\r\n', '"', 0, False, False)
+escapechar='"' !! builtins.ValueError bad escapechar or quotechar value
+escapechar=b'x' !! builtins.TypeError "escapechar" must be a unicode character or None, not bytes
+escapechar=1 !! builtins.TypeError "escapechar" must be a unicode character or None, not int
+escapechar=0 !! builtins.TypeError "escapechar" must be a unicode character or None, not int
+escapechar=1.5 !! builtins.TypeError "escapechar" must be a unicode character or None, not float
+escapechar=True !! builtins.TypeError "escapechar" must be a unicode character or None, not bool
+escapechar=[] !! builtins.TypeError "escapechar" must be a unicode character or None, not list
+escapechar='\x00' -> (',', True, '\x00', '\r\n', '"', 0, False, False)
+escapechar='é' -> (',', True, 'é', '\r\n', '"', 0, False, False)
+escapechar='😀' -> (',', True, '😀', '\r\n', '"', 0, False, False)
+escapechar=-1 !! builtins.TypeError "escapechar" must be a unicode character or None, not int
+escapechar=6 !! builtins.TypeError "escapechar" must be a unicode character or None, not int
+escapechar=7 !! builtins.TypeError "escapechar" must be a unicode character or None, not int
+escapechar=1180591620717411303424 !! builtins.TypeError "escapechar" must be a unicode character or None, not int
+escapechar='xxx' !! builtins.TypeError "escapechar" must be a unicode character or None, not a string of length 3
+quotechar=None -> (',', True, None, '\r\n', None, 3, False, False)
+quotechar='' !! builtins.TypeError "quotechar" must be a unicode character or None, not a string of length 0
+quotechar='a' -> (',', True, None, '\r\n', 'a', 0, False, False)
+quotechar='ab' !! builtins.TypeError "quotechar" must be a unicode character or None, not a string of length 2
+quotechar=',' !! builtins.ValueError bad delimiter or quotechar value
+quotechar=' ' -> (',', True, None, '\r\n', ' ', 0, False, False)
+quotechar='\n' !! builtins.ValueError bad quotechar value
+quotechar='\r' !! builtins.ValueError bad quotechar value
+quotechar='\t' -> (',', True, None, '\r\n', '\t', 0, False, False)
+quotechar='"' -> (',', True, None, '\r\n', '"', 0, False, False)
+quotechar=b'x' !! builtins.TypeError "quotechar" must be a unicode character or None, not bytes
+quotechar=1 !! builtins.TypeError "quotechar" must be a unicode character or None, not int
+quotechar=0 !! builtins.TypeError "quotechar" must be a unicode character or None, not int
+quotechar=1.5 !! builtins.TypeError "quotechar" must be a unicode character or None, not float
+quotechar=True !! builtins.TypeError "quotechar" must be a unicode character or None, not bool
+quotechar=[] !! builtins.TypeError "quotechar" must be a unicode character or None, not list
+quotechar='\x00' -> (',', True, None, '\r\n', '\x00', 0, False, False)
+quotechar='é' -> (',', True, None, '\r\n', 'é', 0, False, False)
+quotechar='😀' -> (',', True, None, '\r\n', '😀', 0, False, False)
+quotechar=-1 !! builtins.TypeError "quotechar" must be a unicode character or None, not int
+quotechar=6 !! builtins.TypeError "quotechar" must be a unicode character or None, not int
+quotechar=7 !! builtins.TypeError "quotechar" must be a unicode character or None, not int
+quotechar=1180591620717411303424 !! builtins.TypeError "quotechar" must be a unicode character or None, not int
+quotechar='xxx' !! builtins.TypeError "quotechar" must be a unicode character or None, not a string of length 3
+lineterminator=None !! builtins.TypeError "lineterminator" must be a string, not NoneType
+lineterminator='' -> (',', True, None, '', '"', 0, False, False)
+lineterminator='a' -> (',', True, None, 'a', '"', 0, False, False)
+lineterminator='ab' -> (',', True, None, 'ab', '"', 0, False, False)
+lineterminator=',' !! builtins.ValueError bad delimiter or lineterminator value
+lineterminator=' ' -> (',', True, None, ' ', '"', 0, False, False)
+lineterminator='\n' -> (',', True, None, '\n', '"', 0, False, False)
+lineterminator='\r' -> (',', True, None, '\r', '"', 0, False, False)
+lineterminator='\t' -> (',', True, None, '\t', '"', 0, False, False)
+lineterminator='"' !! builtins.ValueError bad quotechar or lineterminator value
+lineterminator=b'x' !! builtins.TypeError "lineterminator" must be a string, not bytes
+lineterminator=1 !! builtins.TypeError "lineterminator" must be a string, not int
+lineterminator=0 !! builtins.TypeError "lineterminator" must be a string, not int
+lineterminator=1.5 !! builtins.TypeError "lineterminator" must be a string, not float
+lineterminator=True !! builtins.TypeError "lineterminator" must be a string, not bool
+lineterminator=[] !! builtins.TypeError "lineterminator" must be a string, not list
+lineterminator='\x00' -> (',', True, None, '\x00', '"', 0, False, False)
+lineterminator='é' -> (',', True, None, 'é', '"', 0, False, False)
+lineterminator='😀' -> (',', True, None, '😀', '"', 0, False, False)
+lineterminator=-1 !! builtins.TypeError "lineterminator" must be a string, not int
+lineterminator=6 !! builtins.TypeError "lineterminator" must be a string, not int
+lineterminator=7 !! builtins.TypeError "lineterminator" must be a string, not int
+lineterminator=1180591620717411303424 !! builtins.TypeError "lineterminator" must be a string, not int
+lineterminator='xxx' -> (',', True, None, 'xxx', '"', 0, False, False)
+quoting=None !! builtins.TypeError "quoting" must be an integer, not NoneType
+quoting='' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='a' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='ab' !! builtins.TypeError "quoting" must be an integer, not str
+quoting=',' !! builtins.TypeError "quoting" must be an integer, not str
+quoting=' ' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='\n' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='\r' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='\t' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='"' !! builtins.TypeError "quoting" must be an integer, not str
+quoting=b'x' !! builtins.TypeError "quoting" must be an integer, not bytes
+quoting=1 -> (',', True, None, '\r\n', '"', 1, False, False)
+quoting=0 -> (',', True, None, '\r\n', '"', 0, False, False)
+quoting=1.5 !! builtins.TypeError "quoting" must be an integer, not float
+quoting=True !! builtins.TypeError "quoting" must be an integer, not bool
+quoting=[] !! builtins.TypeError "quoting" must be an integer, not list
+quoting='\x00' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='é' !! builtins.TypeError "quoting" must be an integer, not str
+quoting='😀' !! builtins.TypeError "quoting" must be an integer, not str
+quoting=-1 !! builtins.TypeError bad "quoting" value
+quoting=6 !! builtins.TypeError bad "quoting" value
+quoting=7 !! builtins.TypeError bad "quoting" value
+quoting=1180591620717411303424 !! builtins.OverflowError Python int too large to convert to C int
+quoting='xxx' !! builtins.TypeError "quoting" must be an integer, not str
+doublequote=None -> (',', False, None, '\r\n', '"', 0, False, False)
+doublequote='' -> (',', False, None, '\r\n', '"', 0, False, False)
+doublequote='a' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='ab' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=',' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=' ' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='\n' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='\r' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='\t' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='"' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=b'x' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=1 -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=0 -> (',', False, None, '\r\n', '"', 0, False, False)
+doublequote=1.5 -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=True -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=[] -> (',', False, None, '\r\n', '"', 0, False, False)
+doublequote='\x00' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='é' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='😀' -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=-1 -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=6 -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=7 -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote=1180591620717411303424 -> (',', True, None, '\r\n', '"', 0, False, False)
+doublequote='xxx' -> (',', True, None, '\r\n', '"', 0, False, False)
+skipinitialspace=None -> (',', True, None, '\r\n', '"', 0, False, False)
+skipinitialspace='' -> (',', True, None, '\r\n', '"', 0, False, False)
+skipinitialspace='a' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='ab' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=',' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=' ' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='\n' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='\r' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='\t' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='"' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=b'x' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=1 -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=0 -> (',', True, None, '\r\n', '"', 0, False, False)
+skipinitialspace=1.5 -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=True -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=[] -> (',', True, None, '\r\n', '"', 0, False, False)
+skipinitialspace='\x00' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='é' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='😀' -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=-1 -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=6 -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=7 -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace=1180591620717411303424 -> (',', True, None, '\r\n', '"', 0, True, False)
+skipinitialspace='xxx' -> (',', True, None, '\r\n', '"', 0, True, False)
+strict=None -> (',', True, None, '\r\n', '"', 0, False, False)
+strict='' -> (',', True, None, '\r\n', '"', 0, False, False)
+strict='a' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='ab' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=',' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=' ' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='\n' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='\r' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='\t' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='"' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=b'x' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=1 -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=0 -> (',', True, None, '\r\n', '"', 0, False, False)
+strict=1.5 -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=True -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=[] -> (',', True, None, '\r\n', '"', 0, False, False)
+strict='\x00' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='é' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='😀' -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=-1 -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=6 -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=7 -> (',', True, None, '\r\n', '"', 0, False, True)
+strict=1180591620717411303424 -> (',', True, None, '\r\n', '"', 0, False, True)
+strict='xxx' -> (',', True, None, '\r\n', '"', 0, False, True)
+kw {'quotechar': None} -> (',', True, None, '\r\n', None, 3, False, False)
+kw {'quotechar': None, 'quoting': 0} !! builtins.TypeError quotechar must be set if quoting enabled
+kw {'quotechar': None, 'quoting': 3} -> (',', True, None, '\r\n', None, 3, False, False)
+kw {'quotechar': '', 'quoting': 3} !! builtins.TypeError "quotechar" must be a unicode character or None, not a string of length 0
+kw {'delimiter': 'x', 'escapechar': 'x'} !! builtins.ValueError bad delimiter or escapechar value
+kw {'delimiter': 'x', 'quotechar': 'x'} !! builtins.ValueError bad delimiter or quotechar value
+kw {'escapechar': 'x', 'quotechar': 'x'} !! builtins.ValueError bad escapechar or quotechar value
+kw {'delimiter': 'x', 'lineterminator': 'axb'} !! builtins.ValueError bad delimiter or lineterminator value
+kw {'escapechar': 'x', 'lineterminator': 'axb'} !! builtins.ValueError bad escapechar or lineterminator value
+kw {'quotechar': 'x', 'lineterminator': 'x'} !! builtins.ValueError bad quotechar or lineterminator value
+kw {'delimiter': ' ', 'skipinitialspace': True} -> (' ', True, None, '\r\n', '"', 0, True, False)
+kw {'escapechar': ' ', 'skipinitialspace': True} !! builtins.ValueError bad escapechar value
+kw {'quotechar': ' ', 'skipinitialspace': True} !! builtins.ValueError bad quotechar value
+kw {'escapechar': ' '} -> (',', True, ' ', '\r\n', '"', 0, False, False)
+kw {'quotechar': ' '} -> (',', True, None, '\r\n', ' ', 0, False, False)
+kw {'quotechar': '\n'} !! builtins.ValueError bad quotechar value
+kw {'escapechar': '\r'} !! builtins.ValueError bad escapechar value
+kw {'bogus': 1} !! builtins.TypeError this function got an unexpected keyword argument 'bogus'
+kw {'lineterminator': ''} -> (',', True, None, '', '"', 0, False, False)
+kw {'quoting': 3, 'quotechar': None, 'delimiter': ';'} -> (';', True, None, '\r\n', None, 3, False, False)
+kw {'quotechar': '"', 'escapechar': '"', 'delimiter': '"'} !! builtins.ValueError bad delimiter or escapechar value
+kw {'delimiter': '\n', 'quoting': 9} !! builtins.TypeError bad "quoting" value
+kw {'delimiter': 5, 'quoting': 'x'} !! builtins.TypeError "delimiter" must be a unicode character, not int
+kw {'quoting': None} !! builtins.TypeError "quoting" must be an integer, not NoneType
+kw {'doublequote': None} -> (',', False, None, '\r\n', '"', 0, False, False)
+kw {'strict': 'yes'} -> (',', True, None, '\r\n', '"', 0, False, True)
+kw {'skipinitialspace': []} -> (',', True, None, '\r\n', '"', 0, False, False)
+from Src -> (';', True, None, '\n', "'", 0, False, False)
+from Src() -> (';', True, None, '\n', "'", 0, False, False)
+Src + kw -> ('|', True, None, '\n', "'", 0, False, True)
+from Bad !! builtins.ValueError boom
+from Partial -> (',', True, None, '\r\n', '"', 1, False, False)
+from int -> (',', True, None, '\r\n', '"', 0, False, False)
+from None -> (',', True, None, '\r\n', '"', 0, False, False)
+from str unknown !! _csv.Error unknown dialect
+reuse -> True
+reuse kw -> False
+sub -> ('Sub', 'Dialect', True, 'Sub')
+setattr !! builtins.AttributeError attribute 'delimiter' of '_csv.Dialect' objects is not writable
+setattr new !! builtins.AttributeError '_csv.Dialect' object has no attribute 'zzz' and no __dict__ for setting new attributes
+delattr !! builtins.AttributeError attribute 'quoting' of '_csv.Dialect' objects is not writable
+repr type -> ('Dialect', 'Dialect', '_csv', 'CSV dialect\n\nThe Dialect type records CS')
+pickle !! builtins.TypeError cannot pickle 'Dialect' instances
+copy !! builtins.TypeError cannot pickle 'Dialect' instances
+reduce_ex !! builtins.TypeError cannot pickle 'Dialect' instances
+hash -> True
+list -> []
+register -> None
+register2 -> None
+register bad name !! builtins.TypeError dialect name must be a string
+register no args !! builtins.TypeError register_dialect expected at least 1 argument, got 0
+register 3 args !! builtins.TypeError register_dialect expected at most 2 arguments, got 3
+register bad kw !! builtins.TypeError this function got an unexpected keyword argument 'zzz'
+register bad dialect !! builtins.TypeError "delimiter" must be a unicode character, not a string of length 2
+register unhashable-ish -> None
+list -> ['a', 'b', 'cc']
+get -> (';', True, None, '\n', "'", 0, False, True)
+get same -> True
+get unknown !! _csv.Error unknown dialect
+get bad !! _csv.Error unknown dialect
+get unhashable !! builtins.TypeError cannot use 'list' as a dict key (unhashable type: 'list')
+unregister -> None
+unregister again !! _csv.Error unknown dialect
+unregister unhashable !! builtins.TypeError cannot use 'list' as a dict key (unhashable type: 'list')
+unregister kw -> None
+list -> ['cc']
+_dialects -> ['cc']
+D by name -> (',', True, None, '\r\n', '"', 0, False, False)
+reader by name kw -> ('!', True, None, '\r\n', '"', 0, False, False)
+fsl -> 131072
+fsl set -> 131072
+fsl get -> 10
+fsl str !! builtins.TypeError limit must be an integer
+fsl float !! builtins.TypeError limit must be an integer
+fsl bool !! builtins.TypeError limit must be an integer
+fsl big !! builtins.OverflowError Python int too large to convert to C ssize_t
+fsl neg -> 10
+fsl get -> -5
+fsl kw -> -5
+fsl get -> 3
+limit0 -> [['a', 'b']]
+limit0 empty -> [['', ''], []]
+limit3 !! _csv.Error field larger than field limit (3)
+reader() !! builtins.TypeError reader expected at least 1 argument, got 0
+reader(5) !! builtins.TypeError 'int' object is not iterable
+reader 3 pos !! builtins.TypeError reader expected at most 2 arguments, got 3
+reader kw csvfile !! builtins.TypeError reader expected at least 1 argument, got 0
+reader dialect kw -> (';', True, None, '\n', "'", 0, False, False)
+reader bad kw !! builtins.TypeError this function got an unexpected keyword argument 'zzz'
+reader bad dialect !! _csv.Error unknown dialect
+reader none dialect -> (',', True, None, '\r\n', '"', 0, False, False)
+reader attrs -> ('reader', '_csv', 'reader', 0, True, ['a', 'b'], 1, ['c'], 2)
+reader next end !! builtins.StopIteration 
+reader set !! builtins.AttributeError readonly attribute
+reader set dialect !! builtins.AttributeError readonly attribute
+reader set new !! builtins.AttributeError '_csv.reader' object has no attribute 'zz' and no __dict__ for setting new attributes
+Reader() !! builtins.TypeError cannot create '_csv.reader' instances
+Writer() !! builtins.TypeError cannot create '_csv.writer' instances
+type(r)([]) !! builtins.TypeError cannot create '_csv.reader' instances
+Reader is -> (True, 'reader', 'writer')
+pickle reader !! builtins.TypeError cannot pickle '_csv.reader' object
+bytes line !! _csv.Error iterator should return strings, not bytes (the file should be opened in text mode)
+int line !! _csv.Error iterator should return strings, not int (the file should be opened in text mode)
+None line !! _csv.Error iterator should return strings, not NoneType (the file should be opened in text mode)
+strsub line -> [['a', 'b']]
+iter raises !! builtins.KeyError 'in iter'
+writer() !! builtins.TypeError writer expected at least 1 argument, got 0
+writer(5) !! builtins.TypeError argument 1 must have a "write" method
+writer kw !! builtins.TypeError writer expected at least 1 argument, got 0
+writer attrs -> ('writer', '_csv', (',', True, None, '\r\n', '"', 0, False, False))
+writerow ret -> ('ret', 73)
+writerows ret -> None
+rows -> ['a,1,,1.5,True,"x,y","q""q",,b\'b\',(2+3j),1000000000000000000000000000000\r\n', '1\r\n', '2,3\r\n', 'a,b\r\n', '4\r\n', '6\r\n']
+writerow int !! _csv.Error iterable expected, not int
+writerow none !! _csv.Error iterable expected, not NoneType
+writerows int !! builtins.TypeError 'int' object is not iterable
+writerows inner int !! _csv.Error iterable expected, not int
+writerow empty -> (('ret', 2), '\r\n')
+writerow [None] -> (('ret', 4), '""\r\n')
+writerow [''] -> (('ret', 4), '""\r\n')
+writerow str -> (('ret', 7), 'a,b,c\r\n')
+writerow badstr !! builtins.OSError str failed
+writerow badgen !! builtins.KeyError 'gen'
+writer set dialect !! builtins.AttributeError readonly attribute
+writer noncallable write !! builtins.TypeError argument 1 must have a "write" method
+writer noncallable write row !! builtins.TypeError argument 1 must have a "write" method
+write raises !! builtins.OSError disk
+q0 [None] -> ['""\r\n']
+q0 [''] -> ['""\r\n']
+q0 [None, None] -> [',\r\n']
+q0 ['', ''] -> [',\r\n']
+q0 [1, 'a', None, '', 1.5] -> ['1,a,,,1.5\r\n']
+q0 [' a', 'a '] -> [' a,a \r\n']
+q0 ['\n'] -> ['"\n"\r\n']
+q0 ['\r'] -> ['"\r"\r\n']
+q0 ['"'] -> ['""""\r\n']
+q0 [','] -> ['","\r\n']
+q1 [None] -> ['""\r\n']
+q1 [''] -> ['""\r\n']
+q1 [None, None] -> ['"",""\r\n']
+q1 ['', ''] -> ['"",""\r\n']
+q1 [1, 'a', None, '', 1.5] -> ['"1","a","","","1.5"\r\n']
+q1 [' a', 'a '] -> ['" a","a "\r\n']
+q1 ['\n'] -> ['"\n"\r\n']
+q1 ['\r'] -> ['"\r"\r\n']
+q1 ['"'] -> ['""""\r\n']
+q1 [','] -> ['","\r\n']
+q2 [None] -> ['""\r\n']
+q2 [''] -> ['""\r\n']
+q2 [None, None] -> ['"",""\r\n']
+q2 ['', ''] -> ['"",""\r\n']
+q2 [1, 'a', None, '', 1.5] -> ['1,"a","","",1.5\r\n']
+q2 [' a', 'a '] -> ['" a","a "\r\n']
+q2 ['\n'] -> ['"\n"\r\n']
+q2 ['\r'] -> ['"\r"\r\n']
+q2 ['"'] -> ['""""\r\n']
+q2 [','] -> ['","\r\n']
+q3 [None] !! _csv.Error single empty field record must be quoted
+q3 [''] !! _csv.Error single empty field record must be quoted
+q3 [None, None] -> [',\r\n']
+q3 ['', ''] -> [',\r\n']
+q3 [1, 'a', None, '', 1.5] -> ['1,a,,,1.5\r\n']
+q3 [' a', 'a '] -> [' a,a \r\n']
+q3 ['\n'] !! _csv.Error need to escape, but no escapechar set
+q3 ['\r'] !! _csv.Error need to escape, but no escapechar set
+q3 ['"'] !! _csv.Error need to escape, but no escapechar set
+q3 [','] !! _csv.Error need to escape, but no escapechar set
+q4 [None] !! _csv.Error single empty field record must be quoted
+q4 [''] -> ['""\r\n']
+q4 [None, None] -> [',\r\n']
+q4 ['', ''] -> ['"",""\r\n']
+q4 [1, 'a', None, '', 1.5] -> ['1,"a",,"",1.5\r\n']
+q4 [' a', 'a '] -> ['" a","a "\r\n']
+q4 ['\n'] -> ['"\n"\r\n']
+q4 ['\r'] -> ['"\r"\r\n']
+q4 ['"'] -> ['""""\r\n']
+q4 [','] -> ['","\r\n']
+q5 [None] !! _csv.Error single empty field record must be quoted
+q5 [''] -> ['""\r\n']
+q5 [None, None] -> [',\r\n']
+q5 ['', ''] -> ['"",""\r\n']
+q5 [1, 'a', None, '', 1.5] -> ['"1","a",,"","1.5"\r\n']
+q5 [' a', 'a '] -> ['" a","a "\r\n']
+q5 ['\n'] -> ['"\n"\r\n']
+q5 ['\r'] -> ['"\r"\r\n']
+q5 ['"'] -> ['""""\r\n']
+q5 [','] -> ['","\r\n']
+QUOTE -> (0, 1, 2, 3, 4, 5)
+Error -> ('Error', '_csv', (<class '_csv.Error'>, <class 'Exception'>, <class 'BaseException'>, <class 'object'>), None)
+__version__ !! builtins.AttributeError module '_csv' has no attribute '__version__'
+doc reader -> 'Return a reader object that will process lines from the given iterable.\n\nThe "iterable" argument can be any object that returns a line\nof input for each iteration, such as a file object or a list.  The\noptional "dialect" argument defines a CSV dialect.  The function\nalso accepts optional keyword arguments which override settings\nprovided by the dialect.\n\nThe returned object is an iterator.  Each iteration returns a row\nof the CSV file (which can span multiple input lines).\n'
+doc writer -> 'Return a writer object that will write user data on the given file object.\n\nThe "fileobj" argument can be any object that supports the file API.\nThe optional "dialect" argument defines a CSV dialect.  The function\nalso accepts optional keyword arguments which override settings\nprovided by the dialect.\n'
+doc register_dialect -> 'Create a mapping from a string name to a CVS dialect.\n\nThe optional "dialect" argument specifies the base dialect instance\nor the name of the registered dialect.  The function also accepts\noptional keyword arguments which override settings provided by the\ndialect.\n'
+doc unregister_dialect -> 'Delete the name/dialect mapping associated with a string name.'
+doc get_dialect -> 'Return the dialect instance associated with name.'
+doc list_dialects -> 'Return a list of all known dialect names.'
+doc field_size_limit -> 'Sets an upper limit on parsed fields.\n\nReturns old limit. If limit is not given, no new limit is set and\nthe old limit is returned'
+doc D -> 'CSV dialect\n\nThe Dialect type records CSV parsing and generation options.\n'
+doc R -> ('CSV reader\n\nReader objects are responsible for reading and parsing tabular data\nin CSV format.\n', 'CSV writer\n\nWriter objects are responsible for generating tabular data\nin CSV format from sequence input.\n', 'Construct and write a CSV record from an iterable of fields.\n\nNon-string elements will be converted to string.', 'Construct and write a series of iterables to a csv file.\n\nNon-string elements will be converted to string.')
+two positional -> ('|', True, None, '\n', "'", 0, False, False)
+get kw -> (',', True, None, '\r\n', '"', 0, False, False)
+subclass -> 'X'
+== reading
+'a,b,c\r\n1,2,3\r\n' {} -> [['a', 'b', 'c'], ['1', '2', '3']]
+'a,b,c\r\n1,2,3\r\n' {'strict': True} -> [['a', 'b', 'c'], ['1', '2', '3']]
+'a,b,c\r\n1,2,3\r\n' {'escapechar': '\\', 'doublequote': False} -> [['a', 'b', 'c'], ['1', '2', '3']]
+'a,b,c\r\n1,2,3\r\n' {'quoting': 3} -> [['a', 'b', 'c'], ['1', '2', '3']]
+'a,b,c\r\n1,2,3\r\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a,b,c'], ['1,2,3']]
+'a,b\n\n c , d \n' {} -> [['a', 'b'], [], [' c ', ' d ']]
+'a,b\n\n c , d \n' {'strict': True} -> [['a', 'b'], [], [' c ', ' d ']]
+'a,b\n\n c , d \n' {'escapechar': '\\', 'doublequote': False} -> [['a', 'b'], [], [' c ', ' d ']]
+'a,b\n\n c , d \n' {'quoting': 3} -> [['a', 'b'], [], [' c ', ' d ']]
+'a,b\n\n c , d \n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a,b'], [], ['c', ',', 'd', '']]
+'"a,1","b""q",c\n' {} -> [['a,1', 'b"q', 'c']]
+'"a,1","b""q",c\n' {'strict': True} -> [['a,1', 'b"q', 'c']]
+'"a,1","b""q",c\n' {'escapechar': '\\', 'doublequote': False} -> [['a,1', 'b"q"', 'c']]
+'"a,1","b""q",c\n' {'quoting': 3} -> [['"a', '1"', '"b""q"', 'c']]
+'"a,1","b""q",c\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a,1,"b""q",c']]
+'"multi\nline",x\r\n"un' {} -> [['multi\nline', 'x'], ['un']]
+'"multi\nline",x\r\n"un' {'strict': True} !! Error unexpected end of data
+'"multi\nline",x\r\n"un' {'escapechar': '\\', 'doublequote': False} -> [['multi\nline', 'x'], ['un']]
+'"multi\nline",x\r\n"un' {'quoting': 3} -> [['"multi'], ['line"', 'x'], ['"un']]
+'"multi\nline",x\r\n"un' {'skipinitialspace': True, 'delimiter': ' '} -> [['multi\nline,x'], ['un']]
+'a\rb\nc\r\n' {} -> [['a'], ['b'], ['c']]
+'a\rb\nc\r\n' {'strict': True} -> [['a'], ['b'], ['c']]
+'a\rb\nc\r\n' {'escapechar': '\\', 'doublequote': False} -> [['a'], ['b'], ['c']]
+'a\rb\nc\r\n' {'quoting': 3} -> [['a'], ['b'], ['c']]
+'a\rb\nc\r\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a'], ['b'], ['c']]
+'a,"b"c,d\n' {} -> [['a', 'bc', 'd']]
+'a,"b"c,d\n' {'strict': True} !! Error ',' expected after '"'
+'a,"b"c,d\n' {'escapechar': '\\', 'doublequote': False} -> [['a', 'bc', 'd']]
+'a,"b"c,d\n' {'quoting': 3} -> [['a', '"b"c', 'd']]
+'a,"b"c,d\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a,"b"c,d']]
+'"a" ,b\n' {} -> [['a ', 'b']]
+'"a" ,b\n' {'strict': True} !! Error ',' expected after '"'
+'"a" ,b\n' {'escapechar': '\\', 'doublequote': False} -> [['a ', 'b']]
+'"a" ,b\n' {'quoting': 3} -> [['"a" ', 'b']]
+'"a" ,b\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a', ',b']]
+'a\\,b,c\\\nd\n' {} -> [['a\\', 'b', 'c\\'], ['d']]
+'a\\,b,c\\\nd\n' {'strict': True} -> [['a\\', 'b', 'c\\'], ['d']]
+'a\\,b,c\\\nd\n' {'escapechar': '\\', 'doublequote': False} -> [['a,b', 'c\nd']]
+'a\\,b,c\\\nd\n' {'quoting': 3} -> [['a\\', 'b', 'c\\'], ['d']]
+'a\\,b,c\\\nd\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['a\\,b,c\\'], ['d']]
+'1,2.5,x,,""\n' {} -> [['1', '2.5', 'x', '', '']]
+'1,2.5,x,,""\n' {'strict': True} -> [['1', '2.5', 'x', '', '']]
+'1,2.5,x,,""\n' {'escapechar': '\\', 'doublequote': False} -> [['1', '2.5', 'x', '', '']]
+'1,2.5,x,,""\n' {'quoting': 3} -> [['1', '2.5', 'x', '', '""']]
+'1,2.5,x,,""\n' {'skipinitialspace': True, 'delimiter': ' '} -> [['1,2.5,x,,""']]
+'' {} -> []
+'' {'strict': True} -> []
+'' {'escapechar': '\\', 'doublequote': False} -> []
+'' {'quoting': 3} -> []
+'' {'skipinitialspace': True, 'delimiter': ' '} -> []
+'\n' {} -> [[]]
+'\n' {'strict': True} -> [[]]
+'\n' {'escapechar': '\\', 'doublequote': False} -> [[]]
+'\n' {'quoting': 3} -> [[]]
+'\n' {'skipinitialspace': True, 'delimiter': ' '} -> [[]]
+',\n' {} -> [['', '']]
+',\n' {'strict': True} -> [['', '']]
+',\n' {'escapechar': '\\', 'doublequote': False} -> [['', '']]
+',\n' {'quoting': 3} -> [['', '']]
+',\n' {'skipinitialspace': True, 'delimiter': ' '} -> [[',']]
+'a,b\r\r\nc' {} -> [['a', 'b'], [], ['c']]
+'a,b\r\r\nc' {'strict': True} -> [['a', 'b'], [], ['c']]
+'a,b\r\r\nc' {'escapechar': '\\', 'doublequote': False} -> [['a', 'b'], [], ['c']]
+'a,b\r\r\nc' {'quoting': 3} -> [['a', 'b'], [], ['c']]
+'a,b\r\r\nc' {'skipinitialspace': True, 'delimiter': ' '} -> [['a,b'], [], ['c']]
+'a\rb' {} -> [['a'], ['b']]
+'a\rb' {'strict': True} -> [['a'], ['b']]
+'a\rb' {'escapechar': '\\', 'doublequote': False} -> [['a'], ['b']]
+'a\rb' {'quoting': 3} -> [['a'], ['b']]
+'a\rb' {'skipinitialspace': True, 'delimiter': ' '} -> [['a'], ['b']]
+'1,"2",,"",3.5e1\n' {'quoting': 2} -> [[1.0, '2', '', '', 35.0]]
+'1,abc\n' {'quoting': 2} !! ValueError could not convert string to float: 'abc'
+'1,"2",,"",3.5e1\n' {'quoting': 4} -> [[1.0, '2', None, '', 35.0]]
+'1,abc\n' {'quoting': 4} !! ValueError could not convert string to float: 'abc'
+'1,"2",,"",3.5e1\n' {'quoting': 5} -> [['1', '2', None, '', '3.5e1']]
+'1,abc\n' {'quoting': 5} -> [['1', 'abc']]
+'a;b|c' {'delimiter': ';', 'lineterminator': '|'} -> [['a', 'b|c']]
+'a\tb' {'dialect': 'excel-tab'} -> [['a', 'b']]
+'a:b' {'dialect': 'unix', 'delimiter': ':'} -> [['a', 'b']]
+1 ['a', 'b']
+3 ['x\ny', 'z']
+4 ['last']
+'abcd,ef\n' {} -> [['abcd', 'ef']]
+'abcde\n' {} !! Error field larger than field limit (4)
+'"abcde"\n' {} !! Error field larger than field limit (4)
+== writing
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 0} -> 'a,b c,"d,e","f""g","h\ni",,,1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> 'a,b c,"d,e",f\\"g,"h\ni",,,1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 1} -> '"a","b c","d,e","f""g","h\ni","","","1","2.5","True"\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '"a","b c","d,e","f\\"g","h\ni","","","1","2.5","True"\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 2} -> '"a","b c","d,e","f""g","h\ni","","",1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '"a","b c","d,e","f\\"g","h\ni","","",1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 3} !! Error need to escape, but no escapechar set ''
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} -> 'a,b c,d\\,e,f\\"g,h\\\ni,,,1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 4} -> '"a","b c","d,e","f""g","h\ni","",,1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} -> '"a","b c","d,e","f\\"g","h\ni","",,1,2.5,True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 5} -> '"a","b c","d,e","f""g","h\ni","",,"1","2.5","True"\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} -> '"a","b c","d,e","f\\"g","h\ni","",,"1","2.5","True"\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'dialect': 'unix'} -> '"a","b c","d,e","f""g","h\ni","","","1","2.5","True"\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'delimiter': ' ', 'skipinitialspace': True} -> 'a "b c" d,e "f""g" "h\ni" "" "" 1 2.5 True\r\n'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quotechar': "'", 'lineterminator': '!'} -> 'a,b c,\'d,e\',f"g,\'h\ni\',,,1,2.5,True!'
+[['a', 'b c', 'd,e', 'f"g', 'h\ni', '', None, 1, 2.5, True]] {'quotechar': None, 'escapechar': '\\'} -> 'a,b c,d\\,e,f"g,h\\\ni,,,1,2.5,True\r\n'
+[['']] {'quoting': 0} -> '""\r\n'
+[['']] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[['']] {'quoting': 1} -> '""\r\n'
+[['']] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[['']] {'quoting': 2} -> '""\r\n'
+[['']] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[['']] {'quoting': 3} !! Error single empty field record must be quoted ''
+[['']] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} !! Error single empty field record must be quoted ''
+[['']] {'quoting': 4} -> '""\r\n'
+[['']] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[['']] {'quoting': 5} -> '""\r\n'
+[['']] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[['']] {'dialect': 'unix'} -> '""\n'
+[['']] {'delimiter': ' ', 'skipinitialspace': True} -> '""\r\n'
+[['']] {'quotechar': "'", 'lineterminator': '!'} -> "''!"
+[['']] {'quotechar': None, 'escapechar': '\\'} !! Error single empty field record must be quoted ''
+[[None]] {'quoting': 0} -> '""\r\n'
+[[None]] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[[None]] {'quoting': 1} -> '""\r\n'
+[[None]] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[[None]] {'quoting': 2} -> '""\r\n'
+[[None]] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '""\r\n'
+[[None]] {'quoting': 3} !! Error single empty field record must be quoted ''
+[[None]] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} !! Error single empty field record must be quoted ''
+[[None]] {'quoting': 4} !! Error single empty field record must be quoted ''
+[[None]] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} !! Error single empty field record must be quoted ''
+[[None]] {'quoting': 5} !! Error single empty field record must be quoted ''
+[[None]] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} !! Error single empty field record must be quoted ''
+[[None]] {'dialect': 'unix'} -> '""\n'
+[[None]] {'delimiter': ' ', 'skipinitialspace': True} -> '""\r\n'
+[[None]] {'quotechar': "'", 'lineterminator': '!'} -> "''!"
+[[None]] {'quotechar': None, 'escapechar': '\\'} !! Error single empty field record must be quoted ''
+[[]] {'quoting': 0} -> '\r\n'
+[[]] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> '\r\n'
+[[]] {'quoting': 1} -> '\r\n'
+[[]] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '\r\n'
+[[]] {'quoting': 2} -> '\r\n'
+[[]] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '\r\n'
+[[]] {'quoting': 3} -> '\r\n'
+[[]] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} -> '\r\n'
+[[]] {'quoting': 4} -> '\r\n'
+[[]] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} -> '\r\n'
+[[]] {'quoting': 5} -> '\r\n'
+[[]] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} -> '\r\n'
+[[]] {'dialect': 'unix'} -> '\n'
+[[]] {'delimiter': ' ', 'skipinitialspace': True} -> '\r\n'
+[[]] {'quotechar': "'", 'lineterminator': '!'} -> '!'
+[[]] {'quotechar': None, 'escapechar': '\\'} -> '\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 0} -> ',\r\n x,y \r\n'
+[['', ''], [' x', 'y ']] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> ',\r\n x,y \r\n'
+[['', ''], [' x', 'y ']] {'quoting': 1} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 2} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 3} -> ',\r\n x,y \r\n'
+[['', ''], [' x', 'y ']] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} -> ',\r\n x,y \r\n'
+[['', ''], [' x', 'y ']] {'quoting': 4} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 5} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} -> '"",""\r\n" x","y "\r\n'
+[['', ''], [' x', 'y ']] {'dialect': 'unix'} -> '"",""\n" x","y "\n'
+[['', ''], [' x', 'y ']] {'delimiter': ' ', 'skipinitialspace': True} -> '"" ""\r\n" x" "y "\r\n'
+[['', ''], [' x', 'y ']] {'quotechar': "'", 'lineterminator': '!'} -> ',! x,y !'
+[['', ''], [' x', 'y ']] {'quotechar': None, 'escapechar': '\\'} -> ',\r\n x,y \r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 0} -> 'a\\b,c\'d,"e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> 'a\\\\b,c\'d,"e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 1} -> '"a\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '"a\\\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 2} -> '"a\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '"a\\\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 3} !! Error need to escape, but no escapechar set ''
+[['a\\b', "c'd", 'e\rf']] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} -> "a\\\\b,c'd,e\\\rf\r\n"
+[['a\\b', "c'd", 'e\rf']] {'quoting': 4} -> '"a\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} -> '"a\\\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 5} -> '"a\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} -> '"a\\\\b","c\'d","e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'dialect': 'unix'} -> '"a\\b","c\'d","e\rf"\n'
+[['a\\b', "c'd", 'e\rf']] {'delimiter': ' ', 'skipinitialspace': True} -> 'a\\b c\'d "e\rf"\r\n'
+[['a\\b', "c'd", 'e\rf']] {'quotechar': "'", 'lineterminator': '!'} -> "a\\b,'c''d','e\rf'!"
+[['a\\b', "c'd", 'e\rf']] {'quotechar': None, 'escapechar': '\\'} -> "a\\\\b,c'd,e\\\rf\r\n"
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 0} -> '1e+20,-0.0,10000000000000000000000000,(3+4j),b\'by\',"(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 0, 'escapechar': '\\', 'doublequote': False} -> '1e+20,-0.0,10000000000000000000000000,(3+4j),b\'by\',"(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 1} -> '"1e+20","-0.0","10000000000000000000000000","(3+4j)","b\'by\'","(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 1, 'escapechar': '\\', 'doublequote': False} -> '"1e+20","-0.0","10000000000000000000000000","(3+4j)","b\'by\'","(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 2} -> '1e+20,-0.0,10000000000000000000000000,(3+4j),"b\'by\'","(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 2, 'escapechar': '\\', 'doublequote': False} -> '1e+20,-0.0,10000000000000000000000000,(3+4j),"b\'by\'","(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 3} !! Error need to escape, but no escapechar set ''
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 3, 'escapechar': '\\', 'doublequote': False} -> "1e+20,-0.0,10000000000000000000000000,(3+4j),b'by',(1\\, 2)\r\n"
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 4} -> '1e+20,-0.0,10000000000000000000000000,(3+4j),b\'by\',"(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 4, 'escapechar': '\\', 'doublequote': False} -> '1e+20,-0.0,10000000000000000000000000,(3+4j),b\'by\',"(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 5} -> '"1e+20","-0.0","10000000000000000000000000","(3+4j)","b\'by\'","(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quoting': 5, 'escapechar': '\\', 'doublequote': False} -> '"1e+20","-0.0","10000000000000000000000000","(3+4j)","b\'by\'","(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'dialect': 'unix'} -> '"1e+20","-0.0","10000000000000000000000000","(3+4j)","b\'by\'","(1, 2)"\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'delimiter': ' ', 'skipinitialspace': True} -> '1e+20 -0.0 10000000000000000000000000 (3+4j) b\'by\' "(1, 2)"\r\n'
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quotechar': "'", 'lineterminator': '!'} -> "1e+20,-0.0,10000000000000000000000000,(3+4j),'b''by''','(1, 2)'!"
+[[1e+20, -0.0, 10000000000000000000000000, (3+4j), b'by', (1, 2)]] {'quotechar': None, 'escapechar': '\\'} -> "1e+20,-0.0,10000000000000000000000000,(3+4j),b'by',(1\\, 2)\r\n"
+== the csv module
+['cc', 'excel', 'excel-tab', 'unix'] , 1 	
+True True 4 5
+['cc', 'excel', 'excel-tab', 'pipes', 'unix'] |
+[['a|b', "c'd"]] {'dialect': 'pipes'} -> "'a|b'|'c''d'\n"
+"a|'b|c'|d''\n" {'dialect': 'pipes'} -> [['a', 'b|c', "d''"]]
+[['a', 'b|c', "d''"]]
+BadDialect "delimiter" must be a unicode character, not a string of length 2
+['name', 'age', 'city'] [{'name': 'Ann', 'age': '30', 'city': 'Oslo'}, {'name': 'Bob', 'age': '25', 'city': '?'}, {'name': 'Cy', 'age': '41', 'city': 'Rome', 'rest': ['extra', 'more']}] 5
+'a,b\r\n1,"x,y"\r\n,-\r\n-,2\r\n'
+ValueError dict contains fields not in fieldnames: 'z'
+';' '"' False False False
+',' "'" True
+--- exit 0

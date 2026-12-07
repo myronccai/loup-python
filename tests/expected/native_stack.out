@@ -1,0 +1,11 @@
+__call__ RecursionError True
+property RecursionError
+__getattr__ RecursionError True
+map RecursionError True
+lru_cache RecursionError True
+fib(300) after 133235
+__call__ again RecursionError True
+content model 1000 (1, [6])
+content model 500000 RecursionError True True
+done
+--- exit 0

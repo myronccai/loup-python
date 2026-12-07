@@ -87,3 +87,9 @@ print(textwrap.wrap("supercalifragilisticexpialidocious and more", 10))
 print(textwrap.wrap("a-very-long-hyphenated-word-here", 8), textwrap.wrap("x " * 10, 5, max_lines=2))
 print(repr(textwrap.dedent("    def f():\n        return 1\n   \n    x = 2\n")))
 print(repr(textwrap.indent("a\n\nb\n", "> ")), repr(textwrap.indent("a\n\nb\n", "+", lambda line: True)))
+
+# platform parses sys.version, which has CPython's form.
+import platform
+import sys
+print("platform", platform.python_version(), platform.python_implementation(), platform.python_version_tuple(),
+      sys.version.startswith(platform.python_version() + " ("), isinstance(platform.python_compiler(), str))

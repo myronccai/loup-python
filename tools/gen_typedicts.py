@@ -154,6 +154,153 @@ def flagged_types() -> dict:
     return by_key
 
 
+def doc_entry_text(text: str) -> str:
+    """
+        A docstring as TYPE_DESCR_DOCS holds it: newlines as "~", so the Loup
+        literal needs no escapes.
+
+        :param text: The docstring.
+
+        :returns: The encoded docstring.
+        :raises: ValueError
+    """
+    for reserved in ("|", "~", "\"", "\\"):
+        if reserved in text:
+            err_msg = "descriptor docstring contains {!r}: {!r}".format(reserved, text)
+            raise ValueError(err_msg)
+    encoded = text.replace("\n", "~")
+    return encoded
+
+
+# The modules whose functions loup-python makes builtin functions, natively
+# or from Python (Runtime.builtinTextSig looks their signatures up).
+SIGNATURE_MODULES = ("builtins", "math", "cmath", "time", "sys", "_thread", "_signal", "select", "posix",
+                     "binascii", "unicodedata", "_codecs", "_json", "_io", "pyexpat")
+
+
+def loup_literal_text(text: str) -> str:
+    """
+        Text escaped for a Loup string literal.
+
+        :param text: The text.
+
+        :returns: The escaped text.
+    """
+    escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+    return escaped
+
+
+def text_signature_entry(key: str, sig: str) -> str:
+    """
+        One TYPE_TEXT_SIGS entry, "key=sig", escaped for the Loup literal.
+
+        :param key: The entry's key.
+        :param sig: The __text_signature__.
+
+        :returns: The entry.
+        :raises: ValueError if the signature holds the separator.
+    """
+    if "|" in sig:
+        err_msg = "text signature of {} contains '|': {!r}".format(key, sig)
+        raise ValueError(err_msg)
+    entry = key + "=" + loup_literal_text(text=sig)
+    return entry
+
+
+def text_signatures() -> list:
+    """
+        The __text_signature__ of each builtin type, of each method in their
+        __dict__ and of each function of SIGNATURE_MODULES that has one.
+
+        :returns: The TYPE_TEXT_SIGS entries: "key" for a type, "key.name"
+            for its method and "@module.name" for a module's function.
+    """
+    import importlib
+    sigs = []
+    for key, tp in sorted(builtin_types().items()):
+        own = tp.__dict__.get("__text_signature__")
+        type_sig = None
+        if own is None or not isinstance(own, str):
+            type_sig = tp.__text_signature__
+        if isinstance(type_sig, str):
+            sigs.append(text_signature_entry(key=key, sig=type_sig))
+        for n in sorted(tp.__dict__):
+            value = tp.__dict__[n]
+            sig = getattr(value, "__text_signature__", None)
+            if isinstance(sig, str):
+                sigs.append(text_signature_entry(key=key + "." + n, sig=sig))
+    for module_name in SIGNATURE_MODULES:
+        module = importlib.import_module(module_name)
+        for n in sorted(vars(module)):
+            value = vars(module)[n]
+            if not isinstance(value, types.BuiltinFunctionType):
+                continue
+            sig = value.__text_signature__
+            if isinstance(sig, str):
+                sigs.append(text_signature_entry(key="@" + module_name + "." + n, sig=sig))
+    return sigs
+
+
+# Separates TYPE_DOCS entries: docstrings hold "|" and "=", never this.
+DOC_SEPARATOR = "\x1e"
+
+
+def doc_entry(key: str, doc: object) -> list:
+    """
+        One TYPE_DOCS entry, "key=doc", escaped for the Loup literal, when
+        doc is a docstring.
+
+        :param key: The entry's key.
+        :param doc: The object's __doc__.
+
+        :returns: The entry in a list, or an empty list.
+        :raises: ValueError if the docstring holds the separator.
+    """
+    entries = []
+    if not isinstance(doc, str):
+        return entries
+    if DOC_SEPARATOR in doc:
+        err_msg = "docstring of {} contains the separator: {!r}".format(key, doc)
+        raise ValueError(err_msg)
+    entries.append(key + "=" + loup_literal_text(text=doc))
+    return entries
+
+
+def builtin_docs() -> list:
+    """
+        The __doc__ of each builtin type, of each method, slot wrapper and
+        class or static method in their __dict__, and of each builtin
+        function of SIGNATURE_MODULES, as CPython 3.15 gives it (without
+        the signature __text_signature__ holds).
+
+        :returns: The TYPE_DOCS entries, keyed as TYPE_TEXT_SIGS's are.
+    """
+    import importlib
+    docs = []
+    for key, tp in sorted(builtin_types().items()):
+        own = tp.__dict__.get("__doc__")
+        docs.extend(doc_entry(key=key, doc=own))
+        for n in sorted(tp.__dict__):
+            value = tp.__dict__[n]
+            if isinstance(value, (types.MemberDescriptorType, types.GetSetDescriptorType)):
+                continue
+            if isinstance(value, (staticmethod, classmethod)):
+                value = value.__func__
+            elif not callable(value):
+                continue
+            if isinstance(value, type):
+                continue
+            docs.extend(doc_entry(key=key + "." + n, doc=getattr(value, "__doc__", None)))
+    for module_name in SIGNATURE_MODULES:
+        module = importlib.import_module(module_name)
+        for n in sorted(vars(module)):
+            value = vars(module)[n]
+            if not isinstance(value, types.BuiltinFunctionType):
+                continue
+            docs.extend(doc_entry(key="@" + module_name + "." + n, doc=value.__doc__))
+    return docs
+
+
 def main() -> int:
     """
         Writes src/typedicts.loup.
@@ -169,6 +316,7 @@ def main() -> int:
     layouts = []
     sizes = []
     type_flags = []
+    descr_docs = []
     for key, tp in sorted(sized_types().items()):
         sizes.append(f"{key}:{tp.__basicsize__},{tp.__itemsize__};")
     for key, tp in sorted(flagged_types().items()):
@@ -186,6 +334,9 @@ def main() -> int:
                 descr_names.append(f"{key}.{n}:m")
             elif isinstance(value, types.GetSetDescriptorType):
                 descr_names.append(f"{key}.{n}:g")
+            is_descr = isinstance(value, (types.MemberDescriptorType, types.GetSetDescriptorType))
+            if is_descr and value.__doc__ is not None:
+                descr_docs.append(f"{key}.{n}={doc_entry_text(text=value.__doc__)}")
         entries.append(key + ":" + ",".join(names) + ";")
     version = sys.version.split()[0]
     lines = [HEADER.format(version=version)]
@@ -197,6 +348,22 @@ def main() -> int:
     lines.append("## \"key.name:m\" (member) or \"key.name:g\" (getset) for each entry that is")
     lines.append("## a data descriptor, space-separated.")
     lines.append("pub const TYPE_DICT_DESCR: string = \"" + " ".join(descr_names) + "\";")
+    lines.append("")
+    lines.append("## \"key.name=doc\" for each of those descriptors that has a __doc__,")
+    lines.append("## \"|\"-separated, with the docstrings' newlines written \"~\".")
+    lines.append("pub const TYPE_DESCR_DOCS: string = \"" + "|".join(descr_docs) + "\";")
+    lines.append("")
+    sigs = text_signatures()
+    lines.append("## The __text_signature__ of each builtin type (\"key=sig\"), of the methods")
+    lines.append("## in its __dict__ (\"key.name=sig\") and of the functions of the modules")
+    lines.append("## loup-python makes builtin (\"@module.name=sig\"), \"|\"-separated.")
+    lines.append("pub const TYPE_TEXT_SIGS: string = \"" + "|".join(sigs) + "\";")
+    lines.append("")
+    docs = builtin_docs()
+    lines.append("## The __doc__ of each builtin type, of its methods and of the functions of")
+    lines.append("## those modules, keyed as TYPE_TEXT_SIGS's are (\"key=doc\"), separated by")
+    lines.append("## U+001E.")
+    lines.append("pub const TYPE_DOCS: string = \"" + "\\u{1e}".join(docs) + "\";")
     lines.append("")
     lines.append("## \"key:dw\" for the types whose instances have a __dict__ (d) or accept")
     lines.append("## weak references (w), space-separated; the others have neither.")

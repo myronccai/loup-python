@@ -221,3 +221,110 @@ for code in ["try:\n    pass\nexcept A, B as e:\n    pass\n", "try:\n    pass\ne
         print("compiled")
     except SyntaxError as e:
         print("SyntaxError:", e.msg)
+
+# A function's __dict__ is its own (writes through it are its attributes),
+# can be replaced by a dict, and update_wrapper fills it in; the special
+# attributes check what is assigned, and deleting __doc__, __module__ or
+# the defaults leaves None. Every empty tuple is the one empty tuple.
+import functools
+
+
+def plain():
+    pass
+
+
+plain.__dict__["through_dict"] = 1
+plain.direct = 2
+print("live __dict__", plain.through_dict, plain.__dict__, plain.__dict__ is plain.__dict__)
+del plain.__dict__["direct"]
+print("deleted through it", hasattr(plain, "direct"))
+plain.__dict__ = {"fresh": 3, 4: 5}
+print("replaced", plain.fresh, plain.__dict__, hasattr(plain, "through_dict"))
+
+
+class DictSub(dict):
+    pass
+
+
+plain.__dict__ = DictSub(sub=6)
+print("subclass", type(plain.__dict__).__name__, plain.sub)
+for attr, value in [("__name__", 5), ("__qualname__", None), ("__dict__", []), ("__type_params__", [1])]:
+    try:
+        setattr(plain, attr, value)
+    except TypeError as e:
+        print("set", attr, "->", e)
+for attr in ("__name__", "__dict__", "__type_params__", "__code__", "__doc__", "__module__", "__defaults__", "__kwdefaults__"):
+    def victim(a=1, *, b=2):
+        "doc"
+    try:
+        delattr(victim, attr)
+        print("del", attr, "->", getattr(victim, attr))
+    except TypeError as e:
+        print("del", attr, "->", e)
+
+
+def generic[T](a: "annotation"):
+    """Generic."""
+
+
+generic.attr = "copied"
+generic.__wrapped__ = "replaced"
+
+
+def wrapper(b):
+    pass
+
+
+functools.update_wrapper(wrapper, generic)
+print("update_wrapper", wrapper.__name__, wrapper.attr, wrapper.__wrapped__ is generic, wrapper.__type_params__,
+      wrapper.__doc__, sorted(wrapper.__dict__))
+empty = ()
+one = tuple([1])
+print("empty tuple", empty is tuple(), tuple([]) is empty, plain.__type_params__ is empty, id(()) == id(tuple()),
+      one[1:] is empty, one[:] is one, one[0:5] is one, one[::-1] is one, one + () is one, () + one is one)
+
+# dir() of a function or a bound method lists the function's attributes;
+# a builtin object's __class__ cannot be assigned or deleted; a builtin
+# type's static maketrans and its bound methods have a __module__.
+plain.listed = 1
+
+
+class HasMethod:
+    def method(self):
+        pass
+
+
+HasMethod.method.tagged = 2
+print("dir", "listed" in dir(plain), "tagged" in dir(HasMethod().method))
+for label, target in [("function", plain), ("builtin", len), ("int", 5), ("method", HasMethod().method)]:
+    try:
+        target.__class__ = HasMethod
+    except TypeError as e:
+        print("set __class__", label, "->", e)
+    try:
+        del target.__class__
+    except TypeError as e:
+        print("del __class__", label, "->", e)
+for label, get in [("append", lambda: [].append.__module__), ("from_bytes", lambda: int.from_bytes.__module__),
+                   ("maketrans", lambda: str.maketrans.__module__), ("len", lambda: len.__module__)]:
+    try:
+        print("__module__", label, "->", repr(get()))
+    except AttributeError:
+        print("__module__", label, "-> AttributeError")
+
+# A tuple hashes its items once (CPython 3.15 caches a tuple's hash): as a
+# dict key used again and again, and through hash().
+hash_calls = []
+
+
+class CountsHashes:
+    def __hash__(self):
+        hash_calls.append(1)
+        return 7
+
+
+key = (CountsHashes(), 1)
+table = {key: 1}
+print("tuple key", table[key], key in table, table.get(key), len(hash_calls))
+other = (CountsHashes(), 2)
+print("tuple hash", hash(other) == hash(other), len(hash_calls))

@@ -25,5 +25,10 @@ V Inconsistent stream state
 24800 False True b'junk'
 EOF End of stream already reached
 True True
---- exit 1
-AttributeError: module 'zlib' has no attribute 'Compress'. Did you mean '.compress' instead of '.Compress'?
+T cannot create 'zlib.Compress' instances
+b'ba' 789ccb2d0300015200e4
+Compress Decompress False
+453 1103434469 True
+b'hello worl' 24790
+24800 20037614 True
+--- exit 0

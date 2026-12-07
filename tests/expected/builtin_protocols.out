@@ -77,4 +77,112 @@ set.update(dict) 0
 set ops 0
 difference(dict) 0
 issubset 0
+add no args TypeError expected 1 argument, got 0
+add two args TypeError expected 1 argument, got 2
+add keyword TypeError wrapper __add__() takes no keyword arguments
+iadd no args TypeError expected 1 argument, got 0
+pow three args TypeError expected 1 or 2 arguments, got 3
+pow keyword TypeError wrapper __pow__() takes no keyword arguments
+pow with a modulus 3 3 8.0 NotImplemented
+float pow modulus TypeError pow() 3rd argument not allowed unless all arguments are integers
+complex pow modulus ValueError complex modulo
+ternary pow PowInt(3) PowInt(3) 3
+augmented unsupported operand type(s) for +=: 'NoneType' and 'int'
+augmented unsupported operand type(s) for **=: 'NoneType' and 'int'
+augmented unsupported operand type(s) for @=: 'NoneType' and 'int'
+augmented unsupported operand type(s) for //=: 'NoneType' and 'int'
+augmented unsupported operand type(s) for >>=: 'NoneType' and 'int'
+int += None TypeError unsupported operand type(s) for +=: 'int' and 'NoneType'
+reflected first Right.__rfloordiv__ Left.__floordiv__ Left.__floordiv__
+same class declines TypeError unsupported operand type(s) for //: 'Declines' and 'Declines'
+subclass declines, same class TypeError unsupported operand type(s) for +: 'Refuses' and 'Refuses'
+subclass declines, other int (3, 3, 3)
+list subclass declines TypeError unsupported operand type(s) for +: 'RefusingList' and 'RefusingList'
+list subclass declines, list TypeError unsupported operand type(s) for +: 'RefusingList' and 'list'
+list subclass reflects only [1, 1]
+list LenRaises ValueError len
+tuple LenRaises (1,)
+hint asked
+list LenTypeError [1]
+tuple LenTypeError (1,)
+list BadHint TypeError BadHint.__length_hint__() must return an int, not str
+tuple BadHint (1,)
+list NegativeHint ValueError NegativeHint.__length_hint__() must return a non-negative int
+tuple NegativeHint (1,)
+== slices whose __index__ changes the sequence
+get list [[], [], [], [], [], [], [], [], [], [], [], []]
+get bytearray [bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b'')]
+set list [[], [], [], [], [], []]
+set bytearray [bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b'')]
+set2 list [[7, 8], [7, 8], [7, 8], 'attempt to assign sequence of size 2 to extended slice of size 0', [7, 8], 'attempt to assign sequence of size 2 to extended slice of size 0']
+set2 bytearray [bytearray(b'\x07\x08'), bytearray(b'\x07\x08'), bytearray(b'\x07\x08'), 'attempt to assign bytes of size 2 to extended slice of size 0', bytearray(b'\x07\x08'), 'attempt to assign bytes of size 2 to extended slice of size 0']
+del list [[], [], [], [], [], []]
+del bytearray [bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b''), bytearray(b'')]
+bytearray[i:] = bytes 2 bytearray(b'\x00x')
+bytearray[i:] = bytearray 1 bytearray(b'\x00x')
+bytearray[i:] = list 2 bytearray(b'\x00\x01')
+bytearray[i:] = tuple 2 bytearray(b'\x00\x01')
+list slice(None, None, 2) [] ValueError attempt to assign sequence of size 0 to extended slice of size 2
+list slice(None, None, 2) [7] ValueError attempt to assign sequence of size 1 to extended slice of size 2
+list slice(None, None, 2) [7, 8] [7, 1, 8, 3]
+list slice(1, 3, 2) [] ValueError attempt to assign sequence of size 0 to extended slice of size 1
+list slice(1, 3, 2) [7] [0, 7, 2, 3]
+list slice(1, 3, 2) [7, 8] ValueError attempt to assign sequence of size 2 to extended slice of size 1
+list slice(None, None, -3) [] ValueError attempt to assign sequence of size 0 to extended slice of size 2
+list slice(None, None, -3) [7] ValueError attempt to assign sequence of size 1 to extended slice of size 2
+list slice(None, None, -3) [7, 8] [8, 1, 2, 7]
+bytearray slice(None, None, 2) [] bytearray(b'\x01\x03')
+bytearray slice(None, None, 2) [7] ValueError attempt to assign bytes of size 1 to extended slice of size 2
+bytearray slice(None, None, 2) [7, 8] bytearray(b'\x07\x01\x08\x03')
+bytearray slice(1, 3, 2) [] bytearray(b'\x00\x02\x03')
+bytearray slice(1, 3, 2) [7] bytearray(b'\x00\x07\x02\x03')
+bytearray slice(1, 3, 2) [7, 8] ValueError attempt to assign bytes of size 2 to extended slice of size 1
+bytearray slice(None, None, -3) [] bytearray(b'\x01\x02')
+bytearray slice(None, None, -3) [7] ValueError attempt to assign bytes of size 1 to extended slice of size 2
+bytearray slice(None, None, -3) [7, 8] bytearray(b'\x08\x01\x02\x07')
+[] slice(None, None, 2) ValueError attempt to assign sequence of size 1 to extended slice of size 0
+[] slice(None, None, 2) [] [] bytearray(b'')
+[] slice(None, None, -2) ValueError attempt to assign sequence of size 1 to extended slice of size 0
+[] slice(None, None, -2) [] [] bytearray(b'')
+[] slice(0, 0, 3) ValueError attempt to assign sequence of size 1 to extended slice of size 0
+[] slice(0, 0, 3) [] [] bytearray(b'')
+== list searches whose __eq__ changes the list
+clear False [('remove', 'ValueError: list.remove(x): x not in list', []), ('index', 'ValueError: list.index(x): x not in list', []), ('count', 0, []), ('in', False, []), ('eq', False, []), ('lt', True, []), ('gt-other', True, [])]
+clear True [('remove', None, []), ('index', 0, []), ('count', 1, []), ('in', True, []), ('eq', False, []), ('lt', True, []), ('gt-other', True, [])]
+pop False [('remove', 'ValueError: list.remove(x): x not in list', [C]), ('index', 'ValueError: list.index(x): x not in list', [C]), ('count', 0, [C]), ('in', False, [C]), ('eq', False, [C, C]), ('lt', "TypeError: '<' not supported between instances of 'Changing' and 'int'", [C, C]), ('gt-other', "TypeError: '>' not supported between instances of 'int' and 'Changing'", [C, C])]
+pop True [('remove', None, [C]), ('index', 0, [C, C]), ('count', 2, [C]), ('in', True, [C, C]), ('eq', False, [C]), ('lt', True, [C]), ('gt-other', True, [C])]
+append False [('remove', 'ValueError: list.remove(x): x not in list', [C, C, 3, C, C]), ('index', 'ValueError: list.index(x): x not in list', [C, C, 3, C, C]), ('count', 0, [C, C, 3, C, C]), ('in', False, [C, C, 3, C, C]), ('eq', False, [C, C, 3, C]), ('lt', "TypeError: '<' not supported between instances of 'Changing' and 'int'", [C, C, 3, C]), ('gt-other', "TypeError: '>' not supported between instances of 'int' and 'Changing'", [C, C, 3, C])]
+append True [('remove', None, [C, 3, C]), ('index', 0, [C, C, 3, C]), ('count', 2, [C, C, 3, C, C]), ('in', True, [C, C, 3, C]), ('eq', False, [C, C, 3, C, C]), ('lt', False, [C, C, 3, C, C]), ('gt-other', False, [C, C, 3, C, C])]
+== indices past 64 bits
+list ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+tuple ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+str ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+bytes ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+bytearray ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+range ['IndexError: range object index out of range', "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", 'IndexError: range object index out of range', "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+memoryview ["IndexError: cannot fit 'int' into an index-sized integer", 'TypeError: cannot modify read-only memory', 'TypeError: cannot modify read-only memory', "IndexError: cannot fit 'int' into an index-sized integer", 'TypeError: cannot modify read-only memory', 'TypeError: cannot modify read-only memory']
+array ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+deque ["IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer", "IndexError: cannot fit 'int' into an index-sized integer"]
+[1].pop OverflowError Python int too large to convert to C ssize_t
+[].pop OverflowError Python int too large to convert to C ssize_t
+[].pop('x') TypeError 'str' object cannot be interpreted as an integer
+insert OverflowError Python int too large to convert to C ssize_t
+index ValueError list.index(x): x not in list
+writable memoryview del TypeError cannot delete memory
+== a builtin base's __hash__ and a reflected __eq__
+5 7 True True
+True True True
+unhashable type: 'ListFirst'
+cannot use 'ListFirst' as a dict key (unhashable type: 'ListFirst')
+unhashable type: 'PlainList'
+cannot use 'PlainList' as a dict key (unhashable type: 'PlainList')
+unhashable type: 'PlainDict'
+cannot use 'PlainDict' as a dict key (unhashable type: 'PlainDict')
+unhashable type: 'PlainSet'
+cannot use 'PlainSet' as a dict key (unhashable type: 'PlainSet')
+unhashable type: 'PlainByteArray'
+cannot use 'PlainByteArray' as a dict key (unhashable type: 'PlainByteArray')
+True True True True True
+False False True False
+True True False
 --- exit 0

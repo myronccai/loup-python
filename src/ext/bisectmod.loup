@@ -1,0 +1,220 @@
+@mode(host.native)
+
+## `_bisect`: the bisection accelerator, a port of CPython 3.15's
+## Modules/_bisectmodule.c. bisect.py imports bisect_left, bisect_right,
+## insort_left and insort_right over its own.
+##
+## As in CPython:
+## - a call binds as Argument Clinic binds it, with its messages ("missing
+##   required argument 'x' (pos 2)");
+## - lo is a Py_ssize_t, and hi None or -1 means len(a);
+## - a is read through the sequence protocol, so a mapping is "not a
+##   sequence", and an object without __getitem__ "does not support
+##   indexing";
+## - items are compared with `<` only, after key when it is not None;
+## - insort inserts with a.insert(i, x).
+
+from extapi import (ExtModule, ExtCall, ExtFunc);
+from values import (Value, PyClass, BK_USER, BK_DICT);
+from runtime import (PyRuntime);
+
+const MODULE_DOC: string = "Bisection algorithms.\n\nThis module provides support for maintaining a list in sorted order without\nhaving to sort the list after each insertion. For long lists of items with\nexpensive comparison operations, this can be an improvement over the more\ncommon approach.\n";
+const BISECT_LEFT_DOC: string = "Return the index where to insert item x in list a, assuming a is sorted.\n\nThe return value i is such that all e in a[:i] have e < x, and all e in\na[i:] have e >= x.  So if x already appears in the list, a.insert(i, x)\nwill insert just before the leftmost x already there.\n\nOptional args lo (default 0) and hi (default len(a)) bound the\nslice of a to be searched.\n\nA custom key function can be supplied to customize the sort order.";
+const BISECT_RIGHT_DOC: string = "Return the index where to insert item x in list a, assuming a is sorted.\n\nThe return value i is such that all e in a[:i] have e <= x, and all e in\na[i:] have e > x.  So if x already appears in the list, a.insert(i, x)\nwill insert just after the rightmost x already there.\n\nOptional args lo (default 0) and hi (default len(a)) bound the\nslice of a to be searched.\n\nA custom key function can be supplied to customize the sort order.";
+const INSORT_LEFT_DOC: string = "Insert item x in list a, and keep it sorted assuming a is sorted.\n\nIf x is already in a, insert it to the left of the leftmost x.\n\nOptional args lo (default 0) and hi (default len(a)) bound the\nslice of a to be searched.\n\nA custom key function can be supplied to customize the sort order.";
+const INSORT_RIGHT_DOC: string = "Insert item x in list a, and keep it sorted assuming a is sorted.\n\nIf x is already in a, insert it to the right of the rightmost x.\n\nOptional args lo (default 0) and hi (default len(a)) bound the\nslice of a to be searched.\n\nA custom key function can be supplied to customize the sort order.";
+
+const SIGNATURE: string = "($module, /, a, x, lo=0, hi=None, *, key=None)";
+
+## How a value gives its items (CPython's get_sq_item).
+const SEQ_ITEMS: int = 0;
+## A mapping: subscripting looks up keys, not positions.
+const SEQ_MAPPING: int = 1;
+## No subscripting at all.
+const SEQ_NONE: int = 2;
+
+## Whether c's instances are sequences, mappings or neither. A class
+## statement's class (a heap type in CPython) is a sequence when it or a
+## base has __getitem__, even a dict subclass; a builtin type is a mapping
+## when it is dict or mappingproxy.
+safe func classSeqKind(r: PyRuntime, c: PyClass): int {
+    let rr = r;
+    let heapType = c.kind == BK_USER and c.module != "builtins" and !rr.cLayoutClasses.contains(c.id);
+    if (!heapType) {
+        for (k in c.mro) {
+            if (k.kind == BK_DICT or (k.module == "builtins" and k.name == "mappingproxy")) {
+                return SEQ_MAPPING;
+            }
+        }
+    }
+    if (rr.typeHasAttr(c, "__getitem__")) {
+        return SEQ_ITEMS;
+    }
+    return SEQ_NONE;
+}
+
+safe func seqKind(r: PyRuntime, v: Value): int {
+    match v {
+        Value.VList(_) => { return SEQ_ITEMS; },
+        Value.VTuple(_) => { return SEQ_ITEMS; },
+        Value.VStr(_) => { return SEQ_ITEMS; },
+        Value.VBytes(_) => { return SEQ_ITEMS; },
+        Value.VByteArray(_) => { return SEQ_ITEMS; },
+        Value.VRange(_) => { return SEQ_ITEMS; },
+        Value.VDict(_) => { return SEQ_MAPPING; },
+        Value.VInst(o) => {
+            let kind = classSeqKind(r, o.cls);
+            return kind;
+        },
+        _ => { return SEQ_NONE; },
+    }
+}
+
+## len(a) as PySequence_Size reads it: a mapping is not a sequence.
+safe func sequenceSize(r: PyRuntime, a: Value): int {
+    let rr = r;
+    if (seqKind(r, a) == SEQ_MAPPING) {
+        rr.typeError(i"{$ rr.typeName(a) $} is not a sequence");
+    }
+    let n = rr.length(a);
+    return n;
+}
+
+## lo, as Argument Clinic converts a Py_ssize_t.
+safe func ssizeArg(r: PyRuntime, v: Value): int {
+    let rr = r;
+    match v {
+        Value.VBig(_) => {
+            rr.raiseErr("OverflowError", "Python int too large to convert to C ssize_t");
+        },
+        _ => {},
+    }
+    let n = rr.toIndex(v);
+    return n;
+}
+
+## hi: -1 for None (CPython's _Py_convert_optional_to_ssize_t).
+safe func optionalSsizeArg(r: PyRuntime, v: Value): int {
+    let rr = r;
+    match v {
+        Value.VNone => { return -1; },
+        Value.VInt(n) => { return n; },
+        _ => {},
+    }
+    match rr.repeatCount(v) {
+        Some(n) => { return n; },
+        None => {},
+    }
+    rr.typeError(i"argument should be integer or None, not '{$ rr.typeName(v) $}'");
+    return -1;
+}
+
+## The insertion point of x in a[lo:hi] (CPython's internal_bisect_left
+## and internal_bisect_right): x is compared with key(a[i]).
+safe func bisectIndex(r: PyRuntime, a: Value, x: Value, lo0: int, hi0: int, key: Value, right: bool): int {
+    let rr = r;
+    if (lo0 < 0) {
+        rr.raiseErr("ValueError", "lo cannot be negative");
+    }
+    var hi = hi0;
+    if (hi == -1) {
+        hi = sequenceSize(r, a);
+    }
+    let kind = seqKind(r, a);
+    if (kind == SEQ_MAPPING) {
+        rr.typeError(i"{$ rr.typeName(a) $} is not a sequence");
+    }
+    if (kind == SEQ_NONE) {
+        rr.typeError(i"'{$ rr.typeName(a) $}' object does not support indexing");
+    }
+    var hasKey = true;
+    match key {
+        Value.VNone => { hasKey = false; },
+        _ => {},
+    }
+    var lo = lo0;
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2;
+        var litem = rr.getItem(a, Value.VInt(i_ = mid));
+        if (hasKey) {
+            litem = rr.callValue(key, [litem], {});
+        }
+        if (right) {
+            if (rr.lessThan(x, litem)) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        } else {
+            if (rr.lessThan(litem, x)) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    return lo;
+}
+
+## bisect_left or bisect_right: the call's a, x, lo, hi and key.
+safe func bisectCall(c: ExtCall, right: bool): int {
+    let r = c.rt;
+    let lo = ssizeArg(r, c.arg(2));
+    let hi = optionalSsizeArg(r, c.arg(3));
+    let index = bisectIndex(r, c.arg(0), c.arg(1), lo, hi, c.arg(4), right);
+    return index;
+}
+
+## insort_left or insort_right: x goes in at the insertion point of key(x).
+safe func insortCall(c: ExtCall, right: bool): Value {
+    let r = c.rt;
+    let a = c.arg(0);
+    let x = c.arg(1);
+    let lo = ssizeArg(r, c.arg(2));
+    let hi = optionalSsizeArg(r, c.arg(3));
+    let key = c.arg(4);
+    var probe = x;
+    match key {
+        Value.VNone => {},
+        _ => { probe = r.callValue(key, [x], {}); },
+    }
+    let index = bisectIndex(r, a, probe, lo, hi, key, right);
+    r.callMethod(a, "insert", [Value.VInt(i_ = index), x], {});
+    return Value.VNone;
+}
+
+## Gives a function its CPython docstring and __text_signature__, and
+## Argument Clinic's binding.
+safe func describe(f: ExtFunc, doc: string): void {
+    let ff = f;
+    ff.setDoc(doc);
+    ff.setTextSignature(SIGNATURE);
+    ff.useClinic();
+    return;
+}
+
+pub safe func register(m: ExtModule): void {
+    let mm = m;
+    mm.setDoc(MODULE_DOC);
+    let spec = ["a", "x", "lo=0", "hi=None", "*", "key=None"];
+
+    let right = mm.function("bisect_right", spec, func(c: ExtCall): Value {
+        let index = bisectCall(c, true);
+        return Value.VInt(i_ = index);
+    });
+    describe(right, BISECT_RIGHT_DOC);
+    let insRight = mm.function("insort_right", spec, func(c: ExtCall): Value {
+        return insortCall(c, true);
+    });
+    describe(insRight, INSORT_RIGHT_DOC);
+    let left = mm.function("bisect_left", spec, func(c: ExtCall): Value {
+        let index = bisectCall(c, false);
+        return Value.VInt(i_ = index);
+    });
+    describe(left, BISECT_LEFT_DOC);
+    let insLeft = mm.function("insort_left", spec, func(c: ExtCall): Value {
+        return insortCall(c, false);
+    });
+    describe(insLeft, INSORT_LEFT_DOC);
+    return;
+}

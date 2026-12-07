@@ -18,7 +18,7 @@ from values import (Value, vget, OK_PYWRAP, reversedValues, OK_SCOPED, OK_EXT, E
     WR_STATIC, WR_CLASS, WR_PROPERTY, GK_ANEXT_DEFAULT);
 from values import (BK_TRACEBACK, GK_GEN, GK_CORO, GK_AGEN, SC_CLASS);
 from bytesutil import (latin1FromInts, intsFromLatin1, bytesRepr, encodeText, decodeBytes, backslashSurrogates);
-from runtime import (PyRuntime, PyExc, excValue, excStructFieldsOf, isIterKind);
+from runtime import (PyRuntime, PyExc, excValue, excStructFieldsOf, isIterKind, kindIsBaseType);
 from extapi import (ExtModule, ExtFunc, ExtType, ExtCall, EXT_FUNC);
 from ext.registry import (extensionNames, registerExtension);
 from typemethods import (TypeMethods, OK_FILE, OK_VIEW);
@@ -146,7 +146,7 @@ pub class Builtins : TypeMethods {
     pub var rxSubject: RxSubject = RxSubject();
     pub var dspFileMethod: dict[string, int] = {"__repr__": 1, "__enter__": 1, "__iter__": 1, "isatty": 1, "fileno": 1, "close": 1, "__exit__": 1, "write": 2, "writelines": 2, "flush": 2, "read": 2, "readline": 2, "readlines": 2, "__next__": 2, "seek": 2, "tell": 2, "truncate": 2, "readable": 2, "writable": 2};
     pub var dspMathFunc: dict[string, int] = {"floor": 1, "ceil": 1, "trunc": 1, "isqrt": 8, "factorial": 8, "comb": 8, "perm": 8, "gcd": 2, "lcm": 2, "isclose": 2, "prod": 2, "fsum": 2, "dist": 3, "hypot": 3, "frexp": 3, "ldexp": 3, "modf": 4, "isfinite": 4, "isinf": 4, "isnan": 4, "copysign": 4, "fmod": 4, "atan2": 5, "pow": 5, "log": 5, "nextafter": 6, "ulp": 6, "remainder": 6, "sumprod": 6, "fma": 7, "fmax": 7, "fmin": 7, "isnormal": 7, "issubnormal": 7, "signbit": 7};
-    pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6, "lazy_import.__repr__": 6, "lazy_import.resolve": 6, "code.replace": 6, "code.__repr__": 6, "object.__subclasshook__": 6, "object.__reduce_ex__": 4, "object.__getstate__": 4, "property.__get__": 6, "property.__set__": 6, "property.__delete__": 6, "property.__init__": 6, "instattr.__dict__": 6, "instattr.set___dict__": 6, "instattr.del___dict__": 6, "instattr.__weakref__": 6, "instattr.set___weakref__": 6, "instattr.del___weakref__": 6, "property.__set_name__": 6, "staticmethod.__init__": 6, "classmethod.__init__": 6, "staticmethod.__get__": 6, "classmethod.__get__": 6};
+    pub var dspCallSpecial: dict[string, int] = {"object.__init__": 1, "object.__new__": 1, "object.__repr__": 1, "object.__str__": 1, "object.__eq__": 2, "object.__ne__": 2, "object.__hash__": 2, "object.__setattr__": 2, "object.__delattr__": 3, "object.__getattribute__": 3, "object.__format__": 3, "object.__init_subclass__": 3, "object.__lt__": 4, "object.__le__": 4, "object.__gt__": 4, "object.__ge__": 4, "object.__dir__": 4, "object.__sizeof__": 4, "object.__reduce__": 4, "BaseException.__init__": 5, "BaseException.__str__": 5, "BaseException.__repr__": 5, "BaseException.with_traceback": 5, "BaseException.add_note": 6, "property.setter": 6, "property.getter": 6, "property.deleter": 6, "function.__get__": 6, "structseq.__repr__": 6, "lazy_import.__repr__": 6, "lazy_import.resolve": 6, "code.replace": 6, "code.__repr__": 6, "object.__subclasshook__": 6, "object.__reduce_ex__": 4, "object.__getstate__": 4, "property.__get__": 6, "property.__set__": 6, "property.__delete__": 6, "property.__init__": 6, "instattr.__dict__": 6, "instattr.set___dict__": 6, "instattr.del___dict__": 6, "instattr.__weakref__": 6, "instattr.set___weakref__": 6, "instattr.del___weakref__": 6, "property.__set_name__": 6, "staticmethod.__init__": 6, "classmethod.__init__": 6, "staticmethod.__get__": 6, "classmethod.__get__": 6, "method.__get__": 6};
     pub var dspCallBuiltinType: dict[int, int] = {BK_INT: 1, BK_FLOAT: 1, BK_COMPLEX: 1, BK_STR: 1, BK_BOOL: 1, BK_LIST: 2, BK_TUPLE: 2, BK_DICT: 2, BK_SET: 2, BK_FROZENSET: 2, BK_TYPE: 3, BK_RANGE: 3, BK_SLICE: 3, BK_PROPERTY: 3, BK_STATICMETHOD: 4, BK_CLASSMETHOD: 4, BK_SUPER: 4, BK_ENUMERATE: 4, BK_ZIP: 4, BK_MAP: 5, BK_FILTER: 5, BK_REVERSED: 5, BK_OBJECT: 5, BK_NONE: 6, BK_BYTES: 6, BK_BYTEARRAY: 6, BK_METHOD: 6, BK_FROZENDICT: 2, BK_MEMVIEW: 6, BK_SENTINEL: 6, BK_MODULE: 6, BK_CELL: 6, BK_FUNCTION: 6, BK_ELLIPSIS: 6, BK_NOTIMPL: 6};
     pub var dspCallGlobal: dict[string, int] = {"print": 1, "len": 1, "isinstance": 1, "abs": 1, "min": 2, "max": 2, "sum": 2, "sorted": 2, "any": 2, "all": 2, "issubclass": 3, "hasattr": 3, "getattr": 3, "setattr": 3, "delattr": 4, "repr": 4, "ascii": 4, "chr": 4, "ord": 5, "hex": 5, "oct": 5, "bin": 5, "round": 5, "divmod": 5, "pow": 6, "hash": 6, "id": 6, "iter": 6, "next": 7, "aiter": 7, "anext": 7, "callable": 7, "input": 7, "format": 7, "vars": 8, "dir": 8, "exit": 8, "quit": 8, "open": 8, "__build_class__": 8};
     pub var errBuf: string = "";
@@ -215,7 +215,7 @@ pub class Builtins : TypeMethods {
         # memoryview: instances keep the view in attributes; its methods
         # are class attributes, as for files.
         let mvc = this.mkClass("memoryview", BK_MEMVIEW, Some(obj));
-        for (m in ["__len__", "__getitem__", "__setitem__", "__iter__", "__eq__", "__ne__", "__hash__",
+        for (m in ["__len__", "__getitem__", "__setitem__", "__delitem__", "__iter__", "__eq__", "__ne__", "__hash__",
             "__repr__", "__enter__", "__exit__", "__bytes__", "tobytes", "tolist", "hex", "release",
             "toreadonly", "cast", "count", "index", "__buffer__", "__release_buffer__"]) {
             mvc.setAttr(m, this.mkBuiltin("memoryview." + m, Value.VNone, false, BK_MEMVIEW));
@@ -256,8 +256,17 @@ pub class Builtins : TypeMethods {
             "__basicsize__", "__itemsize__", "__flags__", "__weakrefoffset__", "__dictoffset__",
             "__text_signature__"]) {
             let getter = this.mkBuiltin("type." + an, Value.VNone, false, 0);
+            # The writable ones set and delete through setattr and delattr
+            # on the class (type_set_name, type_set_doc and the like).
+            var setter = Value.VNone;
+            var deleter = Value.VNone;
+            if (["__annotations__", "__annotate__", "__name__", "__qualname__", "__bases__", "__module__", "__doc__",
+                "__abstractmethods__", "__type_params__"].contains(an)) {
+                setter = this.mkBuiltin("typeattrset." + an, Value.VNone, false, BK_TUPLE);
+                deleter = this.mkBuiltin("typeattrdel." + an, Value.VNone, false, BK_TUPLE);
+            }
             let gid = this.newId();
-            this.typeDictExtras[an] = Value.VWrap(o_ = PyWrapper(gid, WR_PROPERTY, getter, Value.VNone, Value.VNone, Value.VNone));
+            this.typeDictExtras[an] = Value.VWrap(o_ = PyWrapper(gid, WR_PROPERTY, getter, setter, deleter, Value.VNone));
             this.getsetNames[gid] = an;
         }
         let getsetClass = this.mkClass("getset_descriptor", BK_USER, Some(obj));
@@ -282,6 +291,29 @@ pub class Builtins : TypeMethods {
                 this.memberIds.add(gid);
             }
             this.types["function"].setAttr(an, Value.VWrap(o_ = PyWrapper(gid, WR_PROPERTY, getter, setter, deleter, Value.VNone)));
+        }
+        # Both are data descriptors (inspect.isdatadescriptor looks for
+        # __set__ on the type); their instances are property wrappers, so
+        # property's protocol serves them.
+        for (dc in [getsetClass, memberClass]) {
+            for (pn in ["__get__", "__set__", "__delete__"]) {
+                dc.setAttr(pn, this.mkBuiltin("property." + pn, Value.VNone, false, BK_PROPERTY));
+            }
+            # Their __name__, __qualname__ and __objclass__ (members but
+            # __qualname__, as in CPython), which a descriptor answers
+            # itself; these serve its type's __dict__ and dir().
+            for (an in ["__name__", "__qualname__", "__objclass__"]) {
+                let getter = this.mkBuiltin("typeget." + an, Value.VNone, false, BK_TUPLE);
+                let setter = this.mkBuiltin("typeset." + an, Value.VNone, false, BK_TUPLE);
+                let deleter = this.mkBuiltin("typedel." + an, Value.VNone, false, BK_TUPLE);
+                let gid = this.newId();
+                this.getsetNames[gid] = dc.name + "." + an;
+                this.descrOwners[gid] = dc;
+                if (an != "__qualname__") {
+                    this.memberIds.add(gid);
+                }
+                dc.setAttr(an, Value.VWrap(o_ = PyWrapper(gid, WR_PROPERTY, getter, setter, deleter, Value.VNone)));
+            }
         }
         # dict views.
         for (vn in ["dict_keys", "dict_values", "dict_items"]) {
@@ -421,9 +453,13 @@ pub class Builtins : TypeMethods {
         var rest = args;
         if (bound and !name.contains(".")) {
             # A builtin type's method stored on another class
-            # (`__eq__ = str.__eq__`) and bound to its instance.
+            # (`__eq__ = str.__eq__`, `__neg__ = dict.copy`) and bound to
+            # its instance.
             match sv {
-                VInst(_) => { this.checkDescrSelf(name, ownerKind, sv); },
+                VInst(_) => {
+                    this.checkDescrSelf(name, ownerKind, sv);
+                    sv = this.descrSelfValue(name, ownerKind, sv);
+                },
                 _ => {},
             }
         }
@@ -442,28 +478,33 @@ pub class Builtins : TypeMethods {
             rest = args.slice(1);
             if (!name.contains(".")) {
                 this.checkDescrSelf(name, ownerKind, sv);
-                # A subclass instance (`str.upper(S("a"))`): the method acts
-                # on its builtin value, as a bound one does. Dunders keep the
-                # instance (dict.__getitem__ calls a subclass's __missing__).
-                # An iterator subclass's (`reversed.__length_hint__(r)`)
-                # acts on its iterator.
-                if ((!name.startsWith("__") and descrCheckedType(this.kindName(ownerKind))) or isIterKind(ownerKind)) {
-                    match sv {
-                        VInst(o) => {
-                            match o.native {
-                                VNone => {},
-                                _ => { sv = o.native; },
-                            }
-                        },
-                        _ => {},
-                    }
-                }
+                sv = this.descrSelfValue(name, ownerKind, sv);
             }
         }
         if (name.contains(".")) {
             return this.callSpecial(name, sv, rest, kwargs);
         }
         return this.typeMethod(name, ownerKind, sv, rest, kwargs);
+    }
+
+    ## The value a builtin type's method acts on for self: a subclass
+    ## instance's builtin value (`str.upper(S("a"))`), as a method bound
+    ## the usual way does. Dunders keep the instance (dict.__getitem__
+    ## calls a subclass's __missing__); an iterator subclass's
+    ## (`reversed.__length_hint__(r)`) acts on its iterator.
+    pub safe modifier func descrSelfValue(name: string, ownerKind: int, sv: Value): Value {
+        if ((!name.startsWith("__") and descrCheckedType(this.kindName(ownerKind))) or isIterKind(ownerKind)) {
+            match sv {
+                VInst(o) => {
+                    match o.native {
+                        VNone => {},
+                        _ => { return o.native; },
+                    }
+                },
+                _ => {},
+            }
+        }
+        return sv;
     }
 
     ## An unbound method of a builtin value type (`str.upper(x)`) called
@@ -580,6 +621,40 @@ pub class Builtins : TypeMethods {
         }
         if (name.startsWith("slotget.") or name.startsWith("slotset.") or name.startsWith("slotdel.")) {
             return this.slotMemberCall(name, sv, args);
+        }
+        if (name.startsWith("typeattrset.") or name.startsWith("typeattrdel.")) {
+            # type.__dict__'s writable getsets: on a class only.
+            let an = name.slice(12);
+            match sv {
+                VClass(_) => {},
+                _ => { return this.typeError(i"descriptor '{$ an $}' for 'type' objects doesn't apply to a '{$ this.typeName(sv) $}' object"); },
+            }
+            if (name.startsWith("typeattrset.")) {
+                this.setAttr(sv, an, args[0]);
+            } else {
+                this.delAttr(sv, an);
+            }
+            return Value.VNone;
+        }
+        if (name == "methoddescr.__get__") {
+            # __get__ of an unbound method of a builtin type (CPython's
+            # method descriptor): itself for no instance, else the method
+            # bound to the instance.
+            if (args.len() < 1 or args.len() > 2) {
+                return this.typeError(i"expected 1 or 2 arguments, got {$ args.len() $}");
+            }
+            match args[0] {
+                VNone => { return sv; },
+                _ => {},
+            }
+            match sv {
+                VBuiltin(b) => {
+                    let made = this.mkBuiltin(b.name, args[0], true, b.ownerKind);
+                    return made;
+                },
+                _ => {},
+            }
+            return sv;
         }
         if (name.startsWith("typeget.")) {
             # A builtin type's getset or member descriptor: the instance's
@@ -709,15 +784,16 @@ pub class Builtins : TypeMethods {
         if (name == "object.__repr__") {
             match sv {
                 VInst(o) => {
-                    if (o.cls.isExc) {
-                        return Value.VStr(s_ = this.excRepr(sv));
-                    }
                     if (o.cls.module == "builtins") {
                         return Value.VStr(s_ = i"<{$ o.cls.name $} object at {$ this.addr(sv) $}>");
                     }
                     return Value.VStr(s_ = i"<{$ o.cls.module $}.{$ o.cls.name $} object at {$ this.addr(sv) $}>");
                 },
-                _ => { return Value.VStr(s_ = this.pyRepr(sv)); },
+                VClass(_) => { return Value.VStr(s_ = this.pyRepr(sv)); },
+                _ => {
+                    # (object's own repr, whatever the type's is)
+                    return Value.VStr(s_ = i"<{$ this.typeName(sv) $} object at {$ this.addr(sv) $}>");
+                },
             }
         }
         if (name == "object.__str__") {
@@ -829,7 +905,7 @@ pub class Builtins : TypeMethods {
                 },
                 _ => {},
             }
-            match this.getAttrOptSlow(sv, attrName) {
+            match this.genericGetAttrOpt(sv, attrName) {
                 Some(found) => { return found; },
                 None => { return this.attrError(sv, attrName); },
             }
@@ -985,7 +1061,9 @@ pub class Builtins : TypeMethods {
                 }
                 mangled = i"_{$ cn $}{$ n $}";
             }
-            if (names.contains(mangled)) {
+            # (__qualname__ and __classcell__ are taken out of the namespace,
+            # so they are no class variables.)
+            if (names.contains(mangled) and mangled != "__qualname__" and mangled != "__classcell__") {
                 this.raiseErr("ValueError", i"{$ strRepr(mangled) $} in __slots__ conflicts with class variable");
             }
             if (!out.contains(mangled)) {
@@ -1028,12 +1106,20 @@ pub class Builtins : TypeMethods {
     ## A __slots__ member's value (slotget), assignment (slotset) and
     ## deletion (slotdel).
     pub safe modifier func slotMemberCall(name: string, sv: Value, args: list[Value]): Value {
-        let dot = name.index_of(".");
-        let op = name.slice(0, dot);
-        let n = name.slice(dot + 1, name.len());
+        let parts = name.split(".");
+        let op = parts[0];
+        let n = parts[1];
+        let gid = parts[2].toInt();
+        # The value's own type must be the owner or a subclass of it
+        # (descr_check; __class__ is not asked).
+        let owner = this.descrOwners[gid];
+        if (!this.isSubclass(this.typeOf(sv), owner)) {
+            return this.typeError(i"descriptor '{$ n $}' for '{$ owner.name $}' objects doesn't apply to a '{$ this.typeName(sv) $}' object");
+        }
         let o = match sv {
             VInst(x) => x,
-            _ => { return this.typeError(i"descriptor '{$ n $}' for objects doesn't apply to a '{$ this.typeName(sv) $}' object"); },
+            VModule(m) => { return this.moduleSlotCall(op, n, m.id, sv, args); },
+            _ => { return this.typeError(i"descriptor '{$ n $}' for '{$ owner.name $}' objects doesn't apply to a '{$ this.typeName(sv) $}' object"); },
         };
         if (op == "slotget") {
             match vget(o.attrs, n) {
@@ -1052,14 +1138,81 @@ pub class Builtins : TypeMethods {
         return Value.VNone;
     }
 
+    ## slotMemberCall for an instance of a ModuleType subclass: its slot
+    ## values are kept apart from its namespace.
+    pub safe modifier func moduleSlotCall(op: string, n: string, mid: int, sv: Value, args: list[Value]): Value {
+        if (!this.moduleSlots.contains_key(mid)) {
+            this.moduleSlots[mid] = this.newDict();
+        }
+        var slots = this.moduleSlots[mid];
+        let key = Value.VStr(s_ = n);
+        if (op == "slotset") {
+            this.dictSet(edits: slots, key, args[0]);
+            return Value.VNone;
+        }
+        let found = this.dictGet(slots, key);
+        match found {
+            Some(val) => {
+                if (op == "slotget") {
+                    return val;
+                }
+                this.dictDel(edits: slots, key);
+                return Value.VNone;
+            },
+            None => {},
+        }
+        # (module_getattro's message once the member has none.)
+        let mname = match sv {
+            VModule(m) => m.name,
+            _ => "?",
+        };
+        if (op == "slotget") {
+            return this.raiseErr("AttributeError", i"module '{$ mname $}' has no attribute '{$ n $}'");
+        }
+        return this.raiseErr("AttributeError", n);
+    }
+
     ## The __dict__ and __weakref__ getsets of classes written in Python:
     ## the instance's dict (replaceable, deletable), and its first weak
     ## reference or None (read-only).
     pub safe modifier func instanceGetsetCall(name: string, sv: Value, args: list[Value]): Value {
+        let short = if (name.endsWith("__dict__")) { "__dict__" } else { "__weakref__" };
+        # Only for an object whose layout has one (subtype_dict and
+        # subtype_getweakref); another builtin type's is its own.
+        let (_k, hasDict, hasWeak) = this.layoutOf(this.typeOf(sv));
+        let has = if (short == "__dict__") { hasDict } else { hasWeak };
+        if (!has) {
+            return this.raiseErr("AttributeError", i"This object has no {$ short $}");
+        }
         let o = match sv {
             VInst(x) => x,
             _ => {
-                let short = if (name.endsWith("__dict__")) { "__dict__" } else { "__weakref__" };
+                if (name == "instattr.__weakref__") {
+                    return this.firstWeakref(sv);
+                }
+                if (name == "instattr.__dict__") {
+                    # The builtin base's own __dict__ (not looked up again:
+                    # this getset may come first in the type's MRO).
+                    match sv {
+                        VClass(c) => { return this.classDictValue(c); },
+                        VModule(m) => {
+                            this.specForDict(m);
+                            return Value.VDict(o_ = this.nsDict(m.scope));
+                        },
+                        _ => {},
+                    }
+                    if (this.typeOf(sv).kind != BK_USER) {
+                        return this.getAttr(sv, "__dict__");
+                    }
+                } else if (short == "__dict__") {
+                    # Setting or deleting goes to the builtin base's own
+                    # descriptor: type's getset, module's read-only member.
+                    match sv {
+                        VClass(_) => { return this.raiseErr("AttributeError", "attribute '__dict__' of 'type' objects is not writable"); },
+                        VModule(_) => { return this.raiseErr("AttributeError", "readonly attribute"); },
+                        _ => {},
+                    }
+                }
                 return this.raiseErr("AttributeError", i"This object has no {$ short $}");
             },
         };
@@ -1075,19 +1228,24 @@ pub class Builtins : TypeMethods {
             return Value.VNone;
         }
         if (name == "instattr.__weakref__") {
-            # _weakref keeps the references made to each object.
-            match this.loadedModule("_weakref") {
-                Some(wm) => {
-                    let refs = this.toList(this.callValue(this.getAttr(wm, "getweakrefs"), [sv], {}));
-                    if (refs.len() > 0) {
-                        return refs[0];
-                    }
-                },
-                None => {},
-            }
-            return Value.VNone;
+            return this.firstWeakref(sv);
         }
         return this.raiseErr("AttributeError", "attribute '__weakref__' of 'object' objects is not writable");
+    }
+
+    ## The first weak reference made to v, or None (_weakref keeps the
+    ## references made to each object).
+    pub safe modifier func firstWeakref(v: Value): Value {
+        match this.loadedModule("_weakref") {
+            Some(wm) => {
+                let refs = this.toList(this.callValue(this.getAttr(wm, "getweakrefs"), [v], {}));
+                if (refs.len() > 0) {
+                    return refs[0];
+                }
+            },
+            None => {},
+        }
+        return Value.VNone;
     }
 
     ## CPython's property_init for a plain property: the doc is the given
@@ -1190,13 +1348,14 @@ pub class Builtins : TypeMethods {
         }
         if (name == "staticmethod.__init__" or name == "classmethod.__init__") {
             # A staticmethod or classmethod subclass's instance: its wrapper
-            # gets the callable.
+            # gets the callable, and the instance its names (cm_init).
             let short = if (name == "staticmethod.__init__") { "staticmethod" } else { "classmethod" };
-            this.needArgs(short, args, 1, 1);
+            this.checkMethodWrapperArgs(short, args, kwargs);
             match sv {
                 VInst(o) => {
                     let kind = if (name == "staticmethod.__init__") { WR_STATIC } else { WR_CLASS };
                     o.setNative(Value.VWrap(o_ = PyWrapper(this.newId(), kind, args[0], Value.VNone, Value.VNone, Value.VNone)));
+                    this.copyWrappedNames(sv, args[0]);
                 },
                 _ => {},
             }
@@ -1266,7 +1425,14 @@ pub class Builtins : TypeMethods {
                         let lazy = k == "co_names" or k == "co_consts" or k == "co_stacksize" or k == "co_code"
                             or k == "co_exceptiontable" or k == "co_linetable";
                         if (!o.attrs.contains_key(k) and !lazy) {
-                            return this.typeError(i"replace() got an unexpected keyword argument '{$ k $}'");
+                            var fields: list[string] = ["co_names", "co_consts", "co_stacksize", "co_code",
+                                "co_exceptiontable", "co_linetable"];
+                            for (fk in o.attrs.keys()) {
+                                if (fk.startsWith("co_")) {
+                                    fields.push(fk);
+                                }
+                            }
+                            return this.typeError(this.unexpectedKeywordText("replace", k, fields));
                         }
                         ni.setAttr(k, val);
                     }
@@ -1372,6 +1538,21 @@ pub class Builtins : TypeMethods {
                 _ => {},
             }
         }
+        if (name == "method.__get__") {
+            # A bound method is bound already: __get__ gives it back
+            # (CPython 3.13's method_descr_get, gh-113157).
+            if (args.len() == 0) {
+                return this.typeError("__get__ expected at least 1 argument, got 0");
+            }
+            if (args.len() > 2) {
+                return this.typeError(i"__get__ expected at most 2 arguments, got {$ args.len() $}");
+            }
+            let noType = args.len() == 1 or this.isNoneValue(args[1]);
+            if (this.isNoneValue(args[0]) and noType) {
+                return this.typeError("__get__(None, None) is invalid");
+            }
+            return sv;
+        }
         if (name == "function.__get__") {
             match args[0] {
                 VNone => { return sv; },
@@ -1380,7 +1561,7 @@ pub class Builtins : TypeMethods {
         }
         if (name.ends_with(".__init__")) {
             let tn = name.slice(0, name.len() - 9);
-            if (tn == "list" or tn == "dict" or tn == "set") {
+            if (tn == "list" or tn == "dict" or tn == "set" or tn == "bytearray") {
                 # The slot wrapper takes only an instance of its type.
                 if (!this.isInstanceOf(sv, this.types[tn])) {
                     return this.typeError(i"descriptor '__init__' requires a '{$ tn $}' object but received a '{$ this.typeName(sv) $}'");
@@ -1396,6 +1577,9 @@ pub class Builtins : TypeMethods {
     # --------------------------------------------------- global functions
 
     pub safe modifier func callGlobal(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (kwargs.len() > 0) {
+            this.checkGlobalKeywords(name, args.len(), kwargs);
+        }
         if (name.contains(".")) {
             return this.moduleFunc(name, args, kwargs);
         }
@@ -1639,28 +1823,9 @@ pub class Builtins : TypeMethods {
     pub safe modifier func callGlobalC6(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "pow") {
             # pow(base, exp, mod=None), any of them by name.
-            if (args.len() + kwargs.len() > 3) {
-                return this.typeError(i"pow() takes at most 3 arguments ({$ args.len() + kwargs.len() $} given)");
-            }
-            # (A missing argument is reported before a misplaced keyword.)
-            let base = match this.argOpt(args, kwargs, 0, "base") {
-                Some(bv) => bv,
-                None => { return this.typeError("pow() missing required argument 'base' (pos 1)"); },
-            };
-            let ex = match this.argOpt(args, kwargs, 1, "exp") {
-                Some(ev) => ev,
-                None => { return this.typeError("pow() missing required argument 'exp' (pos 2)"); },
-            };
-            let powParams = ["base", "exp", "mod"];
-            for (kn in kwargs.keys()) {
-                let at = nameIndex(powParams, kn);
-                if (at < 0) {
-                    return this.typeError(i"pow() got an unexpected keyword argument '{$ kn $}'");
-                }
-                if (at < args.len()) {
-                    return this.typeError(i"argument for pow() given by name ('{$ kn $}') and position ({$ at + 1 $})");
-                }
-            }
+            this.clinicCheck("pow", args.len(), kwargs, ["base", "exp", "mod"], [true, true, false], 0, 3);
+            let base = this.argOr(args, kwargs, 0, "base", Value.VNone);
+            let ex = this.argOr(args, kwargs, 1, "exp", Value.VNone);
             let m = this.argOr(args, kwargs, 2, "mod", Value.VNone);
             match m {
                 VNone => { return this.binop(OP_POW, base, ex); },
@@ -1940,7 +2105,7 @@ pub class Builtins : TypeMethods {
                 } else if (k == "flush") {
                     doFlush = this.truthy(v);
                 } else {
-                    this.typeError(i"'{$ k $}' is an invalid keyword argument for print()");
+                    this.typeError(this.unexpectedKeywordText("print", k, ["sep", "end", "file", "flush"]));
                 }
             }
         }
@@ -2011,14 +2176,29 @@ pub class Builtins : TypeMethods {
         return this.stdoutV;
     }
 
+    ## The keyword arguments a builtin function (a builtins function, or
+    ## "module.name") takes, by its CPython __text_signature__. sorted
+    ## passes its keywords on to list.sort, which names itself.
+    pub safe modifier func checkGlobalKeywords(name: string, nargs: int, kwargs: dict[string, Value]): void {
+        if (name == "sorted") {
+            # (Positional arguments are sorted's own.)
+            this.checkBuiltinKeywords("list.sort", "sort", "list.sort", 0, kwargs);
+            return;
+        }
+        var key = "@builtins." + name;
+        var short = name;
+        if (name.contains(".")) {
+            key = "@" + name;
+            short = name.slice(name.lastIndexOf(".") + 1, name.len());
+        }
+        this.checkBuiltinKeywords(key, short, name, nargs, kwargs);
+        return;
+    }
+
     pub safe modifier func bMinMax(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
         let keyf = vget(kwargs, "key") ?? Value.VNone;
         let dflt = vget(kwargs, "default");
-        for ((k, _v) in kwargs.entries()) {
-            if (k != "key" and k != "default") {
-                return this.typeError(i"'{$ k $}' is an invalid keyword argument for {$ name $}()");
-            }
-        }
+        this.rejectUnexpectedKeywords(name, kwargs, ["key", "default"]);
         if (args.len() == 0) {
             return this.typeError(i"{$ name $} expected at least 1 argument, got 0");
         }
@@ -2209,22 +2389,7 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func bRound(args: list[Value], kwargs: dict[string, Value]): Value {
-        if (args.len() > 2) {
-            return this.typeError(i"round() takes at most 2 arguments ({$ args.len() $} given)");
-        }
-        let roundParams = ["number", "ndigits"];
-        for (kn in kwargs.keys()) {
-            let at = nameIndex(roundParams, kn);
-            if (at < 0) {
-                return this.typeError(i"round() got an unexpected keyword argument '{$ kn $}'");
-            }
-            if (at < args.len()) {
-                return this.typeError(i"argument for round() given by name ('{$ kn $}') and position ({$ at + 1 $})");
-            }
-        }
-        if (args.len() == 0 and !kwargs.containsKey("number")) {
-            return this.typeError("round() missing required argument 'number' (pos 1)");
-        }
+        this.clinicCheck("round", args.len(), kwargs, ["number", "ndigits"], [true, false], 0, 2);
         let x = this.argOr(args, kwargs, 0, "number", Value.VNone);
         let nd = this.argOr(args, kwargs, 1, "ndigits", Value.VNone);
         match x {
@@ -2362,6 +2527,18 @@ pub class Builtins : TypeMethods {
     pub safe modifier func powTernary(b: Value, e: Value, m: Value): Value {
         let operands = [b, e, m];
         var tried: list[string] = [];
+        # The exponent's slot goes first when its type is a subclass of the
+        # base's with a slot of its own.
+        let bKind = this.powSlotKind(b);
+        let eKind = this.powSlotKind(e);
+        if (bKind != "" and eKind != "" and eKind != bKind and this.isSubclass(this.typeOf(e), this.typeOf(b))) {
+            tried.push(eKind);
+            let r = this.powSlot(eKind, 1, e, b, e, m);
+            match r {
+                VNotImpl => {},
+                _ => { return r; },
+            }
+        }
         for (k in 0..3) {
             let x = operands[k];
             let kind = this.powSlotKind(x);
@@ -2381,8 +2558,10 @@ pub class Builtins : TypeMethods {
     ## One nb_power slot (kind, of operand k, which is x) of pow(b, e, m);
     ## NotImplemented when it does not apply.
     pub safe modifier func powSlot(kind: string, k: int, x: Value, b: Value, e: Value, m: Value): Value {
+        # int's and complex's slots take instances of subclasses, whatever
+        # slot their class has (PyLong_Check, PyFloat_Check).
         if (kind == "int") {
-            if (this.powSlotKind(b) == "int" and this.powSlotKind(e) == "int" and this.powSlotKind(m) == "int") {
+            if (this.isIntV(this.nativeOf(b)) and this.isIntV(this.nativeOf(e)) and this.isIntV(this.nativeOf(m))) {
                 return this.powMod(b, e, m);
             }
             return Value.VNotImpl;
@@ -2391,11 +2570,7 @@ pub class Builtins : TypeMethods {
             return this.typeError("pow() 3rd argument not allowed unless all arguments are integers");
         }
         if (kind == "complex") {
-            let bk = this.powSlotKind(b);
-            let ek = this.powSlotKind(e);
-            let bNum = bk == "int" or bk == "float" or bk == "complex";
-            let eNum = ek == "int" or ek == "float" or ek == "complex";
-            if (bNum and eNum) {
+            if (this.isPowNumber(b) and this.isPowNumber(e)) {
                 return this.raiseErr("ValueError", "complex modulo");
             }
             return Value.VNotImpl;
@@ -2414,6 +2589,32 @@ pub class Builtins : TypeMethods {
             None => {},
         }
         return Value.VNotImpl;
+    }
+
+    ## int.__pow__(self, e, m), and __rpow__ with self the exponent, as
+    ## wrap_ternaryfunc(_r): the slot of self's builtin type, which may give
+    ## NotImplemented.
+    pub safe modifier override func powWithModulus(sv: Value, other: Value, m: Value, reflected: bool): Value {
+        let kind = this.powSlotKind(this.nativeOf(sv));
+        if (kind == "") {
+            return Value.VNotImpl;
+        }
+        if (reflected) {
+            return this.powSlot(kind, 1, sv, other, sv, m);
+        }
+        return this.powSlot(kind, 0, sv, sv, other, m);
+    }
+
+    ## Whether x is an int, float or complex, or of a subclass of one.
+    pub safe modifier func isPowNumber(x: Value): bool {
+        return match this.nativeOf(x) {
+            VInt(_) => true,
+            VBool(_) => true,
+            VBig(_) => true,
+            VFloat(_) => true,
+            VComplex(_, _) => true,
+            _ => false,
+        };
     }
 
     pub safe modifier func powMod(b: Value, e: Value, m: Value): Value {
@@ -2598,7 +2799,41 @@ pub class Builtins : TypeMethods {
                 }
                 names.add("__class__");
                 names.add("__doc__");
+                # A function's __dict__ (a bound method's is its function's).
+                var funcOf: Option[PyFunction] = None;
                 match v {
+                    VFunc(f) => { funcOf = Some(f); },
+                    VMethod(m) => {
+                        match m.fnv {
+                            VFunc(mf) => { funcOf = Some(mf); },
+                            _ => {},
+                        }
+                    },
+                    _ => {},
+                }
+                match funcOf {
+                    Some(f) => {
+                        for (k in this.funcDict(f).liveKeys()) {
+                            match k {
+                                VStr(ks) => { names.add(ks); },
+                                _ => {},
+                            }
+                        }
+                    },
+                    None => {},
+                }
+                match v {
+                    VWrap(w) => {
+                        # A classmethod's or staticmethod's __dict__.
+                        if (w.kind != WR_PROPERTY) {
+                            for (k in this.wrapperDict(w).liveKeys()) {
+                                match k {
+                                    VStr(ks) => { names.add(ks); },
+                                    _ => {},
+                                }
+                            }
+                        }
+                    },
                     VGen(g) => {
                         # The data attributes of generators, coroutines and
                         # async generators (getset descriptors in CPython).
@@ -2654,7 +2889,7 @@ pub class Builtins : TypeMethods {
                 let pos = if (key == "name") { "1" } else { "2" };
                 return this.typeError(i"argument for module() given by name ('{$ key $}') and position ({$ pos $})");
             } else {
-                return this.typeError(i"module() got an unexpected keyword argument '{$ key $}'");
+                return this.typeError(this.unexpectedKeywordText("module", key, ["name", "doc"]));
             }
         }
         if (given == 0) {
@@ -2871,7 +3106,7 @@ pub class Builtins : TypeMethods {
         var shown = Value.VNone;
         for (k in kwargs.keys()) {
             if (k != "repr") {
-                return this.typeError(i"sentinel() got an unexpected keyword argument '{$ k $}'");
+                return this.typeError(this.unexpectedKeywordText("sentinel", k, ["repr"]));
             }
             shown = kwargs[k];
         }
@@ -3046,16 +3281,23 @@ pub class Builtins : TypeMethods {
     pub safe modifier func splitSlotState(inst: Value, dictState: Value, slotNames: list[Value]): Value {
         var slots = this.newDict();
         for (n in slotNames) {
-            match n {
-                VStr(ns) => {
-                    # (An unset slot's descriptor raises AttributeError:
-                    # CPython's PyObject_GetOptionalAttr skips it.)
-                    match this.optionalAttr(inst, ns) {
-                        Some(v) => { this.dictSet(edits: slots, n, v); },
-                        None => {},
-                    }
+            # (A str subclass names a slot too; it stays the key.)
+            let ns = match n {
+                VStr(s) => s,
+                VInst(no) => match no.native {
+                    VStr(s) => s,
+                    _ => "",
                 },
-                _ => {},
+                _ => "",
+            };
+            if (ns == "") {
+                continue;
+            }
+            # (An unset slot's descriptor raises AttributeError: CPython's
+            # PyObject_GetOptionalAttr skips it.)
+            match this.optionalAttr(inst, ns) {
+                Some(v) => { this.dictSet(edits: slots, n, v); },
+                None => {},
             }
         }
         if (slots.size == 0) {
@@ -4001,6 +4243,14 @@ pub class Builtins : TypeMethods {
             let raw = this.memViewBytes(o);
             return Some(this.viewDecode(raw.slice(k * isz, k * isz + isz), fmt, 1)[0]);
         }
+        if (name == "__delitem__") {
+            # memory_ass_sub with no value
+            this.needArgs("__delitem__", args, 1, 1);
+            if (readonly) {
+                return Some(this.typeError("cannot modify read-only memory"));
+            }
+            return Some(this.typeError("cannot delete memory"));
+        }
         if (name == "__setitem__") {
             this.needArgs("__setitem__", args, 2, 2);
             if (readonly) {
@@ -4142,12 +4392,17 @@ pub class Builtins : TypeMethods {
         return None;
     }
 
+
     ## memoryview(obj).
     pub safe modifier func memViewCtor(args: list[Value], kwargs: dict[string, Value]): Value {
-        let src = this.argOpt(args, kwargs, 0, "object") ?? Value.VNone;
-        if (args.len() + kwargs.len() != 1) {
-            return this.typeError(i"memoryview() takes exactly one argument ({$ args.len() + kwargs.len() $} given)");
+        let given = args.len() + kwargs.len();
+        if (given > 1) {
+            return this.typeError(i"memoryview() takes at most 1 argument ({$ given $} given)");
         }
+        if (args.len() == 0 and !kwargs.contains_key("object")) {
+            return this.typeError("memoryview() missing required argument 'object' (pos 1)");
+        }
+        let src = this.argOpt(args, kwargs, 0, "object") ?? Value.VNone;
         match src {
             VBytes(s) => { return this.mkMemView(src, 0, s.len(), 1, true); },
             VByteArray(b) => { return this.mkMemView(src, 0, b.data.len(), 1, false); },
@@ -4343,6 +4598,14 @@ pub class Builtins : TypeMethods {
             let bs = this.memViewBytes(o);
             return Value.VInt(i_ = codeOf(bs.slice(k, k + 1)));
         }
+        if (name == "__delitem__") {
+            # memory_ass_sub with no value
+            this.needArgs("__delitem__", args, 1, 1);
+            if (readonly) {
+                return this.typeError("cannot modify read-only memory");
+            }
+            return this.typeError("cannot delete memory");
+        }
         if (name == "__setitem__") {
             this.needArgs("__setitem__", args, 2, 2);
             if (readonly) {
@@ -4450,6 +4713,10 @@ pub class Builtins : TypeMethods {
             return this.floatCtor(args[0]);
         }
         if (k == BK_STR) {
+            this.rejectUnexpectedKeywords("str", kwargs, ["object", "encoding", "errors"]);
+            if (args.len() > 0 and kwargs.contains_key("object")) {
+                return this.typeError("argument for str() given by name ('object') and position (1)");
+            }
             this.needArgs("str", args, 0, 3);
             if (args.len() > 1 or kwargs.contains_key("encoding") or kwargs.contains_key("errors")) {
                 return this.strFromEncoded(args, kwargs);
@@ -4476,6 +4743,58 @@ pub class Builtins : TypeMethods {
         return this.callBuiltinTypeC2(c, args, kwargs);
     }
 
+    ## list(x) of an instance asks its length first, as CPython 3.15's
+    ## PyObject_LengthHint: by __len__ if it has one, else by
+    ## __length_hint__; an error other than TypeError stands, and a hint
+    ## must be an int >= 0. The length itself is not used.
+    pub safe modifier func askLengthHint(v: Value): void {
+        match v {
+            VInst(o) => {
+                if (this.userMethod(o.cls, "__len__").is_some()) {
+                    try {
+                        this.length(v);
+                        return;
+                    } catch (PyExc as e) {
+                        if (!this.excIs(excValue(e), "TypeError")) {
+                            throw e;
+                        }
+                    }
+                } else {
+                    match o.native {
+                        VNone => {},
+                        _ => { return; },
+                    }
+                }
+                match this.userMethod(o.cls, "__length_hint__") {
+                    Some(m) => {
+                        var r = Value.VNone;
+                        try {
+                            r = this.callValue(this.bindAttr(m, v, o.cls), [], {});
+                        } catch (PyExc as e) {
+                            if (this.excIs(excValue(e), "TypeError")) {
+                                return;
+                            }
+                            throw e;
+                        }
+                        match r {
+                            VNotImpl => { return; },
+                            _ => {},
+                        }
+                        let tn = this.typeFullName(v);
+                        if (!this.isIntV(this.nativeOf(r))) {
+                            this.typeError(i"{$ tn $}.__length_hint__() must return an int, not {$ this.typeName(r) $}");
+                        }
+                        if (this.lessThan(r, Value.VInt(i_ = 0))) {
+                            this.raiseErr("ValueError", i"{$ tn $}.__length_hint__() must return a non-negative int");
+                        }
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+    }
+
     pub safe modifier func callBuiltinTypeC2(c: PyClass, args: list[Value], kwargs: dict[string, Value]): Value {
         let k = c.kind;
         if (k == BK_LIST) {
@@ -4483,6 +4802,7 @@ pub class Builtins : TypeMethods {
             if (args.len() == 0) {
                 return this.mkList([]);
             }
+            this.askLengthHint(args[0]);
             return this.mkList(this.toList(args[0]));
         }
         if (k == BK_TUPLE) {
@@ -4592,6 +4912,9 @@ pub class Builtins : TypeMethods {
             return this.mkRangeValue(start, stop, step);
         }
         if (k == BK_SLICE) {
+            if (kwargs.len() > 0) {
+                return this.typeError("slice() takes no keyword arguments");
+            }
             this.needArgs("slice", args, 1, 3);
             if (args.len() == 1) {
                 return Value.VSlice(o_ = PySlice(this.newId(), Value.VNone, args[0], Value.VNone));
@@ -4612,12 +4935,23 @@ pub class Builtins : TypeMethods {
         return this.callBuiltinTypeC4(c, args, kwargs);
     }
 
+    ## classmethod(f) and staticmethod(f) take one argument and no
+    ## keywords (cm_init, sm_init).
+    pub safe modifier func checkMethodWrapperArgs(tn: string, args: list[Value], kwargs: dict[string, Value]): void {
+        if (kwargs.len() > 0) {
+            this.typeError(i"{$ tn $}() takes no keyword arguments");
+        }
+        if (args.len() != 1) {
+            this.typeError(i"{$ tn $} expected 1 argument, got {$ args.len() $}");
+        }
+    }
+
     pub safe modifier func callBuiltinTypeC4(c: PyClass, args: list[Value], kwargs: dict[string, Value]): Value {
         let k = c.kind;
         if (k == BK_STATICMETHOD or k == BK_CLASSMETHOD) {
-            this.needArgs(c.name, args, 1, 1);
+            this.checkMethodWrapperArgs(c.name, args, kwargs);
             let kind = if (k == BK_STATICMETHOD) { WR_STATIC } else { WR_CLASS };
-            return Value.VWrap(o_ = PyWrapper(this.newId(), kind, args[0], Value.VNone, Value.VNone, Value.VNone));
+            return this.newMethodWrapper(kind, args[0]);
         }
         if (k == BK_SUPER) {
             let made = this.superFromArgs(args, kwargs);
@@ -4677,7 +5011,7 @@ pub class Builtins : TypeMethods {
             }
             for (k in kwargs.keys()) {
                 if (k != "strict") {
-                    this.typeError(i"zip() got an unexpected keyword argument '{$ k $}'");
+                    this.typeError(this.unexpectedKeywordText("zip", k, ["strict"]));
                 }
             }
             return Value.VIter(o_ = it);
@@ -4691,7 +5025,7 @@ pub class Builtins : TypeMethods {
             var strict = false;
             for (kn in kwargs.keys()) {
                 if (kn != "strict") {
-                    return this.typeError(i"map() got an unexpected keyword argument '{$ kn $}'");
+                    return this.typeError(this.unexpectedKeywordText("map", kn, ["strict"]));
                 }
                 strict = this.truthy(kwargs[kn]);
             }
@@ -4744,6 +5078,7 @@ pub class Builtins : TypeMethods {
     ## bytes(source, encoding, errors) and bytearray(...).
     pub safe modifier func bytesCtor(asArray: bool, args: list[Value], kwargs: dict[string, Value]): Value {
         let tn = if (asArray) { "bytearray" } else { "bytes" };
+        this.rejectUnexpectedKeywords(tn, kwargs, ["source", "encoding", "errors"]);
         this.needArgs(tn, args, 0, 3);
         let srcOpt = this.argOpt(args, kwargs, 0, "source");
         let encOpt = this.argOpt(args, kwargs, 1, "encoding");
@@ -4966,6 +5301,15 @@ pub class Builtins : TypeMethods {
             _ => {},
         }
         if (!this.isSubclass(objCls, cls)) {
+            # The slow way (supercheck): obj's __class__, a proxy's.
+            match this.classAttrOf(obj) {
+                Some(ic) => {
+                    if (this.isSubclass(ic, cls)) {
+                        return Value.VSuper(o_ = PySuper(this.newId(), cls, obj, ic));
+                    }
+                },
+                None => {},
+            }
             let what = match obj {
                 VClass(oc) => "type " + oc.name,
                 _ => "instance of " + this.typeName(obj),
@@ -5036,7 +5380,7 @@ pub class Builtins : TypeMethods {
                     },
                     _ => {},
                 }
-                match this.getAttrOptSlow(sv, attrName) {
+                match this.genericGetAttrOpt(sv, attrName) {
                     Some(found) => { return found; },
                     None => { return this.attrError(sv, attrName); },
                 }
@@ -5207,7 +5551,7 @@ pub class Builtins : TypeMethods {
         }
         for (key in kwargs.keys()) {
             if (key != "base") {
-                return this.typeError(i"int() got an unexpected keyword argument '{$ key $}'");
+                return this.typeError(this.unexpectedKeywordText("int", key, ["base"]));
             }
         }
         let x = if (args.len() > 0) { args[0] } else { Value.VInt(i_ = 0) };
@@ -5547,7 +5891,7 @@ pub class Builtins : TypeMethods {
             } else if (k == "imag") {
                 imagV = Some(v);
             } else {
-                return this.typeError(i"complex() got an unexpected keyword argument '{$ k $}'");
+                return this.typeError(this.unexpectedKeywordText("complex", k, ["real", "imag"]));
             }
         }
         let hasImag = match imagV {
@@ -5785,7 +6129,7 @@ pub class Builtins : TypeMethods {
         if (name.contains("\u{0}")) {
             return this.raiseErr("ValueError", "type name must not contain null characters");
         }
-        let (names, vals) = this.namespaceItems(args[2]);
+        let (names, vals) = this.namespaceItems(args[2], name);
         var qi = 0;
         while (qi < names.len()) {
             if (names[qi] == "__qualname__") {
@@ -5834,10 +6178,12 @@ pub class Builtins : TypeMethods {
     }
 
     ## The names and values of a class namespace: a dict, a dict subclass
-    ## (enum's _EnumDict) or another mapping.
-    pub safe modifier func namespaceItems(ns: Value): (list[string], list[Value]) {
+    ## (enum's _EnumDict) or another mapping. A key that is not a str is
+    ## a RuntimeWarning, as in CPython, and is left out (deviation 77).
+    pub safe modifier func namespaceItems(ns: Value, clsName: string): (list[string], list[Value]) {
         var names: list[string] = [];
         var vals: list[Value] = [];
+        var warned = false;
         var d: Option[PyDict] = None;
         match ns {
             VDict(dd) => { d = Some(dd); },
@@ -5863,8 +6209,13 @@ pub class Builtins : TypeMethods {
         match d {
             Some(pd) => {
                 for (slot in pd.liveSlots()) {
-                    names.push(this.attrNameOf(pd.keys[slot]));
-                    vals.push(pd.vals[slot]);
+                    match this.strKeyOf(pd.keys[slot]) {
+                        Some(kn) => {
+                            names.push(kn);
+                            vals.push(pd.vals[slot]);
+                        },
+                        None => { warned = this.warnNonStrKey(clsName, warned); },
+                    }
                 }
                 return (names, vals);
             },
@@ -5873,13 +6224,37 @@ pub class Builtins : TypeMethods {
         match this.getAttrOpt(ns, "keys") {
             Some(km) => {
                 for (k in this.toList(this.callValue(km, [], {}))) {
-                    names.push(this.attrNameOf(k));
-                    vals.push(this.getItem(ns, k));
+                    match this.strKeyOf(k) {
+                        Some(kn) => {
+                            names.push(kn);
+                            vals.push(this.getItem(ns, k));
+                        },
+                        None => { warned = this.warnNonStrKey(clsName, warned); },
+                    }
                 }
             },
             None => { this.typeError(i"type.__new__() argument 3 must be dict, not {$ this.typeName(ns) $}"); },
         }
         return (names, vals);
+    }
+
+    ## A str key's text (a str subclass's too), or None for another key.
+    pub safe modifier func strKeyOf(k: Value): Option[string] {
+        match this.nativeOf(k) {
+            VStr(s) => { return Some(s); },
+            _ => { return None; },
+        }
+    }
+
+    ## CPython's RuntimeWarning for a non-str key in a class namespace,
+    ## once per class: returns that it has warned.
+    pub safe modifier func warnNonStrKey(clsName: string, warned: bool): bool {
+        if (!warned) {
+            let w = this.importNamed("warnings");
+            this.callValue(this.getAttr(w, "warn"), [Value.VStr(s_ = i"non-string key in the __dict__ of class {$ clsName $}"),
+                Value.VClass(o_ = this.types["RuntimeWarning"])], {});
+        }
+        return true;
     }
 
     ## Creates a user class (class statements and 3-argument type()).
@@ -5900,11 +6275,7 @@ pub class Builtins : TypeMethods {
             bases.push(this.types["object"]);
         }
         for (b in bases) {
-            let k = b.kind;
-            if (k == BK_BOOL or k == BK_NONE or k == BK_RANGE or k == BK_SLICE or k == BK_MEMVIEW
-                    or k == BK_FUNCTION or k == BK_BUILTIN or k == BK_METHOD or k == BK_GENERATOR
-                    or k == BK_COROUTINE or k == BK_ASYNC_GENERATOR or k == BK_NOTIMPL or k == BK_ELLIPSIS
-                    or k == BK_FRAME or k == BK_SENTINEL or k == BK_CELL) {
+            if (!kindIsBaseType(b.kind)) {
                 return this.typeError(i"type '{$ b.name $}' is not an acceptable base type");
             }
         }
@@ -5928,6 +6299,24 @@ pub class Builtins : TypeMethods {
         # (CPython's best_base: instances of two unrelated builtin bases
         # cannot share a layout.)
         this.bestBaseOf(bases, true);
+        # A __qualname__ must be a str (type_new_set_names), before the
+        # class is made. (A property is let through: lib's stand-ins for C
+        # types give their instances a __qualname__ that way.)
+        var qi = 0;
+        while (qi < names.len()) {
+            if (names[qi] == "__qualname__") {
+                match vals[qi] {
+                    VStr(_) => {},
+                    VWrap(w) => {
+                        if (w.kind != WR_PROPERTY) {
+                            return this.typeError(i"type __qualname__ must be a str, not {$ this.typeName(vals[qi]) $}");
+                        }
+                    },
+                    _ => { return this.typeError(i"type __qualname__ must be a str, not {$ this.typeName(vals[qi]) $}"); },
+                }
+            }
+            qi += 1;
+        }
         let c = PyClass(this.newId(), name, BK_USER);
         c.setBases(bases);
         c.setMro(this.computeMro(c, bases));
@@ -5949,10 +6338,26 @@ pub class Builtins : TypeMethods {
         var i = 0;
         while (i < names.len()) {
             var v = vals[i];
+            if (names[i] == "__classcell__") {
+                # The cell the compiler made for __class__: it is given the
+                # class and left out of its __dict__ (type_new_set_classcell).
+                match this.cellOf(v) {
+                    Some(cell) => {
+                        var cc = cell;
+                        cc.set(cv);
+                    },
+                    None => {
+                        let tr = this.pyRepr(Value.VClass(o_ = this.typeOf(v)));
+                        this.typeError(i"__classcell__ must be a nonlocal cell, not {$ tr $}");
+                    },
+                }
+                i += 1;
+                continue;
+            }
             this.claimFunction(v, c);
             if (names[i] == "__init_subclass__" or names[i] == "__class_getitem__") {
                 match v {
-                    VFunc(_) => { v = Value.VWrap(o_ = PyWrapper(this.newId(), WR_CLASS, v, Value.VNone, Value.VNone, Value.VNone)); },
+                    VFunc(_) => { v = this.newMethodWrapper(WR_CLASS, v); },
                     _ => {},
                 }
             }
@@ -5960,7 +6365,7 @@ pub class Builtins : TypeMethods {
                 # type.__new__ makes a plain __new__ a static method, as in
                 # CPython.
                 match v {
-                    VFunc(_) => { v = Value.VWrap(o_ = PyWrapper(this.newId(), WR_STATIC, v, Value.VNone, Value.VNone, Value.VNone)); },
+                    VFunc(_) => { v = this.newMethodWrapper(WR_STATIC, v); },
                     _ => {},
                 }
             }
@@ -6003,7 +6408,16 @@ pub class Builtins : TypeMethods {
             Some(_) => {
                 # A metaclass's own mro() orders the class, once its
                 # namespace is in place (CPython's PyType_Ready).
-                c.setMro(this.mroFor(c));
+                this.mroPending.add(c.id);
+                var made: list[PyClass] = [];
+                try {
+                    made = this.mroFor(c);
+                } catch (PyExc as e) {
+                    this.mroPending.remove(c.id);
+                    throw PyExc(excValue(e), e.tb);
+                }
+                this.mroPending.remove(c.id);
+                c.setMro(made);
             },
             None => {},
         }
@@ -6052,6 +6466,17 @@ pub class Builtins : TypeMethods {
             }
             i += 1;
         }
+        # __init_subclass__ is found through super(c, c), which a custom
+        # mro() without c in it refuses (type_new_init_subclass).
+        var inOwnMro = false;
+        for (mk in c.mro) {
+            if (mk.id == c.id) {
+                inOwnMro = true;
+            }
+        }
+        if (!inOwnMro) {
+            return this.typeError(i"super(type, obj): obj (type {$ c.name $}) is not an instance or subtype of type ({$ c.name $}).");
+        }
         var j = 1;
         var done = false;
         while (j < c.mro.len() and !done) {
@@ -6092,7 +6517,7 @@ pub class Builtins : TypeMethods {
                         # A decorated function (functools.wraps, lru_cache)
                         # keeps the one the class body defined, which
                         # CPython's compiler gives the __class__ cell.
-                        match vget(f.attrs, "__wrapped__") {
+                        match this.funcUserAttr(f, "__wrapped__") {
                             Some(inner) => { this.claimFunction(inner, c); },
                             None => {},
                         }
@@ -6863,10 +7288,26 @@ pub class Builtins : TypeMethods {
             return this.loadedModule(module);
         }
         if (name == "__doc__") {
-            return Some(if (f.doc == "") { Value.VNone } else { Value.VStr(s_ = f.doc) });
+            # Its own, else CPython's for the module's C function.
+            if (f.doc != "") {
+                return Some(Value.VStr(s_ = f.doc));
+            }
+            if (isMethod) {
+                return Some(Value.VNone);
+            }
+            let fallback = this.builtinDocValue("@" + module + "." + f.short);
+            return Some(fallback);
         }
         if (name == "__text_signature__") {
-            return Some(if (f.textSig == "") { Value.VNone } else { Value.VStr(s_ = f.textSig) });
+            # Its own, else CPython's for the module's C function.
+            if (f.textSig != "") {
+                return Some(Value.VStr(s_ = f.textSig));
+            }
+            if (isMethod) {
+                return Some(Value.VNone);
+            }
+            let fallback = this.textSigValue("@" + module + "." + f.short);
+            return Some(fallback);
         }
         return None;
     }
@@ -6910,6 +7351,7 @@ pub class Builtins : TypeMethods {
             sc = 1;
         }
         let c = ExtCall(this, shown, sv, sc);
+        c.setQualname(f.qualname);
         c.bind(f.params, rest, kwargs);
         try {
             return f.impl(c);
@@ -7148,8 +7590,10 @@ pub class Builtins : TypeMethods {
         m.scope.setVar("stdin", this.stdinV);
         m.scope.setVar("__stdout__", this.stdoutV);
         m.scope.setVar("__stderr__", this.stderrV);
-        # The language version loup-python follows (specs/python-subset.md).
-        m.scope.setVar("version", Value.VStr(s_ = "3.15.2 (loup-python)"));
+        # The language version loup-python follows (specs/python-subset.md),
+        # in CPython's form, "version (build) [compiler]", which platform
+        # parses.
+        m.scope.setVar("version", Value.VStr(s_ = "3.15.2 (loup-python) [Loup]"));
         m.scope.setVar("version_info", this.structSeq("sys", "version_info",
             ["major", "minor", "micro", "releaselevel", "serial"],
             [Value.VInt(i_ = 3), Value.VInt(i_ = 15), Value.VInt(i_ = 2), Value.VStr(s_ = "final"), Value.VInt(i_ = 0)]));
@@ -7396,7 +7840,7 @@ pub class Builtins : TypeMethods {
                 "single_bits", "bits_single", "pickle_dict", "pickle_layout", "pickle_c_type", "import_module", "create_builtin",
                 "embedded_origin", "library_code", "module_code", "stdlib_dir", "decode_source", "import_bootstrap", "machinery", "compile_report",
                 "frame_local_items", "frame_local_get", "frame_local_set", "frame_local_del", "frame_local_has",
-                "frame_local_check", "unraisable"]);
+                "frame_local_check", "unraisable", "type_layout"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_regex") {
@@ -7531,6 +7975,28 @@ pub class Builtins : TypeMethods {
                         }
                         return this.classAnnotationAttr(c, attr);
                     }
+                    # type's own slots, whatever the metaclass defines
+                    # under these names (inspect.getattr_static relies on
+                    # it).
+                    if (attr == "__mro__") {
+                        if (this.mroPending.contains(c.id)) {
+                            return Value.VNone;
+                        }
+                        var xs: list[Value] = [];
+                        for (k in c.mro) {
+                            xs.push(Value.VClass(o_ = k));
+                        }
+                        return this.mkTuple(xs);
+                    }
+                    if (attr == "__dict__") {
+                        return this.classDictValue(c);
+                    }
+                    if (attr == "__name__") {
+                        return Value.VStr(s_ = c.name);
+                    }
+                    if (attr == "__qualname__") {
+                        return Value.VStr(s_ = this.classQualname(c));
+                    }
                     match this.getAttrOpt(args[0], attr) {
                         Some(a) => { return a; },
                         None => {},
@@ -7549,6 +8015,18 @@ pub class Builtins : TypeMethods {
         }
         if (name.startsWith("_loup.pickle_")) {
             return this.pickleNative(name.slice(6), args);
+        }
+        if (name == "_loup.type_layout") {
+            # (whether instances have a __dict__, whether they take weak
+            # references), as the class's layout gives them
+            # (lib/_weakref.py).
+            this.needArgs("type_layout", args, 1, 1);
+            let c = match args[0] {
+                VClass(k) => k,
+                _ => { return this.typeError("type_layout() argument must be a class"); },
+            };
+            let (_key, hasDict, hasWeak) = this.layoutOf(c);
+            return this.mkTuple([Value.VBool(b_ = hasDict), Value.VBool(b_ = hasWeak)]);
         }
         if (name == "_loup.compile_report") {
             return this.compileReportOf(args);
@@ -7761,7 +8239,9 @@ pub class Builtins : TypeMethods {
                 or (fname == "prod" and kw == "start") or (fname == "nextafter" and kw == "steps") or chunk == 7
                 or chunk == 8;
             if (!known) {
-                return this.typeError(i"{$ fname $}() got an unexpected keyword argument '{$ kw $}'");
+                let mathKeywords = if (fname == "isclose") { ["a", "b", "rel_tol", "abs_tol"] }
+                    else if (fname == "prod") { ["start"] } else if (fname == "nextafter") { ["steps"] } else { [] };
+                return this.typeError(this.unexpectedKeywordText(fname, kw, mathKeywords));
             }
         }
         if (chunk == 2) {

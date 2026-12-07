@@ -62,6 +62,8 @@ tests/run.sh --loup /path/to/loup       # the same under `loup run`
 LOUP_PYTHON_VM=0 tests/run.sh --bin build/loup-python   # with the VM off
 tests/run.sh --regen case_name          # record expected output for a new case
 python3 tools/fuzz_regex.py --seed 1    # after changes to src/regex.loup or lib/re
+python3.15 tools/xml_fuzz.py            # after changes to src/data/xmlparser.loup, src/ext/loupxml.loup or lib/pyexpat.py
+python3.15 tools/csv_fuzz.py --seed 1   # after changes to lib/_csv.py
 loup check                              # type-check the project (run in the repo root)
 ```
 
@@ -79,7 +81,7 @@ only sees the embedded copy. `lib/_ast.py` is generated too, by
 src/        the interpreter (Loup); main.loup is the entry point, compiler.loup the bytecode compiler
 src/ext/    Loup extension modules (Python-importable Loup), extensions.txt, the generated registry and glue
 lib/        library modules written in Python, embedded into src/pylib.loup
-tools/      build_native.sh; embed_pylib.py, gen_extensions.py, gen_loup_bindings.py, gen_ast.py, gen_astcodec.py, gen_opcode.py, gen_unicodedata.py, install_stdlib.py, run_cpython_tests.py, stdlib_survey.py, fuzz_regex.py (Python, run with python3)
+tools/      build_native.sh; embed_pylib.py, gen_extensions.py, gen_loup_bindings.py, gen_ast.py, gen_astcodec.py, gen_opcode.py, gen_unicodedata.py, install_stdlib.py, run_cpython_tests.py, stdlib_survey.py, fuzz_regex.py, xml_fuzz.py, csv_fuzz.py (Python, run with python3)
 tests/      golden tests: cases/*.py, expected/*.out, run.sh; cases/support/ holds imported helpers and pure-Python twins of the test extensions
 bin/        loup-python launcher
 build/      the native executable and CPython's library for it, build/lib/loup-python3.15 (not checked in)

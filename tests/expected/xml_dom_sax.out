@@ -1,0 +1,134 @@
+== minidom
+doc doc [3, 8, 3, 1, 3, 1, 3, 1, 3, 7, 3]
+1  'first entity text' ['#text']
+2 special '<cdata> & more' ['#cdata-section']
+urn:x x extra v
+<?xml version="1.0" ?><!DOCTYPE doc [<!ENTITY e "entity text"><!ATTLIST item kind CDATA "plain">]><doc xmlns:x="urn:x">
+  <!-- a comment -->
+  <item id="1">first entity text</item>
+  <item id="2" kind
+<doc xmlns:x="urn:x">
+ 
+  
+ <!-- a comment -->
+ 
+  
+ <item id="1">first entity text</item>
+ 
+  
+ <item id="2" kind="special"><![CDATA[<cdata> & more]]></item>
+ 
+  
+ <x:extra x:attr="v"/>
+ 
+  
+ <?proc instr?>
+ 
+
+</doc>
+
+b'<?xml version="1.0" encoding="latin-1"?><!DOCTYPE doc [<!ENT'
+<?xml version="1.0" ?><a><b>t</b><c/></a>
+<a>
+  <b>t</b>
+  <c/>
+</a>
+
+é
+<?xml version="1.0" ?><built><child a="&lt;&amp;&gt;&quot;">x &lt; y</child></built>
+<&>"
+ExpatError no element found: line 1, column 3
+ExpatError mismatched tag: line 1, column 5
+ExpatError undefined entity: line 1, column 3
+== pulldom
+START_DOCUMENT #document 
+START_ELEMENT r 
+START_ELEMENT a 
+CHARACTERS #text t
+END_ELEMENT a 
+START_ELEMENT b 
+  expanded <b><c/></b>
+END_ELEMENT r 
+['<i>1</i>', '<i>2</i>']
+== sax
+startDocument
+('start', 'r', [('a', '1')], (2, 0))
+('chars', '\n  ')
+('start', 's', [], (3, 2))
+('chars', 'text & more')
+('end', 's')
+('chars', '\n  ')
+('pi', 'p', 'd')
+('chars', '\n')
+('end', 'r')
+endDocument
+startDocument
+('prefix', None, 'urn:d')
+('prefix', 'p', 'urn:p')
+('startNS', ('urn:d', 'r'), None, [(('urn:p', 'a'), '1'), ((None, 'b'), '2')], ['b', 'p:a'])
+('startNS', ('urn:p', 's'), None, [], [])
+('endNS', ('urn:p', 's'), None)
+('endNS', ('urn:d', 'r'), None)
+('endprefix', 'p')
+('endprefix', None)
+endDocument
+SAXNotSupportedException expat does not report namespace prefixes
+startDocument
+('prefix', 'p', 'urn:p')
+('startNS', ('urn:p', 'r'), None, [], [])
+('startNS', ('urn:p', 's'), None, [(('urn:p', 'x'), '1')], ['p:x'])
+('endNS', ('urn:p', 's'), None)
+('endNS', ('urn:p', 'r'), None)
+('endprefix', 'p')
+endDocument
+True
+SAXNotSupportedException XML string cannot be returned when not parsing
+-- incremental
+['startDocument', ('start', 'r', [], None), ('start', 'a', [], None), ('chars', 'hello'), ('end', 'a'), ('start', 'b', [], None), ('end', 'b'), ('end', 'r'), 'endDocument']
+-- errors
+fatalError no element found 1 3
+SAXParseException <unknown>:1:3: no element found
+fatalError mismatched tag 1 5
+SAXParseException <unknown>:1:5: mismatched tag
+fatalError undefined entity 2 3
+SAXParseException <unknown>:2:3: undefined entity
+fatalError no element found 1 0
+SAXParseException <unknown>:1:0: no element found
+-- entities and DTD handlers
+notationDecl n None n.exe
+unparsedEntityDecl u None u.bin n
+resolveEntity None ext.txt
+[('chars', 'external text')]
+[]
+-- saxutils
+<?xml version="1.0" encoding="utf-8"?>
+<r a="&lt;1&gt;"><e/>t&amp;u<?p d?></r>
+&lt;a &amp; b&gt; <&> "it's &quot;q&quot;"
+[('start', 'f', [], (1, 0)), ('start', 'g', [], (1, 3)), ('end', 'g'), ('end', 'f')]
+== plistlib
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>blob</key>
+	<data>
+	AAFiaW5hcnk=
+	</data>
+	<key>count</key>
+	<integer>3</integer>
+	<key>flag</key>
+	<true/>
+	<key>items</key>
+	<array>
+		<integer>1</integer>
+		<string>two</string>
+		<dict>
+			<key>three</key>
+			<real>3.0<
+True ['blob', 'count', 'flag', 'items', 'name', 'nested', 'none', 'ratio', 'text', 'when']
+True
+{'a': -5, 'b': 1000.0, 'c': b'\x00\x01\x02', 'd': datetime.datetime(2020, 1, 2, 3, 4, 5), 'u': ''}
+ValueError missing value for key 'a' at line 1
+ValueError invalid literal for int() with base 10: 'x'
+ExpatError no element found: line 1, column 7
+--- exit 0

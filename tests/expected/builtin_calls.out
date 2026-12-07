@@ -72,4 +72,14 @@ class flags T 0x4405630
 class flags D 0x2040565c
 class flags E 0x40005608
 class flags Ty 0x80805e00
+str bogus TypeError str() got an unexpected keyword argument 'bogus'
+str object twice TypeError argument for str() given by name ('object') and position (1)
+str object 5
+bytes bogus TypeError bytes() got an unexpected keyword argument 'bogus'
+bytearray bogus TypeError bytearray() got an unexpected keyword argument 'bogus'
+slice keyword TypeError slice() takes no keyword arguments
+memoryview none TypeError memoryview() missing required argument 'object' (pos 1)
+memoryview two TypeError memoryview() takes at most 1 argument (2 given)
+memoryview keyword TypeError memoryview() missing required argument 'object' (pos 1)
+memoryview object b'ab'
 --- exit 0
