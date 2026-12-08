@@ -393,6 +393,85 @@ value it matches. A popped value that is not used is bound (`let _ =
 vs.s.pop();`): a bare `pop();` is released through a lookup by name
 ([loup-notes.md](loup-notes.md) #41). The frequent instructions are arms of `vmExec`'s own
 `match`; the rest go through `vmMisc`, a call that costs about 35 ns more.
+That `match` is bound (`let _arm: int = match op { ... }`, each arm ending
+in `0`): a `match` used as a statement frees a result it never has, once
+per arm ([loup-notes.md](loup-notes.md) #42).
+
+A frame's function is not a register of the loop: it stays on the value
+stack under the frame's locals, at `base - 1`, from the call to the
+return, and what needs it (`sys.monitoring`'s events, `super()`,
+`vmMisc`) reads it there. A saved caller frame (`VmFrame.setRegs`) does
+not hold it either. Each copy of it was a counted copy per call.
+
+A call the loop does not run inline (keywords, `*args`, `**kwargs`,
+keyword-only parameters, a call from a builtin) goes through `vmCall`.
+`vmBindFast` binds its arguments straight into the parameters on the
+value stack; only a call with an error to report (too many arguments, an
+unknown or repeated keyword, a missing argument) falls back to
+`bindArgsFull`, which binds into a scope and writes the message. `CALL`
+runs a call that leaves out defaults inline too, pushing the defaults
+after the arguments. `vmCall` takes its value stack from the pool
+generators use (`vmStackPool`) and gives it back when the call returns.
+Three costs these paths avoid, each measured as most of a call: binding a
+list field to a local (`let params = pfn.fd.params;` copies the list:
+read it in place), an empty `{}` passed as the keyword arguments (it is
+a new dict each time: `Interp.noKwargs`), and a dict made for `**kwargs`
+when the function has none.
+
+The code that starts an inline frame sits after the dispatch `match`, not
+in `CALL`'s arm: an arm that wants a call gives the argument count plus
+one as the `match`'s value (0 otherwise), after arranging the stack as
+`CALL` would find it (the function, then the arguments). That is how the
+other call shapes run as frames of the same loop:
+
+- `CALL_METHOD` on an instance whose class has the method as a function
+  puts the function under the receiver, which becomes the first argument:
+  no bound method and no argument list. A staticmethod's function takes
+  the receiver's place, a classmethod's goes under the class, and a
+  function found through a class (`Base.method(self)`) is called as it is.
+- `CALL_KW` on a function of plain parameters moves the keyword values to
+  their parameters' places, with defaults between them
+  (`Interp.kwScratch`).
+- `LOAD_ATTR` of a property whose getter is a function calls the getter
+  (not when the class has `__getattr__`, which takes over when the getter
+  raises AttributeError).
+- `CALL` of a class whose call only makes an instance and runs `__init__`
+  (`PyRuntime.ctorIsPlain`: type as the metaclass, object's `__new__`, no
+  builtin, module, exception or abstract base) puts `__init__` in the
+  class's place and the new instance under the arguments. The caller's
+  saved frame keeps the instance (`VmFrame.setCtor`), and `RETURN_VALUE`
+  leaves it as the call's value after checking that `__init__` returned
+  None. The answer of `ctorIsPlain` is kept on the class
+  (`PyClass.ctorPlain`) and forgotten, for the subclasses too, when
+  `__new__`, `__abstractmethods__`, the MRO or the metaclass changes.
+- `CALL` of the builtin `len` with one argument makes no argument list.
+
+Each of these falls back to the general call when its conditions do not
+hold, and none is taken while `sys.monitoring` or a trace function is on
+(`vmInline`).
+
+An instance attribute is answered from the instance's own attributes
+(`Interp.getAttrOpt`) unless its class has `__getattribute__`
+(`PyClass.customGA`) or an attribute of that name that comes first
+(`PyClass.shadow`: the properties, classmethod and staticmethod objects
+and instances found as class attributes, which may be data descriptors).
+Both are kept for the subclasses as well, when a class gets such an
+attribute and when an MRO is set. `object`'s own `__getattribute__` does
+not count: it used to, which sent every attribute read and method call
+through the full lookup. The full lookup (`genericGetAttrOpt`) asks the
+class for a property or a data descriptor first, then the instance's
+`__dict__` and attributes, then the class again.
+
+`LOAD_GLOBAL` keeps the builtins it reads (`CodeObj.gcVal`, by name
+index): finding `len` hashes the name three times, once in the globals
+and twice in the builtins. A cached builtin is good while its stamps are
+current: `Scope.ver`, which a store of a new name in those globals
+replaces (the name could now be a global; stamps come from one counter,
+so a stamp also tells which globals the code ran with), and
+`PyRuntime.builtinsVer`, which counts the changes of the builtins. A
+store to a global that exists changes neither, so a loop at module level
+does not drop the cache. Globals themselves are not cached: their one
+lookup costs what the check does.
 
 Opcode names follow CPython where one exists, and the header of
 `compiler.loup` lists where the encoding differs. `LOUP_PYTHON_VM=0` turns

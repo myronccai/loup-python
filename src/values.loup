@@ -556,9 +556,18 @@ pub class PySet {
 ## A variable scope: a module, a function call, a class body or a
 ## comprehension. `parent` is the lexically enclosing scope (class scopes are
 ## skipped for functions, as in Python).
+## The last stamp given to a scope's names (Scope.ver): one counter for
+## every scope, so a stamp names both a scope and a state of its names.
+let SCOPE_VER: list[int] = [0];
+
 pub class Scope {
     pub let kind: int;
     pub var vars: dict[string, Value] = {};
+    ## Empty until the VM caches a builtin read from code with these
+    ## globals (CodeObj.gcStamp), then one stamp that a store of a new name
+    ## replaces: the cached builtin is good while the stamp is the scope's,
+    ## since no global of its name can have appeared.
+    pub var ver: list[int] = [];
     ## A class body run in a metaclass's __prepare__ namespace: names are
     ## stored and read through the mapping (Interp.store, lookupMiss).
     pub var nsMap: Value = Value.VNone;
@@ -606,6 +615,7 @@ pub class Scope {
     pub modifier func setBuiltinsMap(custom: bool, m: Value): void {
         this.hasBuiltinsMap = custom;
         this.builtinsMap = m;
+        this.bump();
     }
 
     pub modifier func setFutureAnn(b: bool): void {
@@ -649,8 +659,29 @@ pub class Scope {
         return (this.flags & 2) != 0;
     }
 
+    ## The scope's stamp, given on first use.
+    pub func stamp(): int {
+        if (this.ver.len() == 0) {
+            SCOPE_VER[0] += 1;
+            this.ver.push(SCOPE_VER[0]);
+        }
+        return this.ver[0];
+    }
+
+    ## A name was added: it may hide a builtin that code has cached.
+    pub func bump(): void {
+        if (this.ver.len() > 0) {
+            SCOPE_VER[0] += 1;
+            this.ver[0] = SCOPE_VER[0];
+        }
+    }
+
     pub func setVar(name: string, v: Value): void {
+        let before = this.vars.len();
         this.vars[name] = v;
+        if (this.vars.len() != before) {
+            this.bump();
+        }
         match this.dict {
             Some(d) => { mirrorSet(d, name, v); },
             None => {},
@@ -667,7 +698,11 @@ pub class Scope {
 
     ## setVar and delVar without the mirror: the linked dict's own stores.
     pub func setVarRaw(name: string, v: Value): void {
+        let before = this.vars.len();
         this.vars[name] = v;
+        if (this.vars.len() != before) {
+            this.bump();
+        }
     }
 
     pub func delVarRaw(name: string): void {
@@ -838,9 +873,23 @@ pub class PyClass {
     ## True when the class or a base defines __getattribute__ (checked on
     ## every instance attribute access).
     pub var customGA: bool = false;
+    ## True when the class or a base has an attribute that can come before
+    ## an instance's own (a property, a classmethod or staticmethod object,
+    ## an instance that may be a descriptor), and the names of those
+    ## attributes: Interp.getAttrOpt answers such a name through the full
+    ## lookup, the others from the instance. `shadowOwn` has the class's
+    ## own, `shadow` the bases' too; a name is never taken out (a deleted
+    ## property only costs the full lookup).
+    pub var hasProp: bool = false;
+    pub var shadow: set[string] = {};
+    pub var shadowOwn: set[string] = {};
     ## __abstractmethods__ has been set on this class (object.__new__ then
     ## checks it, as CPython's Py_TPFLAGS_IS_ABSTRACT does).
     pub var abstractSet: bool = false;
+    ## Whether calling the class only makes a plain instance and runs
+    ## __init__ (PyRuntime.ctorIsPlain): [0] not known, [1] yes, [2] no.
+    ## In a list so that delAttr, which is not a modifier, can forget it.
+    pub var ctorPlain: list[int] = [0];
     ## The classes that name this one as a base (__subclasses__()).
     pub var subclassList: list[PyClass] = [];
     ## The attribute names of the __slots__ of this class and its bases
@@ -881,15 +930,41 @@ pub class PyClass {
 
     pub modifier func setMro(m: list[PyClass]): void {
         this.mro = m;
+        this.resetCtor();
+        for (k in m) {
+            for (sn in k.shadowOwn) {
+                this.markProp(sn);
+            }
+            if (k.customGA) {
+                this.markGA();
+            }
+        }
+    }
+
+    ## Forgets ctorPlain here and in the subclasses (after __new__,
+    ## __abstractmethods__, the MRO or the metaclass changes).
+    pub func resetCtor(): void {
+        # (Not stopped at a class already unknown: a subclass may be known
+        # while its base is not.)
+        this.ctorPlain[0] = 0;
+        for (sc in this.subclassList) {
+            sc.resetCtor();
+        }
+    }
+
+    pub func setCtorPlain(v: int): void {
+        this.ctorPlain[0] = v;
     }
 
     pub modifier func setExc(flag: bool): void {
         this.isExc = flag;
+        this.resetCtor();
     }
 
     pub modifier func setMeta(m: Option[PyClass], isMeta: bool): void {
         this.meta = m;
         this.isMeta = isMeta;
+        this.resetCtor();
     }
 
     pub modifier func setModule(m: string): void {
@@ -902,11 +977,28 @@ pub class PyClass {
 
     pub modifier func setAttr(n: string, v: Value): void {
         this.attrs[n] = v;
-        if (n == "__getattribute__") {
-            this.customGA = true;
+        # (object's own __getattribute__ is the plain lookup: flagging it
+        # would flag every class, and none would take the direct paths.)
+        if (n == "__getattribute__" and this.kind != BK_OBJECT) {
+            this.markGA();
+        }
+        match v {
+            VWrap(_) => {
+                this.shadowOwn.add(n);
+                this.markProp(n);
+            },
+            VInst(_) => {
+                this.shadowOwn.add(n);
+                this.markProp(n);
+            },
+            _ => {},
         }
         if (n == "__abstractmethods__") {
             this.abstractSet = true;
+            this.resetCtor();
+        }
+        if (n == "__new__") {
+            this.resetCtor();
         }
         if (n == "__module__") {
             match v {
@@ -918,6 +1010,30 @@ pub class PyClass {
 
     pub modifier func setCustomGA(b: bool): void {
         this.customGA = b;
+    }
+
+    ## Sets customGA here and in the subclasses (a __getattribute__ given
+    ## to a class that already has them).
+    pub safe modifier func markGA(): void {
+        if (this.customGA) {
+            return;
+        }
+        this.customGA = true;
+        for (sc in this.subclassList) {
+            sc.markGA();
+        }
+    }
+
+    ## Adds a name to `shadow` here and in the subclasses.
+    pub safe modifier func markProp(n: string): void {
+        if (this.shadow.contains(n)) {
+            return;
+        }
+        this.hasProp = true;
+        this.shadow.add(n);
+        for (sc in this.subclassList) {
+            sc.markProp(n);
+        }
     }
 
     pub modifier func addSubclass(c: PyClass): void {
@@ -944,6 +1060,9 @@ pub class PyClass {
 
     pub func delAttr(n: string): void {
         this.attrs.remove(n);
+        if (n == "__new__") {
+            this.resetCtor();
+        }
     }
 }
 
@@ -994,6 +1113,9 @@ pub class VmFrame {
     pub var fnv: Value;
     pub var hb: int;
     pub var xb: int;
+    ## A saved caller's frame whose callee runs __init__ for a class's call:
+    ## `fnv` then holds the new instance, the call's value.
+    pub var isCtor: bool = false;
 
     new(code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, fnv: Value, hb: int, xb: int) {
         this.code = code;
@@ -1008,6 +1130,33 @@ pub class VmFrame {
 
     pub modifier func setIp(ip: int): void {
         this.ip = ip;
+    }
+
+    ## The registers of a caller of an inline call (its function stays on
+    ## the value stack at base - 1, so fnv is not kept for these).
+    pub modifier func setRegs(code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, hb: int, xb: int): void {
+        this.code = code;
+        this.ip = ip;
+        this.base = base;
+        this.fs = fs;
+        this.g = g;
+        this.hb = hb;
+        this.xb = xb;
+        if (this.isCtor) {
+            # (left by a frame an exception unwound)
+            this.isCtor = false;
+            this.fnv = Value.VNone;
+        }
+    }
+
+    pub modifier func setCtor(inst: Value): void {
+        this.isCtor = true;
+        this.fnv = inst;
+    }
+
+    pub modifier func clearCtor(): void {
+        this.isCtor = false;
+        this.fnv = Value.VNone;
     }
 
     pub modifier func setAll(code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, fnv: Value, hb: int, xb: int): void {
@@ -1795,6 +1944,13 @@ pub class CodeObj {
     ## bits, monitor.loup); whether the code fires no events (a module
     ## standing in for a C module, Interp.monHidden).
     pub var pyCode: Value = Value.VNone;
+    ## LOAD_GLOBAL's cache of builtins, by name index (filled as they are
+    ## read): the builtin, the stamp of the globals that did not have the
+    ## name (Scope.ver) and the builtins' version then
+    ## (PyRuntime.builtinsVer).
+    pub var gcVal: list[Value] = [];
+    pub var gcStamp: list[int] = [];
+    pub var gcB: list[int] = [];
     pub var monOrig: list[int] = [];
     pub var monVer: int = 0;
     pub var monLoc: list[int] = [];
@@ -2034,10 +2190,8 @@ pub class BigInt {
 ## are enums returns an Option that `match Some(..)` and `??` do not
 ## recognise, so every Value-dict lookup goes through this helper.
 pub func vget(d: dict[string, Value], k: string): Option[Value] {
-    if (d.contains_key(k)) {
-        return Some(d[k]);
-    }
-    return None;
+    # (One lookup: contains_key and then an index hash the key twice.)
+    return d.get(k);
 }
 
 ## A reversed copy of a list. Used instead of list.reverse(), which the

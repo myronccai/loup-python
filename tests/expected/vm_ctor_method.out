@@ -1,0 +1,84 @@
+--- plain construction
+Plain True
+1 10
+1 2 3 8 10 2
+[10, 11, 12, 13]
+--- argument errors
+TypeError: Plain() takes no arguments
+TypeError: Point.__init__() missing 1 required positional argument: 'x'
+TypeError: Point.__init__() takes from 2 to 3 positional arguments but 4 were given
+TypeError: Point.total() takes from 1 to 2 positional arguments but 3 were given
+TypeError: Plain() takes no arguments
+--- __init__ results
+TypeError: __init__() should return None, not 'int'
+TypeError: __init__() should return None, not 'int'
+TypeError: __init__() should return None, not 'generator'
+TypeError: __init__() should return None, not 'generator'
+3
+--- self rebound in __init__
+Rebind first
+--- an exception in __init__, then more calls
+made 1 11
+ValueError: not ok
+made 2 12
+ValueError: not ok
+made 3 13
+--- the class changes after it has been called
+init shape
+init new
+init False
+replaced
+False
+renamed
+own renamed
+base
+new
+--- classes that are not plain
+TypeError: Can't instantiate abstract class Abstract without an implementation for abstract method 'f'
+True meta [0, 1, 2] (1, 1)
+TypeError: Can't instantiate abstract class Abstract without an implementation for abstract method 'f'
+True meta [0, 1, 2] (1, 1)
+--- methods of other kinds
+('static', 1) ('Kinds', 2) [0, 1, 2] 3628800 ('called', 4)
+120 24
+--- recursion through constructors
+50
+RecursionError
+3
+--- static and class methods, functions through the class
+4 6 8 10
+('Tools', 4) ('Tools', 2) ('MoreTools', 12) ('MoreTools', 15)
+('plain', 'Tools', 1) ('plain', 'MoreTools', 2) ('plain', 'MoreTools', 3) ('plain', 'str', 4)
+instance 1 2
+TypeError: Tools.double() missing 1 required positional argument: 'a'
+TypeError: Tools.scaled() takes from 1 to 2 positional arguments but 3 were given
+TypeError: Tools.plain() missing 2 required positional arguments: 'self' and 'a'
+TypeError: Tools.double() takes 1 positional argument but 2 were given
+('Tools', 1) ('MoreTools', 2)
+--- properties
+212.0 212.0 2 213.8
+212.0
+AttributeError: no such thing
+ZeroDivisionError: division by zero
+32.0 fallback for broken fallback for other
+plain attribute property
+replaced replaced
+in the instance
+--- len
+3 2 0 7 10
+TypeError: object of type 'int' has no len()
+ValueError: __len__() should return >= 0
+mine
+--- keyword calls
+(1, 2, 5) (1, 2, 3) (2, 3, 1) (1, 2, 4) ('a', 'b', 3) x
+['b', 'a', 'x']
+TypeError: kw() got multiple values for argument 'a'
+TypeError: kw() missing 1 required positional argument: 'a'
+TypeError: kw() got an unexpected keyword argument 'd'
+TypeError: kw() got multiple values for argument 'c'
+6 ('Tools', 4) 2
+[4, 5] [0, 1]
+(1, 7, 2) (1, 2, 3)
+TypeError: posonly() got some positional-only arguments passed as keyword arguments: 'b'
+TypeError: posonly() got some positional-only arguments passed as keyword arguments: 'a'
+--- exit 0

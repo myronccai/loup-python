@@ -1,0 +1,23 @@
+plain 3 6
+global added 100 300
+global deleted 3 6
+through globals() 200
+deleted through globals() 3
+through the module 300
+deleted through the module 3
+builtin replaced 400 1200
+builtin restored 3 6
+builtin added 5
+hidden by a global 6
+seen again 5
+NameError name 'extra_name' is not defined
+counter 10
+other abs
+3
+3
+own builtins
+3
+[1, 2]
+shadowed
+[1, 2]
+--- exit 0

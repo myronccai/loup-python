@@ -334,6 +334,8 @@ pub class PyRuntime {
     pub var sigShapeMissing: set[string] = {};
     pub var types: dict[string, PyClass] = {};
     pub var builtinsDict: dict[string, Value] = {};
+    ## Counts the changes of builtinsDict after startup (CodeObj.gcB).
+    pub var builtinsVer: int = 1;
     ## Whether lib/_loupsite.py has been asked for help, copyright, credits
     ## and license (Interp.intrinsicGlobal).
     pub var siteHelpersTried: bool = false;
@@ -4092,6 +4094,7 @@ pub class PyRuntime {
     pub safe modifier func linkedStore(sc: Scope, name: string, v: Value): void {
         sc.setVarRaw(name, v);
         if (sc.isBuiltins() and name != "__spec__" and name != "__loader__") {
+            this.builtinsVer += 1;
             this.builtinsDict[name] = v;
         }
     }
@@ -4100,6 +4103,7 @@ pub class PyRuntime {
     pub safe modifier func linkedRemove(sc: Scope, name: string): void {
         sc.delVarRaw(name);
         if (sc.isBuiltins() and this.builtinsDict.contains_key(name)) {
+            this.builtinsVer += 1;
             this.builtinsDict.remove(name);
         }
     }
@@ -10302,20 +10306,6 @@ pub class PyRuntime {
                         return Some(this.instDict(o));
                     }
                 }
-                match o.pyd {
-                    Some(pd) => {
-                        # (A field of an exception's C struct is a member
-                        # descriptor in CPython: a "args" key in the
-                        # __dict__ does not hide it.)
-                        if (!(o.cls.isExc and excStructFieldsOf(o.cls).contains(name))) {
-                            match this.dictGet(pd, Value.VStr(s_ = name)) {
-                                Some(val) => { return Some(val); },
-                                None => {},
-                            }
-                        }
-                    },
-                    None => {},
-                }
                 # A builtin base's own dunders (str.__eq__, dict.__init__)
                 # come before object's.
                 let ca = this.classAttrLookup(o.cls, name);
@@ -10331,7 +10321,31 @@ pub class PyRuntime {
                                     return Some(this.callValue(w.fnv, [v], {}));
                                 }
                             },
+                            VInst(_) => {
+                                # A data descriptor (it has __set__ or
+                                # __delete__) comes before the instance's
+                                # own attributes.
+                                if (this.isDataDescriptor(attr) and this.hasDescrGet(attr)) {
+                                    return Some(this.bindAttr(attr, v, o.cls));
+                                }
+                            },
                             _ => {},
+                        }
+                    },
+                    None => {},
+                }
+                # (The instance's __dict__ after the class's properties and
+                # data descriptors, as its other attributes are.)
+                match o.pyd {
+                    Some(pd) => {
+                        # (A field of an exception's C struct is a member
+                        # descriptor in CPython: a "args" key in the
+                        # __dict__ does not hide it.)
+                        if (!(o.cls.isExc and excStructFieldsOf(o.cls).contains(name))) {
+                            match this.dictGet(pd, Value.VStr(s_ = name)) {
+                                Some(val) => { return Some(val); },
+                                None => {},
+                            }
                         }
                     },
                     None => {},
@@ -12623,6 +12637,7 @@ pub class PyRuntime {
         # builtins' own __spec__ and __loader__ (importlib's _setup sets
         # them) are not names every module sees: each module has its own.
         if (m.name == "builtins" and name != "__spec__" and name != "__loader__") {
+            this.builtinsVer += 1;
             this.builtinsDict[name] = v;
         }
     }
@@ -13154,6 +13169,11 @@ pub class PyRuntime {
             return;
         }
         m.scope.delVar(name);
+        # (As a store does: the builtins module's names are the builtins.)
+        if (m.name == "builtins" and this.builtinsDict.contains_key(name)) {
+            this.builtinsVer += 1;
+            this.builtinsDict.remove(name);
+        }
     }
 
     pub safe modifier func kindOf(v: Value): int {
@@ -13654,10 +13674,76 @@ pub class PyRuntime {
         return;
     }
 
+    ## Whether calling class c only makes a plain instance and runs
+    ## __init__: an ordinary class with type as its metaclass, object's
+    ## __new__, no builtin, module, exception or abstract base. The answer
+    ## is kept on the class (PyClass.ctorPlain), which forgets it when
+    ## something it depends on changes.
+    pub safe modifier func ctorIsPlain(c: PyClass): bool {
+        let known = c.ctorPlain[0];
+        if (known != 0) {
+            return known == 1;
+        }
+        var plain = c.kind == BK_USER and !c.isMeta and !c.isExc and !c.abstractSet and c.meta.is_none();
+        if (plain) {
+            for (k in c.mro) {
+                if (k.kind != BK_USER and k.kind != BK_OBJECT) {
+                    plain = false;
+                }
+                if (k.abstractSet or k.isExc) {
+                    plain = false;
+                }
+            }
+        }
+        if (plain) {
+            match this.userMethod(c, "__new__") {
+                Some(_) => { plain = false; },
+                None => {},
+            }
+        }
+        if (plain and (this.nativeBaseKind(c) != 0 or this.wrapperBaseKind(c) >= 0)) {
+            plain = false;
+        }
+        c.setCtorPlain(if (plain) { 1 } else { 2 });
+        return plain;
+    }
+
     ## type.__call__ for an ordinary class: __new__, then __init__.
     pub safe modifier func callClassInstance(c: PyClass, cv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (c.kind != BK_USER and c.kind != BK_EXCEPTION) {
             return this.callBuiltinType(c, args, kwargs);
+        }
+        if (this.ctorIsPlain(c)) {
+            # (The general path below, with what ctorIsPlain rules out
+            # left out.)
+            match this.classLookup(c, "__init__") {
+                Some(init) => {
+                    var isFn = false;
+                    var isObjInit = false;
+                    match init {
+                        VFunc(_) => { isFn = true; },
+                        VBuiltin(b) => { isObjInit = b.name == "object.__init__"; },
+                        _ => {},
+                    }
+                    if (isFn) {
+                        let instV = Value.VInst(o_ = PyInstance(this.newId(), c));
+                        var full: list[Value] = [instV];
+                        for (a in args) {
+                            full.push(a);
+                        }
+                        let r = this.callFunction(init, full, kwargs);
+                        match r {
+                            VNone => {},
+                            _ => { this.typeError(i"__init__() should return None, not '{$ this.typeName(r) $}'"); },
+                        }
+                        return instV;
+                    }
+                    if (isObjInit and args.len() == 0 and kwargs.len() == 0) {
+                        return Value.VInst(o_ = PyInstance(this.newId(), c));
+                    }
+                },
+                None => {},
+            }
         }
         var instV = Value.VNone;
         match this.userMethod(c, "__new__") {

@@ -216,8 +216,8 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 139 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 116 that need no C library (no `# lanes:
+All 143 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 120 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
@@ -229,18 +229,33 @@ the workload inside the script.
 
 | Workload | CPython 3.12 | CPython 3.15 | loup-python | vs 3.12 |
 |---|---|---|---|---|
-| `fib(20)`, recursive | 0.58 ms | 0.44 ms | 3.1 ms | ~5.5x |
+| `fib(20)`, recursive | 0.58 ms | 0.44 ms | 2.8 ms | ~5x |
 | 100k-iteration arithmetic loop | 9.9 ms | 7.3 ms | 24 ms | ~2.5x |
 | The same loop inside a function | 4.8 ms | 3.6 ms | 14 ms | ~3x |
-| Counting 18k words in a dict | 0.90 ms | 0.72 ms | 7.2 ms | ~8x |
-| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.6 ms | 26 ms | ~6x |
-| Coroutines: 100k `await`s of an `async def` call | 7.1 ms | 6.8 ms | 50 ms | ~7x |
+| Counting 18k words in a dict | 0.90 ms | 0.72 ms | 7.8 ms | ~9x |
+| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.6 ms | 25 ms | ~6x |
+| Coroutines: 100k `await`s of an `async def` call | 7.1 ms | 6.8 ms | 49 ms | ~7x |
 | `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.13 ms | 1.1 ms | ~8x |
 | Startup: `print(1)` | 15 ms | 12 ms | 4.4 ms | faster |
 | Startup with `import typing, dataclasses, enum, collections` | 27 ms | 18 ms | 57 ms, with the module cache written | ~2x |
 
 Yes, these numbers are bad.. That is the first priority to investigate the implementation
 to see why the performance is not comparable.
+
+One operation, with the loop around it subtracted (2026-12-08):
+
+| Operation | CPython 3.15 | loup-python |
+|---|---|---|
+| `f(1)`, a plain call and return | 11 ns | 93 ns |
+| `f(1)` with a default left out | 13 ns | 106 ns |
+| `f(n=1)` | 17 ns | 160 ns |
+| `f(1)` into `*args` | 20 ns | 410 ns |
+| `f(*t)` | 18 ns | 1061 ns |
+| `o.m(1)`, a method call | 12 ns | 145 ns |
+| `o.v`, an instance attribute | 3 ns | 43 ns |
+| `o.p`, a property | 11 ns | 191 ns |
+| `C(1)` with an `__init__` | 52 ns | 370 ns |
+| `len(s)` | 6 ns | 65 ns |
 
 Imported modules are cached as parsed trees with their bytecode in
 `__pycache__`, as CPython caches bytecode, so only the first run of a

@@ -16,7 +16,7 @@ from values import (Value, vget, OK_PYWRAP, OK_SCOPED, VmStack, VmFrame, PyFrame
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
     BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
     GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE, BK_FRAME);
-from values import (PyTb, BK_TRACEBACK, WR_PROPERTY, BK_MEMVIEW, funcOwner);
+from values import (PyTb, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
     UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT, CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT,
@@ -228,6 +228,12 @@ pub class Interp : Builtins implements GilClient {
     pub var zipHookPending: bool = false;
     ## vmExec's generator argument when it runs no generator.
     pub var vmNoGen: PyGen = PyGen(0, "", VmStack());
+    ## The keyword arguments of a call without any (never written: a `{}`
+    ## at the call makes a dict each time).
+    pub var noKwargs: dict[string, Value] = {};
+    ## Where CALL_KW puts a call's keyword values and defaults in parameter
+    ## order before they go back on the stack; empty between calls.
+    pub var kwScratch: list[Value] = [];
     ## Value stacks of finished generators, for new ones.
     pub var vmStackPool: list[VmStack] = [];
     ## The code parseCached read or compiled for the module it gave last
@@ -1269,9 +1275,11 @@ pub class Interp : Builtins implements GilClient {
         }
     }
 
-    ## Instance attributes stored on the object are returned directly; a
-    ## same-named data descriptor on the class cannot coexist with them
-    ## because setAttr routes such assignments to the descriptor.
+    ## Instance attributes stored on the object are returned directly,
+    ## unless the class may have an attribute that comes first (a property
+    ## under an attribute the interpreter set itself, as an exception's
+    ## `name`; PyClass.hasProp): then only when the name is not one of
+    ## those attributes (PyClass.shadow).
     pub safe modifier override func getAttrOpt(v: Value, name: string): Option[Value] {
         match v {
             VInst(o) => {
@@ -1279,7 +1287,9 @@ pub class Interp : Builtins implements GilClient {
                     return this.customGetAttr(v, o, name);
                 }
                 if (o.attrs.contains_key(name)) {
-                    return Some(o.attrs[name]);
+                    if (!o.cls.hasProp or !o.cls.shadow.contains(name)) {
+                        return Some(o.attrs[name]);
+                    }
                 }
             },
             VModule(mo) => {
@@ -2093,6 +2103,7 @@ pub class Interp : Builtins implements GilClient {
             let groups = this.importModule("_exceptiongroup");
             for (gn in ["BaseExceptionGroup", "ExceptionGroup"]) {
                 let cls = this.getAttr(groups, gn);
+                this.builtinsVer += 1;
                 this.builtinsDict[gn] = cls;
                 match this.loadedModule("builtins") {
                     Some(bm) => { this.setAttr(bm, gn, cls); },
@@ -2111,6 +2122,7 @@ pub class Interp : Builtins implements GilClient {
                 match this.loadedModule("builtins") {
                     Some(bm) => {
                         for (hn in ["help", "copyright", "credits", "license"]) {
+                            this.builtinsVer += 1;
                             this.builtinsDict[hn] = this.getAttr(bm, hn);
                         }
                     },
@@ -10878,7 +10890,7 @@ pub class Interp : Builtins implements GilClient {
     ## Calls a compiled function from outside the loop (the tree walker, a
     ## builtin, a dunder method, a call with keywords).
     pub safe modifier func vmCall(fv: Value, pfn: PyFunction, code: CodeObj, args: list[Value], kwargs: dict[string, Value]): Value {
-        let vs = VmStack();
+        let vs = this.vmTakeStack();
         vs.s.push(fv);
         this.vmPushArgs(pfn, code, vs, args, kwargs);
         let fs = this.vmFrameScope(pfn, code, vs, 1);
@@ -10897,6 +10909,20 @@ pub class Interp : Builtins implements GilClient {
                 this.monRearm();
             }
         }
+        # The value stack goes back to the pool (a new one is five
+        # allocations). popFrame gave the frame's object, if it has one, a
+        # copy of its locals; a call an exception leaves keeps its stack.
+        if (this.vmStackPool.len() < 64) {
+            while (vs.s.len() > 0) {
+                let _ = vs.s.pop();
+            }
+            while (vs.excs.len() > 0) {
+                let _ = vs.excs.pop();
+                let _ = vs.tbs.pop();
+            }
+            vs.nf = 0;
+            this.vmStackPool.push(vs);
+        }
         return result;
     }
 
@@ -10908,7 +10934,7 @@ pub class Interp : Builtins implements GilClient {
             for (a in args) {
                 vs.s.push(a);
             }
-        } else {
+        } else if (!this.vmBindFast(pfn, vs, args, kwargs)) {
             let tmp = Scope(SC_FUNC, Some(pfn.closure), Some(pfn.fd), Some(pfn.globals), Some(pfn));
             this.bindArgsFull(pfn, tmp, args, kwargs);
             for (p in pfn.fd.params) {
@@ -10922,6 +10948,143 @@ pub class Interp : Builtins implements GilClient {
             vs.s.push(this.vmUnbound);
             k += 1;
         }
+    }
+
+    ## Binds a call's arguments straight into the frame's parameters on vs:
+    ## positional arguments, keywords, defaults, *args and **kwargs, with no
+    ## scope in between (bindArgsFull binds into one, which vmPushArgs then
+    ## copies: about 1.3 us a call). False for a call with anything to
+    ## report (too many arguments, an unknown or repeated keyword, a missing
+    ## argument): nothing is left pushed, and bindArgsFull raises the error.
+    pub safe modifier func vmBindFast(pfn: PyFunction, vs0: VmStack, args: list[Value], kwargs: dict[string, Value]): bool {
+        let vs = vs0;
+        # (The parameters are read where they are: binding the list copies it.)
+        let np = pfn.fd.params.len();
+        let nargs = args.len();
+        let start = vs.s.len();
+        var ai = 0;
+        var starAt = -1;
+        var bareStar = false;
+        var dstarAt = -1;
+        var i = 0;
+        while (i < np) {
+            var kind = 0;
+            var anon = false;
+            match pfn.fd.params[i] {
+                Param.P(pn, _, k) => { kind = k; anon = pn == ""; },
+            }
+            if (kind == PARAM_NORMAL and ai < nargs) {
+                vs.s.push(args[ai]);
+                ai += 1;
+            } else {
+                vs.s.push(this.vmUnbound);
+                if (kind == PARAM_STAR) {
+                    if (anon) {
+                        bareStar = true;
+                    } else {
+                        starAt = i;
+                    }
+                } else if (kind == PARAM_DSTAR) {
+                    dstarAt = i;
+                }
+            }
+            i += 1;
+        }
+        var ok = true;
+        if (ai < nargs) {
+            if (starAt >= 0) {
+                vs.s[start + starAt] = this.mkTuple(args.slice(ai));
+            } else {
+                ok = false;
+            }
+        } else if (starAt >= 0) {
+            vs.s[start + starAt] = this.mkTuple([]);
+        }
+        if (bareStar and ai < nargs) {
+            ok = false;
+        }
+        if (ok and (kwargs.len() > 0 or dstarAt >= 0)) {
+            let posOnly = pfn.fd.posOnly;
+            # (**kwargs' dict only when there is one: making and dropping
+            # a dict costs more than the rest of the binding.)
+            var extra: Option[PyDict] = None;
+            if (dstarAt >= 0) {
+                extra = Some(this.newDict());
+            }
+            for ((k, v) in kwargs.entries()) {
+                # The parameter of this name that a keyword can fill.
+                var j = -1;
+                var q = 0;
+                while (q < np) {
+                    var hit = false;
+                    match pfn.fd.params[q] {
+                        Param.P(pn, _, pk) => { hit = (pk == PARAM_NORMAL or pk == PARAM_KWONLY) and pn == k; },
+                    }
+                    if (hit) {
+                        j = q;
+                        break;
+                    }
+                    q += 1;
+                }
+                if (j < 0) {
+                    match extra {
+                        Some(ex) => {
+                            var exd = ex;
+                            this.dictSet(edits: exd, Value.VStr(s_ = k), v);
+                        },
+                        None => { ok = false; },
+                    }
+                } else {
+                    var free = false;
+                    match vs.s[start + j] {
+                        Value.VInst(o) => { free = o.id == this.vmUnboundId; },
+                        _ => {},
+                    }
+                    if (free and j >= posOnly) {
+                        vs.s[start + j] = v;
+                    } else {
+                        ok = false;
+                    }
+                }
+            }
+            match extra {
+                Some(ex) => { vs.s[start + dstarAt] = Value.VDict(o_ = ex); },
+                None => {},
+            }
+        }
+        i = 0;
+        while (ok and i < np) {
+            var free = false;
+            match vs.s[start + i] {
+                Value.VInst(o) => { free = o.id == this.vmUnboundId; },
+                _ => {},
+            }
+            if (free) {
+                var named = false;
+                var name = "";
+                match pfn.fd.params[i] {
+                    Param.P(pn, _, pk) => {
+                        if (pk == PARAM_NORMAL or pk == PARAM_KWONLY) {
+                            named = true;
+                            name = pn;
+                        }
+                    },
+                }
+                if (named) {
+                    match vget(pfn.defaults, name) {
+                        Some(d) => { vs.s[start + i] = d; },
+                        None => { ok = false; },
+                    }
+                }
+            }
+            i += 1;
+        }
+        if (!ok) {
+            while (vs.s.len() > start) {
+                let _ = vs.s.pop();
+            }
+        }
+        return ok;
     }
 
     ## The scope of a function's frame: its own when it has cell variables
@@ -11048,7 +11211,6 @@ pub class Interp : Builtins implements GilClient {
         var base = entry.base;
         var fs = entry.fs;
         var g = entry.g;
-        var fnv = entry.fnv;
         var hb = entry.hb;
         var xb = entry.xb;
         var throwing = hasThrow;
@@ -11090,7 +11252,7 @@ pub class Interp : Builtins implements GilClient {
             try {
                 if (monStart) {
                     monStart = false;
-                    this.monEntry(code, fnv, ip, gp0, isGen, thr, hasThrow);
+                    this.monEntry(code, vs.s[base - 1], ip, gp0, isGen, thr, hasThrow);
                 }
                 if (throwing and code.ops[ip] != OPC_YIELD_FROM) {
                     # gp0.throw(): raise at the paused yield.
@@ -11101,10 +11263,13 @@ pub class Interp : Builtins implements GilClient {
                 while (true) {
                     let op = code.ops[ip];
                     ip += 2;
-                    match op {
+                    # (The match yields an int: as a statement the compiler gives it a
+                    # result it frees as a string in every arm, loup-notes 42.)
+                    let _arm: int = match op {
                         1 => {
                             # LOAD_FAST
                             vs.s.push(vs.s[base + code.ops[ip - 1]]);
+                            0
                         },
                         113 => {
                             # FUSED_ARITH: a LOAD_FAST that the compiler found before
@@ -11181,6 +11346,7 @@ pub class Interp : Builtins implements GilClient {
                             if (!fused) {
                                 vs.s.push(vs.s[base + code.ops[ip - 1]]);
                             }
+                            0
                         },
                         114 => {
                             # FUSED_COMPARE: the same before a COMPARE_OP, and a
@@ -11244,6 +11410,7 @@ pub class Interp : Builtins implements GilClient {
                             if (!fused) {
                                 vs.s.push(vs.s[base + code.ops[ip - 1]]);
                             }
+                            0
                         },
                         115 => {
                             # FUSED_MOVE: a LOAD_FAST before a STORE_FAST
@@ -11254,6 +11421,7 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 vs.s.push(vs.s[base + code.ops[ip - 1]]);
                             }
+                            0
                         },
                         116 => {
                             # FUSED_SETCONST: a LOAD_CONST before a
@@ -11264,10 +11432,12 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 vs.s.push(code.consts[code.ops[ip - 1]]);
                             }
+                            0
                         },
                         2 => {
                             # LOAD_CONST
                             vs.s.push(code.consts[code.ops[ip - 1]]);
+                            0
                         },
                         4 => {
                             # BINARY_OP
@@ -11322,51 +11492,75 @@ pub class Interp : Builtins implements GilClient {
                                 }
                             }
                             vs.s.push(r);
+                            0
                         },
                         3 => {
                             # STORE_FAST
                             let v = vs.s.pop();
                             vs.s[base + code.ops[ip - 1]] = v;
+                            0
                         },
                         5 => {
-                            # LOAD_GLOBAL
-                            let name = code.names[code.ops[ip - 1]];
-                            var gfound = false;
-                            # (One lookup: contains_key and then an index
-                            # cost more than twice a get. A cache of the
-                            # value by the scope's version was measured and
-                            # gained nothing: the cost is the copy onto the
-                            # stack, not the lookup.)
-                            match g.vars.get(name) {
-                                Some(gv) => {
-                                    gfound = true;
-                                    match gv {
-                                        Value.VInst(lo) => {
-                                            if (lo.cls.id == this.lazyClsId) {
-                                                this.curLine = code.lines[ip - 2];
-                                                vs.s.push(this.resolveLazyName(gv, name, g));
-                                            } else {
-                                                vs.s.push(gv);
-                                            }
-                                        },
-                                        _ => { vs.s.push(gv); },
-                                    }
-                                },
-                                None => {},
-                            }
-                            if (gfound) {
-                            } else if (g.hasBuiltinsMap) {
-                                # exec() and eval() globals with their own
-                                # __builtins__
-                                match this.builtinFor(name, g) {
-                                    Some(bv) => { vs.s.push(bv); },
-                                    None => { vs.s.push(this.intrinsicGlobalIn(name, g)); },
-                                }
-                            } else if (this.builtinsDict.contains_key(name)) {
-                                vs.s.push(this.builtinsDict[name]);
+                            # LOAD_GLOBAL. A builtin read last time is
+                            # good while no name was added to the globals
+                            # and the builtins did not change (Scope.ver):
+                            # finding one hashes the name three times, once
+                            # in the globals and twice in the builtins. (A
+                            # global is not cached: its one lookup costs
+                            # what the check does, and a store of any
+                            # global would have to drop the cache.)
+                            let gk = code.ops[ip - 1];
+                            if (gk < code.gcStamp.len() and g.ver.len() > 0 and code.gcStamp[gk] == g.ver[0] and code.gcB[gk] == this.builtinsVer) {
+                                vs.s.push(code.gcVal[gk]);
                             } else {
-                                vs.s.push(this.intrinsicGlobalIn(name, g));
+                                let name = code.names[gk];
+                                var gfound = false;
+                                var keep = false;
+                                # (One lookup: contains_key and then an
+                                # index cost more than twice a get.)
+                                match g.vars.get(name) {
+                                    Some(gv) => {
+                                        gfound = true;
+                                        match gv {
+                                            Value.VInst(lo) => {
+                                                if (lo.cls.id == this.lazyClsId) {
+                                                    this.curLine = code.lines[ip - 2];
+                                                    vs.s.push(this.resolveLazyName(gv, name, g));
+                                                } else {
+                                                    vs.s.push(gv);
+                                                }
+                                            },
+                                            _ => { vs.s.push(gv); },
+                                        }
+                                    },
+                                    None => {},
+                                }
+                                if (gfound) {
+                                } else if (g.hasBuiltinsMap) {
+                                    # exec() and eval() globals with their own
+                                    # __builtins__
+                                    match this.builtinFor(name, g) {
+                                        Some(bv) => { vs.s.push(bv); },
+                                        None => { vs.s.push(this.intrinsicGlobalIn(name, g)); },
+                                    }
+                                } else if (this.builtinsDict.contains_key(name)) {
+                                    vs.s.push(this.builtinsDict[name]);
+                                    keep = true;
+                                } else {
+                                    vs.s.push(this.intrinsicGlobalIn(name, g));
+                                }
+                                if (keep) {
+                                    while (code.gcStamp.len() <= gk) {
+                                        code.gcStamp.push(0);
+                                        code.gcB.push(0);
+                                        code.gcVal.push(Value.VNone);
+                                    }
+                                    code.gcVal[gk] = vs.s[vs.s.len() - 1];
+                                    code.gcStamp[gk] = g.stamp();
+                                    code.gcB[gk] = this.builtinsVer;
+                                }
                             }
+                            0
                         },
                         6 => {
                             # COMPARE_OP. With int operands it also performs a
@@ -11414,6 +11608,7 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 vs.s.push(Value.VBool(b_ = t));
                             }
+                            0
                         },
                         7 => {
                             # POP_JUMP_IF_FALSE
@@ -11431,76 +11626,12 @@ pub class Interp : Builtins implements GilClient {
                                     }
                                 },
                             }
+                            0
                         },
                         8 => {
-                            # CALL
-                            let argc = code.ops[ip - 1];
-                            let fpos = vs.s.len() - argc - 1;
-                            let fv = vs.s[fpos];
-                            var inlined = false;
-                            match fv {
-                                Value.VFunc(pfn) => {
-                                    var ci = pfn.fd.vmIdx;
-                                    if (ci == 0 and this.useVM) {
-                                        ci = this.vmPrepare(pfn);
-                                    }
-                                    if (ci > 0 and pfn.simple and pfn.fd.params.len() == argc and this.vmInline) {
-                                        let callee = this.vmCodes[ci - 1];
-                                        if (!callee.isGen) {
-                                            budget -= 1;
-                                            if (budget < 0) {
-                                                this.signalCheckpoint();
-                                                budget = SIG_BUDGET;
-                                            }
-                                            let nfr = this.frameLines.len();
-                                            if (nfr >= this.recursionLimit) {
-                                                this.curLine = code.lines[ip - 2];
-                                                this.raiseErr("RecursionError", "maximum recursion depth exceeded");
-                                            }
-                                            this.frameLines[nfr - 1] = code.lines[ip - 2];
-                                            this.frameLines.push(pfn.fd.line);
-                                            this.frameFns.push(fv);
-                                            this.curLine = pfn.fd.line;
-                                            if (vs.nf < vs.frames.len()) {
-                                                let pf = vs.frames[vs.nf];
-                                                pf.setAll(code, ip, base, fs, g, fnv, hb, xb);
-                                            } else {
-                                                vs.frames.push(VmFrame(code, ip, base, fs, g, fnv, hb, xb));
-                                            }
-                                            vs.nf += 1;
-                                            code = callee;
-                                            ip = 0;
-                                            base = fpos + 1;
-                                            g = pfn.globals;
-                                            fnv = fv;
-                                            hb = this.handling.len();
-                                            xb = vs.excs.len();
-                                            var j = argc;
-                                            while (j < code.nlocals) {
-                                                vs.s.push(this.vmUnbound);
-                                                j += 1;
-                                            }
-                                            fs = if (code.cellvars.len() == 0) { pfn.closure } else { this.vmFrameScope(pfn, code, vs, base) };
-                                            vs.topBase = base;
-                                            inlined = true;
-                                        } else {
-                                            # A generator, coroutine or async
-                                            # generator: only made.
-                                            let gargs = this.vmPopN(edits: vs.s, argc);
-                                            let _ = vs.s.pop();
-                                            vs.s.push(this.vmMakeGen(fv, pfn, gargs, {}));
-                                            inlined = true;
-                                        }
-                                    }
-                                },
-                                _ => {},
-                            }
-                            if (!inlined) {
-                                let cargs = this.vmPopN(edits: vs.s, argc);
-                                let _ = vs.s.pop();
-                                this.curLine = code.lines[ip - 2];
-                                vs.s.push(if (this.monOn == 0) { this.callValue(fv, cargs, {}) } else { this.monCallRest(code, fnv, ip - 2, fv, cargs, {}) });
-                            }
+                            # CALL: runs after the match (below), where
+                            # CALL_METHOD joins it.
+                            code.ops[ip - 1] + 1
                         },
                         9 => {
                             # RETURN_VALUE
@@ -11523,12 +11654,21 @@ pub class Interp : Builtins implements GilClient {
                             vs.s[base - 1] = v;
                             vs.nf -= 1;
                             let fr = vs.frames[vs.nf];
+                            # (A frame that ran __init__ for a class's call:
+                            # the instance is the call's value.)
+                            var ctorBad = false;
+                            if (fr.isCtor) {
+                                match vs.s[base - 1] {
+                                    Value.VNone => { vs.s[base - 1] = fr.fnv; },
+                                    _ => { ctorBad = true; },
+                                }
+                                fr.clearCtor();
+                            }
                             code = fr.code;
                             ip = fr.ip;
                             base = fr.base;
                             fs = fr.fs;
                             g = fr.g;
-                            fnv = fr.fnv;
                             hb = fr.hb;
                             xb = fr.xb;
                             vs.topBase = base;
@@ -11538,6 +11678,11 @@ pub class Interp : Builtins implements GilClient {
                             let _ = this.frameLines.pop();
                             let _ = this.frameFns.pop();
                             this.curLine = this.frameLines[this.frameLines.len() - 1];
+                            if (ctorBad) {
+                                this.curLine = code.lines[ip - 2];
+                                this.typeError(i"__init__() should return None, not '{$ this.typeName(vs.s[vs.s.len() - 1]) $}'");
+                            }
+                            0
                         },
                         10 => {
                             # FOR_ITER: the two entries under the top are the
@@ -11616,7 +11761,7 @@ pub class Interp : Builtins implements GilClient {
                                         Some(x) => { vs.s.push(x); },
                                         None => {
                                             if (isGenIt and this.monOn != 0) {
-                                                this.monStopIter(code, fnv, ip - 2, itv, gp0);
+                                                this.monStopIter(code, vs.s[base - 1], ip - 2, itv, gp0);
                                             }
                                             let _ = vs.s.pop();
                                             let _ = vs.s.pop();
@@ -11624,6 +11769,7 @@ pub class Interp : Builtins implements GilClient {
                                         },
                                     }
                             }
+                            0
                         },
                         11 => {
                             # JUMP (a backward one is a check point for signals)
@@ -11636,24 +11782,172 @@ pub class Interp : Builtins implements GilClient {
                                 }
                             }
                             ip = target;
+                            0
                         },
                         12 => {
-                            # CALL_METHOD: argument is nameIndex * 256 + argc
+                            # CALL_METHOD: argument is nameIndex * 256 + argc.
+                            # A method that is a plain function of the
+                            # instance's class goes under the receiver and the
+                            # call runs as CALL does, the receiver its first
+                            # argument: no bound method, no argument list.
                             let a2 = code.ops[ip - 1];
-                            let cargs = this.vmPopN(edits: vs.s, a2 % 256);
-                            let obj = vs.s.pop();
-                            this.curLine = code.lines[ip - 2];
-                            vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[a2 / 256], cargs, {}) } else { this.monCallMethod(code, fnv, ip - 2, obj, code.names[a2 / 256], cargs, {}) });
+                            let margc = a2 % 256;
+                            let rpos = vs.s.len() - margc - 1;
+                            # A staticmethod's function takes the receiver's
+                            # place; a classmethod's goes under the class. On a
+                            # class (type its metaclass) a function is called
+                            # as it is.
+                            # mkind: 1 the function goes under the receiver,
+                            # 2 it replaces the receiver, 3 it goes under the
+                            # receiver's class.
+                            var mfn: Option[Value] = None;
+                            var mkind = 0;
+                            var mcls = Value.VNone;
+                            if (this.vmInline and this.monOn == 0) {
+                                match vs.s[rpos] {
+                                    Value.VInst(o) => {
+                                        if (!o.cls.customGA and o.pyd.is_none() and !o.attrs.contains_key(code.names[a2 / 256])) {
+                                            match this.classLookup(o.cls, code.names[a2 / 256]) {
+                                                Some(attr) => {
+                                                    match attr {
+                                                        Value.VFunc(_) => {
+                                                            mfn = Some(attr);
+                                                            mkind = 1;
+                                                        },
+                                                        Value.VWrap(w) => {
+                                                            match w.fnv {
+                                                                Value.VFunc(_) => {
+                                                                    if (w.kind == WR_STATIC) {
+                                                                        mfn = Some(w.fnv);
+                                                                        mkind = 2;
+                                                                    } else if (w.kind == WR_CLASS) {
+                                                                        mfn = Some(w.fnv);
+                                                                        mkind = 3;
+                                                                        mcls = Value.VClass(o_ = o.cls);
+                                                                    }
+                                                                },
+                                                                _ => {},
+                                                            }
+                                                        },
+                                                        _ => {},
+                                                    }
+                                                },
+                                                None => {},
+                                            }
+                                        }
+                                    },
+                                    Value.VClass(c) => {
+                                        if (c.meta.is_none() and !c.isMeta) {
+                                            match this.classLookup(c, code.names[a2 / 256]) {
+                                                Some(attr) => {
+                                                    match attr {
+                                                        Value.VFunc(_) => {
+                                                            mfn = Some(attr);
+                                                            mkind = 2;
+                                                        },
+                                                        Value.VWrap(w) => {
+                                                            match w.fnv {
+                                                                Value.VFunc(_) => {
+                                                                    if (w.kind == WR_STATIC) {
+                                                                        mfn = Some(w.fnv);
+                                                                        mkind = 2;
+                                                                    } else if (w.kind == WR_CLASS) {
+                                                                        mfn = Some(w.fnv);
+                                                                        mkind = 1;
+                                                                    }
+                                                                },
+                                                                _ => {},
+                                                            }
+                                                        },
+                                                        _ => {},
+                                                    }
+                                                },
+                                                None => {},
+                                            }
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                            }
+                            var asCall = 0;
+                            match mfn {
+                                Some(mf) => {
+                                    if (mkind == 2) {
+                                        vs.s[rpos] = mf;
+                                        asCall = margc + 1;
+                                    } else {
+                                        # (list has no insert: the receiver and
+                                        # the arguments move up one place.)
+                                        var k = vs.s.len();
+                                        vs.s.push(vs.s[k - 1]);
+                                        k -= 1;
+                                        while (k > rpos) {
+                                            vs.s[k] = vs.s[k - 1];
+                                            k -= 1;
+                                        }
+                                        vs.s[rpos] = mf;
+                                        if (mkind == 3) {
+                                            vs.s[rpos + 1] = mcls;
+                                        }
+                                        asCall = margc + 2;
+                                    }
+                                },
+                                None => {
+                                    let cargs = this.vmPopN(edits: vs.s, margc);
+                                    let obj = vs.s.pop();
+                                    this.curLine = code.lines[ip - 2];
+                                    vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[a2 / 256], cargs, this.noKwargs) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, code.names[a2 / 256], cargs, {}) });
+                                },
+                            }
+                            asCall
                         },
                         14 => {
                             # POP_TOP
                             let _ = vs.s.pop();
+                            0
                         },
                         20 => {
-                            # LOAD_ATTR
-                            let o = vs.s.pop();
-                            this.curLine = code.lines[ip - 2];
-                            vs.s.push(this.getAttr(o, code.names[code.ops[ip - 1]]));
+                            # LOAD_ATTR. A property whose getter is a
+                            # function runs as a call of the getter on the
+                            # object (unless the class has __getattr__, which
+                            # takes over when the getter raises
+                            # AttributeError).
+                            # how: 0 the instance's own attribute answers
+                            # when it has one, 1 a getter is in place, 2 the
+                            # general lookup, 3 ask vmPropGetter which.
+                            var how = 2;
+                            match vs.s[vs.s.len() - 1] {
+                                Value.VInst(o) => {
+                                    if (!o.cls.customGA) {
+                                        how = if (o.cls.hasProp) { 3 } else { 0 };
+                                    }
+                                },
+                                _ => {},
+                            }
+                            if (how == 3) {
+                                how = this.vmPropGetter(code.names[code.ops[ip - 1]], vs);
+                            }
+                            var asCall = 0;
+                            if (how == 1) {
+                                asCall = 2;
+                            } else {
+                                var own: Option[Value] = None;
+                                if (how == 0) {
+                                    match vs.s[vs.s.len() - 1] {
+                                        Value.VInst(o) => { own = vget(o.attrs, code.names[code.ops[ip - 1]]); },
+                                        _ => {},
+                                    }
+                                }
+                                match own {
+                                    Some(ov) => { vs.s[vs.s.len() - 1] = ov; },
+                                    None => {
+                                        let o = vs.s.pop();
+                                        this.curLine = code.lines[ip - 2];
+                                        vs.s.push(this.getAttr(o, code.names[code.ops[ip - 1]]));
+                                    },
+                                }
+                            }
+                            asCall
                         },
                         18 => {
                             # BINARY_SUBSCR
@@ -11661,6 +11955,7 @@ pub class Interp : Builtins implements GilClient {
                             let o = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
                             vs.s.push(this.getItem(o, i));
+                            0
                         },
                         16 => {
                             # LOAD_FAST_CHECK
@@ -11675,18 +11970,20 @@ pub class Interp : Builtins implements GilClient {
                                 _ => {},
                             }
                             vs.s.push(v);
+                            0
                         },
                         43 => {
                             # YIELD_VALUE: pauses the frame
                             let v = vs.s.pop();
                             if (this.monOn != 0) {
-                                this.monYield(code, fnv, ip - 2, v, gp0);
+                                this.monYield(code, vs.s[base - 1], ip - 2, v, gp0);
                             }
                             let gp = gp0;
                             gp.setLastYielded(true);
                             this.genPause(gp, entry, ip, code.lines[ip - 2], hb);
                             this.vmYielded = true;
                             return v;
+                            0
                         },
                         44 => {
                             # YIELD_FROM: one step of the delegated-to iterator
@@ -11705,7 +12002,7 @@ pub class Interp : Builtins implements GilClient {
                             match r {
                                 Some(v) => {
                                     if (this.monOn != 0) {
-                                        this.monYield(code, fnv, ip - 2, v, gp0);
+                                        this.monYield(code, vs.s[base - 1], ip - 2, v, gp0);
                                     }
                                     let gp = gp0;
                                     gp.setLastYielded(false);
@@ -11715,12 +12012,13 @@ pub class Interp : Builtins implements GilClient {
                                 },
                                 None => {
                                     if (this.monOn != 0) {
-                                        this.monStopIter(code, fnv, ip - 2, sub, gp0);
+                                        this.monStopIter(code, vs.s[base - 1], ip - 2, sub, gp0);
                                     }
                                     let _ = vs.s.pop();
                                     vs.s.push(this.subResult);
                                 },
                             }
+                            0
                         },
                         63 => {
                             # GET_AWAITABLE (a coroutine not started yet is its
@@ -11736,6 +12034,7 @@ pub class Interp : Builtins implements GilClient {
                                 this.curLine = code.lines[ip - 2];
                                 vs.s.push(this.getAwaitable(av, code.ops[ip - 1]));
                             }
+                            0
                         },
                         17 => {
                             # POP_JUMP_IF_TRUE
@@ -11753,11 +12052,13 @@ pub class Interp : Builtins implements GilClient {
                                     }
                                 },
                             }
+                            0
                         },
                         15 => {
                             # STORE_GLOBAL (setVar: the module's dict sees it)
                             let v = vs.s.pop();
                             g.setVar(code.names[code.ops[ip - 1]], v);
+                            0
                         },
                         19 => {
                             # STORE_SUBSCR: stack is value, container, index
@@ -11766,6 +12067,7 @@ pub class Interp : Builtins implements GilClient {
                             let v = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
                             this.setItem(o, i, v);
+                            0
                         },
                         21 => {
                             # STORE_ATTR: stack is value, object
@@ -11773,6 +12075,7 @@ pub class Interp : Builtins implements GilClient {
                             let v = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
                             this.setAttr(o, code.names[code.ops[ip - 1]], v);
+                            0
                         },
                         22 => {
                             # GET_ITER
@@ -11797,6 +12100,7 @@ pub class Interp : Builtins implements GilClient {
                                     vs.s.push(Value.VNone);
                                 },
                             }
+                            0
                         },
                         13 => {
                             # LOAD_DEREF
@@ -11806,11 +12110,13 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ name $}' where it is not associated with a value");
                             }
+                            0
                         },
                         30 => {
                             # STORE_DEREF
                             let v = vs.s.pop();
                             fs.setVar(code.names[code.ops[ip - 1]], v);
+                            0
                         },
                         31 => {
                             # LOAD_FREE: through the closure's scopes (an odd
@@ -11821,6 +12127,7 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 vs.s.push(this.lookupFree(code.names[a2 / 2], fs.parent, fs));
                             }
+                            0
                         },
                         52 => {
                             # LIST_APPEND
@@ -11829,10 +12136,12 @@ pub class Interp : Builtins implements GilClient {
                                 Value.VList(l) => { l.push(v); },
                                 _ => {},
                             }
+                            0
                         },
                         27 => {
                             # COPY
                             vs.s.push(vs.s[vs.s.len() - code.ops[ip - 1]]);
+                            0
                         },
                         45 => {
                             # SWAP
@@ -11841,6 +12150,7 @@ pub class Interp : Builtins implements GilClient {
                             let t = vs.s[n - 1];
                             vs.s[n - 1] = vs.s[k];
                             vs.s[k] = t;
+                            0
                         },
                         85 => {
                             # UNPACK_SEQUENCE: the first item ends on top
@@ -11866,12 +12176,14 @@ pub class Interp : Builtins implements GilClient {
                                 vs.s.push(items[j]);
                                 j -= 1;
                             }
+                            0
                         },
                         23 => {
                             # UNARY_NOT
                             let v = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
                             vs.s.push(Value.VBool(b_ = !this.truthy(v)));
+                            0
                         },
                         28 => {
                             # JUMP_IF_FALSE_OR_POP
@@ -11881,6 +12193,7 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 ip = code.ops[ip - 1];
                             }
+                            0
                         },
                         29 => {
                             # JUMP_IF_TRUE_OR_POP
@@ -11890,20 +12203,24 @@ pub class Interp : Builtins implements GilClient {
                             } else {
                                 let _ = vs.s.pop();
                             }
+                            0
                         },
                         25 => {
                             # BUILD_LIST
                             vs.s.push(this.mkList(this.vmPopN(edits: vs.s, code.ops[ip - 1])));
+                            0
                         },
                         26 => {
                             # BUILD_TUPLE
                             vs.s.push(this.mkTuple(this.vmPopN(edits: vs.s, code.ops[ip - 1])));
+                            0
                         },
                         24 => {
                             # UNARY_NEGATIVE
                             let v = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
                             vs.s.push(this.negate(v));
+                            0
                         },
                         112 => {
                             # JUMP_NI (forward): `pass` and the other no-ops
@@ -11913,6 +12230,7 @@ pub class Interp : Builtins implements GilClient {
                                 this.curLine = ln;
                             }
                             ip = code.ops[ip - 1];
+                            0
                         },
                         108 => {
                             # POP_JUMP_IF_NONE
@@ -11921,21 +12239,195 @@ pub class Interp : Builtins implements GilClient {
                                 Value.VNone => { ip = code.ops[ip - 1]; },
                                 _ => {},
                             }
+                            0
                         },
                         33 => {
                             # LOAD_NAME
                             this.curLine = code.lines[ip - 2];
                             vs.s.push(this.lookup(code.names[code.ops[ip - 1]], fs));
+                            0
                         },
                         34 => {
                             # STORE_NAME
                             let v = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
                             this.store(code.names[code.ops[ip - 1]], v, fs);
+                            0
+                        },
+                        73 => {
+                            # CALL_KW: argument is the constant of the
+                            # keywords' names * 256 + the positional count.
+                            # vmKwArrange puts the keyword values where a
+                            # CALL would have them when it can; anything
+                            # else (and any error) goes the general way.
+                            let asCall = if (this.vmInline) { this.vmKwArrange(code, code.ops[ip - 1], vs) } else { 0 };
+                            if (asCall == 0) {
+                                ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
+                            }
+                            asCall
                         },
                         _ => {
-                            ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, fnv, vs);
+                            ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
+                            0
                         },
+                    };
+                    # A call (CALL, or CALL_METHOD with the function put under its
+                    # receiver): the arm gave the argument count plus one.
+                    if (_arm != 0) {
+                            var argc = _arm - 1;
+                            let fpos = vs.s.len() - argc - 1;
+                            # The callee is read where it is: the frame's
+                            # function stays at base - 1 for the frame's life,
+                            # so no register or saved frame holds a copy.
+                            var inlined = false;
+                            var callee0: Option[PyFunction] = None;
+                            # A class whose call only makes an instance and
+                            # runs __init__ (PyRuntime.ctorIsPlain):
+                            # vmCtorArrange puts __init__ in the class's place
+                            # and the new instance under the arguments, so
+                            # __init__ runs as a frame here. The caller's
+                            # saved frame keeps the instance, which
+                            # RETURN_VALUE leaves as the call's value.
+                            var isCtor = false;
+                            match vs.s[fpos] {
+                                Value.VFunc(p0) => { callee0 = Some(p0); },
+                                Value.VClass(kc) => { isCtor = kc.ctorPlain[0] == 1 and this.vmInline; },
+                                _ => {},
+                            }
+                            if (isCtor) {
+                                let arranged = this.vmCtorArrange(vs, fpos, argc);
+                                if (arranged == 1) {
+                                    argc += 1;
+                                    match vs.s[fpos] {
+                                        Value.VFunc(p1) => { callee0 = Some(p1); },
+                                        _ => {},
+                                    }
+                                } else {
+                                    isCtor = false;
+                                    inlined = arranged == 2;
+                                }
+                            }
+                            match callee0 {
+                                Some(pfn) => {
+                                    var ci = pfn.fd.vmIdx;
+                                    if (ci == 0 and this.useVM) {
+                                        ci = this.vmPrepare(pfn);
+                                    }
+                                    # Parameters the call leaves out take
+                                    # their defaults, pushed after the
+                                    # arguments, where the parameters are.
+                                    let np = pfn.fd.params.len();
+                                    var given = argc;
+                                    if (ci > 0 and pfn.simple and argc < np and this.vmInline and pfn.defaults.len() >= np - argc) {
+                                        var filled = true;
+                                        while (filled and given < np) {
+                                            var dname = "";
+                                            match pfn.fd.params[given] {
+                                                Param.P(pn, _, _) => { dname = pn; },
+                                            }
+                                            match vget(pfn.defaults, dname) {
+                                                Some(d) => {
+                                                    vs.s.push(d);
+                                                    given += 1;
+                                                },
+                                                None => { filled = false; },
+                                            }
+                                        }
+                                        if (!filled) {
+                                            while (given > argc) {
+                                                let _ = vs.s.pop();
+                                                given -= 1;
+                                            }
+                                        }
+                                    }
+                                    if (ci > 0 and pfn.simple and np == given and this.vmInline) {
+                                        let callee = this.vmCodes[ci - 1];
+                                        if (!callee.isGen) {
+                                            budget -= 1;
+                                            if (budget < 0) {
+                                                this.signalCheckpoint();
+                                                budget = SIG_BUDGET;
+                                            }
+                                            let nfr = this.frameLines.len();
+                                            if (nfr >= this.recursionLimit) {
+                                                this.curLine = code.lines[ip - 2];
+                                                this.raiseErr("RecursionError", "maximum recursion depth exceeded");
+                                            }
+                                            this.frameLines[nfr - 1] = code.lines[ip - 2];
+                                            this.frameLines.push(pfn.fd.line);
+                                            this.frameFns.push(vs.s[fpos]);
+                                            this.curLine = pfn.fd.line;
+                                            if (vs.nf < vs.frames.len()) {
+                                                let pf = vs.frames[vs.nf];
+                                                pf.setRegs(code, ip, base, fs, g, hb, xb);
+                                            } else {
+                                                vs.frames.push(VmFrame(code, ip, base, fs, g, Value.VNone, hb, xb));
+                                            }
+                                            if (isCtor) {
+                                                let cf = vs.frames[vs.nf];
+                                                cf.setCtor(vs.s[fpos + 1]);
+                                            }
+                                            vs.nf += 1;
+                                            code = callee;
+                                            ip = 0;
+                                            base = fpos + 1;
+                                            g = pfn.globals;
+                                            hb = this.handling.len();
+                                            xb = vs.excs.len();
+                                            var j = given;
+                                            while (j < code.nlocals) {
+                                                vs.s.push(this.vmUnbound);
+                                                j += 1;
+                                            }
+                                            fs = if (code.cellvars.len() == 0) { pfn.closure } else { this.vmFrameScope(pfn, code, vs, base) };
+                                            vs.topBase = base;
+                                            inlined = true;
+                                        } else {
+                                            # A generator, coroutine or async
+                                            # generator: only made.
+                                            let gargs = this.vmPopN(edits: vs.s, given);
+                                            let gfv = vs.s.pop();
+                                            let made = this.vmMakeGen(gfv, pfn, gargs, {});
+                                            if (isCtor) {
+                                                this.curLine = code.lines[ip - 2];
+                                                this.typeError(i"__init__() should return None, not '{$ this.typeName(made) $}'");
+                                            }
+                                            vs.s.push(made);
+                                            inlined = true;
+                                        }
+                                    }
+                                },
+                                None => {},
+                            }
+                            if (!inlined and argc == 1 and this.vmInline) {
+                                # len(x): no argument list is made.
+                                var isLen = false;
+                                match vs.s[fpos] {
+                                    Value.VBuiltin(b) => { isLen = b.ownerKind == 0 and b.name == "len"; },
+                                    _ => {},
+                                }
+                                if (isLen) {
+                                    this.curLine = code.lines[ip - 2];
+                                    let lv = vs.s.pop();
+                                    vs.s[fpos] = Value.VInt(i_ = this.length(lv));
+                                    inlined = true;
+                                }
+                            }
+                            if (!inlined) {
+                                let cargs = this.vmPopN(edits: vs.s, argc);
+                                let fv = vs.s.pop();
+                                this.curLine = code.lines[ip - 2];
+                                let rv = if (this.monOn == 0) { this.callValue(fv, cargs, this.noKwargs) } else { this.monCallRest(code, vs.s[base - 1], ip - 2, fv, cargs, {}) };
+                                if (isCtor) {
+                                    match rv {
+                                        Value.VNone => {},
+                                        _ => { this.typeError(i"__init__() should return None, not '{$ this.typeName(rv) $}'"); },
+                                    }
+                                    vs.s.push(cargs[0]);
+                                } else {
+                                    vs.s.push(rv);
+                                }
+                            }
                     }
                 }
             } catch (PyExc as pe) {
@@ -11960,13 +12452,13 @@ pub class Interp : Builtins implements GilClient {
             # caller's.
             while (true) {
                 if (this.monOn != 0) {
-                    pendVal = this.monRaise(code, fnv, ip, pendVal, gp0, isGen and vs.nf == 0);
+                    pendVal = this.monRaise(code, vs.s[base - 1], ip, pendVal, gp0, isGen and vs.nf == 0);
                     pe1 = this.vmPendExc[0];
                 }
                 let h = if (ip >= 2) { code.eh[ip - 2] } else { -1 };
                 if (h >= 0) {
                     if (this.monOn != 0) {
-                        pendVal = this.monHandled(code, fnv, code.ehTarget[h], pendVal);
+                        pendVal = this.monHandled(code, vs.s[base - 1], code.ehTarget[h], pendVal);
                         pe1 = this.vmPendExc[0];
                     }
                     let keep = base + code.nlocals + code.ehDepth[h];
@@ -11985,7 +12477,7 @@ pub class Interp : Builtins implements GilClient {
                     break;
                 }
                 if (this.monOn != 0) {
-                    pendVal = this.monUnwind(code, fnv, ip, pendVal, isGen and vs.nf == 0);
+                    pendVal = this.monUnwind(code, vs.s[base - 1], ip, pendVal, isGen and vs.nf == 0);
                     pe1 = this.vmPendExc[0];
                 }
                 while (this.handling.len() > hb) {
@@ -12018,7 +12510,6 @@ pub class Interp : Builtins implements GilClient {
                 base = fr.base;
                 fs = fr.fs;
                 g = fr.g;
-                fnv = fr.fnv;
                 hb = fr.hb;
                 xb = fr.xb;
                 vs.topBase = base;
@@ -12346,10 +12837,209 @@ pub class Interp : Builtins implements GilClient {
         return this.makeSuper(Value.VClass(o_ = owner), first);
     }
 
+    ## For CALL of a class that ctorIsPlain accepted, at fpos with argc
+    ## arguments above it. When its __init__ is a function: puts __init__
+    ## in the class's place and a new instance under the arguments, and
+    ## returns 1. When it is object's and there are no arguments: puts a
+    ## new instance in the class's place, the call's value, and returns 2.
+    ## Otherwise returns 0, the stack as it was.
+    pub safe modifier func vmCtorArrange(vs0: VmStack, fpos: int, argc: int): int {
+        let vs = vs0;
+        var kcls: Option[PyClass] = None;
+        match vs.s[fpos] {
+            Value.VClass(kc) => { kcls = Some(kc); },
+            _ => {},
+        }
+        match kcls {
+            Some(kc) => {
+                var initFn = Value.VNone;
+                var isFn = false;
+                var objInit = false;
+                match this.classLookup(kc, "__init__") {
+                    Some(init) => {
+                        match init {
+                            Value.VFunc(_) => {
+                                initFn = init;
+                                isFn = true;
+                            },
+                            Value.VBuiltin(b) => { objInit = argc == 0 and b.name == "object.__init__"; },
+                            _ => {},
+                        }
+                    },
+                    None => {},
+                }
+                if (objInit) {
+                    vs.s[fpos] = Value.VInst(o_ = PyInstance(this.newId(), kc));
+                    return 2;
+                }
+                if (isFn) {
+                    let inst = Value.VInst(o_ = PyInstance(this.newId(), kc));
+                    vs.s[fpos] = initFn;
+                    var k = vs.s.len();
+                    if (argc == 0) {
+                        vs.s.push(inst);
+                    } else {
+                        # (list has no insert: the arguments move up one
+                        # place.)
+                        vs.s.push(vs.s[k - 1]);
+                        k -= 1;
+                        while (k > fpos + 1) {
+                            vs.s[k] = vs.s[k - 1];
+                            k -= 1;
+                        }
+                        vs.s[fpos + 1] = inst;
+                    }
+                    return 1;
+                }
+            },
+            None => {},
+        }
+        return 0;
+    }
+
+    ## For LOAD_ATTR of an instance whose class has properties: when the
+    ## name is a property with a function for a getter (and the class has
+    ## no __getattr__ and monitoring is off), puts the getter under the
+    ## object, as a call of it finds them, and returns 1. Returns 0 when
+    ## nothing of the class comes before the instance's own attribute of
+    ## that name, 2 otherwise.
+    pub safe modifier func vmPropGetter(name: string, vs0: VmStack): int {
+        let vs = vs0;
+        let top = vs.s.len() - 1;
+        var getter: Option[Value] = None;
+        match vs.s[top] {
+            Value.VInst(o) => {
+                if (!o.cls.shadow.contains(name)) {
+                    return 0;
+                }
+                if (this.vmInline) {
+                    match this.classLookup(o.cls, name) {
+                        Some(attr) => {
+                            match attr {
+                                Value.VWrap(w) => {
+                                    if (w.kind == WR_PROPERTY) {
+                                        match w.fnv {
+                                            Value.VFunc(_) => {
+                                                if (this.classLookup(o.cls, "__getattr__").is_none()) {
+                                                    getter = Some(w.fnv);
+                                                }
+                                            },
+                                            _ => {},
+                                        }
+                                    }
+                                },
+                                _ => {},
+                            }
+                        },
+                        None => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        match getter {
+            Some(gf) => {
+                vs.s.push(vs.s[top]);
+                vs.s[top] = gf;
+                return 1;
+            },
+            None => {},
+        }
+        return 2;
+    }
+
+    ## For CALL_KW on a function of plain parameters: moves the keyword
+    ## values to their parameters' places, with defaults between them, so
+    ## that the stack is what CALL finds, and returns the argument count
+    ## plus one. Returns 0, the stack as it was, when it cannot (another
+    ## callee, an unknown keyword, one that repeats a positional argument,
+    ## a missing argument, positional-only parameters).
+    pub safe modifier func vmKwArrange(code: CodeObj, a2: int, vs0: VmStack): int {
+        let vs = vs0;
+        let npos = a2 % 256;
+        var nk = 0;
+        match code.consts[a2 / 256] {
+            Value.VTuple(t) => { nk = t.items.len(); },
+            _ => {},
+        }
+        let kfpos = vs.s.len() - nk - npos - 1;
+        var asCall = 0;
+        var kfn: Option[PyFunction] = None;
+        if (true) {
+            match vs.s[kfpos] {
+                Value.VFunc(p0) => {
+                    if (p0.simple and p0.fd.posOnly == 0 and p0.fd.params.len() >= npos + nk) {
+                        kfn = Some(p0);
+                    }
+                },
+                _ => {},
+            }
+        }
+        match kfn {
+            Some(pfn) => {
+                let np = pfn.fd.params.len();
+                let kb = kfpos + 1 + npos;
+                var okk = true;
+                var used = 0;
+                var j = npos;
+                while (okk and j < np) {
+                    var pname = "";
+                    match pfn.fd.params[j] {
+                        Param.P(pn, _, _) => { pname = pn; },
+                    }
+                    var found = false;
+                    match code.consts[a2 / 256] {
+                        Value.VTuple(t) => {
+                            var q = 0;
+                            while (!found and q < nk) {
+                                match t.items[q] {
+                                    Value.VStr(kn) => {
+                                        if (kn == pname) {
+                                            found = true;
+                                            this.kwScratch.push(vs.s[kb + q]);
+                                        }
+                                    },
+                                    _ => {},
+                                }
+                                q += 1;
+                            }
+                        },
+                        _ => {},
+                    }
+                    if (found) {
+                        used += 1;
+                    } else {
+                        match vget(pfn.defaults, pname) {
+                            Some(d) => { this.kwScratch.push(d); },
+                            None => { okk = false; },
+                        }
+                    }
+                    j += 1;
+                }
+                if (okk and used == nk) {
+                    var q = 0;
+                    while (q < nk) {
+                        let _ = vs.s.pop();
+                        q += 1;
+                    }
+                    q = 0;
+                    while (q < this.kwScratch.len()) {
+                        vs.s.push(this.kwScratch[q]);
+                        q += 1;
+                    }
+                    asCall = np + 1;
+                }
+                this.kwScratch.clear();
+            },
+            None => {},
+        }
+        return asCall;
+    }
+
     ## The rarer instructions, out of vmExec's loop. Returns the index of
     ## the next instruction.
     @overflowWrapping
-    pub safe modifier func vmMisc(op: int, arg: int, code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, fnv: Value, vs0: VmStack): int {
+    pub safe modifier func vmMisc(op: int, arg: int, code: CodeObj, ip: int, base: int, fs: Scope, g: Scope, vs0: VmStack): int {
         let vs = vs0;
         let ln = code.lines[ip - 2];
         if (ln >= 0) {
@@ -12362,7 +13052,7 @@ pub class Interp : Builtins implements GilClient {
                 let kvals = this.vmPopN(edits: vs.s, names.len());
                 let pargs = this.vmPopN(edits: vs.s, arg % 256);
                 let f = vs.s.pop();
-                vs.s.push(if (this.monOn == 0) { this.callValue(f, pargs, this.vmKwDict(names, kvals)) } else { this.monCallFull(code, fnv, ip - 2, f, pargs, this.vmKwDict(names, kvals)) });
+                vs.s.push(if (this.monOn == 0) { this.callValue(f, pargs, this.vmKwDict(names, kvals)) } else { this.monCallFull(code, vs.s[base - 1], ip - 2, f, pargs, this.vmKwDict(names, kvals)) });
             },
             74 => {
                 # CALL_METHOD_KW
@@ -12376,7 +13066,7 @@ pub class Interp : Builtins implements GilClient {
                 let kvals = this.vmPopN(edits: vs.s, names.len());
                 let pargs = this.vmPopN(edits: vs.s, arg % 256);
                 let obj = vs.s.pop();
-                vs.s.push(if (this.monOn == 0) { this.callMethod(obj, this.strOf(all[0], "method name"), pargs, this.vmKwDict(names, kvals)) } else { this.monCallMethod(code, fnv, ip - 2, obj, this.strOf(all[0], "method name"), pargs, this.vmKwDict(names, kvals)) });
+                vs.s.push(if (this.monOn == 0) { this.callMethod(obj, this.strOf(all[0], "method name"), pargs, this.vmKwDict(names, kvals)) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, this.strOf(all[0], "method name"), pargs, this.vmKwDict(names, kvals)) });
             },
             82 => {
                 # FORMAT_VALUE
@@ -12478,7 +13168,7 @@ pub class Interp : Builtins implements GilClient {
                 # WITH_ENTER
                 let mgr = vs.s[vs.s.len() - 1];
                 this.withCheck(mgr);
-                vs.s.push(if (this.monOn == 0) { this.callSpecialMethod(mgr, "__enter__", [], {}) } else { this.monCallMethod(code, fnv, ip - 2, mgr, "__enter__", [], {}) });
+                vs.s.push(if (this.monOn == 0) { this.callSpecialMethod(mgr, "__enter__", [], {}) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, mgr, "__enter__", [], {}) });
             },
             57 => {
                 # WITH_EXIT
@@ -12486,7 +13176,7 @@ pub class Interp : Builtins implements GilClient {
                 if (this.monOn == 0) {
                     this.callSpecialMethod(mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
                 } else {
-                    this.monCallMethod(code, fnv, ip - 2, mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
+                    this.monCallMethod(code, vs.s[base - 1], ip - 2, mgr, "__exit__", [Value.VNone, Value.VNone, Value.VNone], {});
                 }
             },
             58 => {
@@ -12603,14 +13293,14 @@ pub class Interp : Builtins implements GilClient {
                 let kw = vs.s.pop();
                 let al = vs.s.pop();
                 let f = vs.s.pop();
-                vs.s.push(if (this.monOn == 0) { this.callValue(f, this.vmItems(al), this.vmKwargs(kw)) } else { this.monCallFull(code, fnv, ip - 2, f, this.vmItems(al), this.vmKwargs(kw)) });
+                vs.s.push(if (this.monOn == 0) { this.callValue(f, this.vmItems(al), this.vmKwargs(kw)) } else { this.monCallFull(code, vs.s[base - 1], ip - 2, f, this.vmItems(al), this.vmKwargs(kw)) });
             },
             76 => {
                 # CALL_METHOD_EX
                 let kw = vs.s.pop();
                 let al = vs.s.pop();
                 let obj = vs.s.pop();
-                vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[arg], this.vmItems(al), this.vmKwargs(kw)) } else { this.monCallMethod(code, fnv, ip - 2, obj, code.names[arg], this.vmItems(al), this.vmKwargs(kw)) });
+                vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[arg], this.vmItems(al), this.vmKwargs(kw)) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, code.names[arg], this.vmItems(al), this.vmKwargs(kw)) });
             },
             72 => {
                 # LIST_TO
@@ -12734,7 +13424,7 @@ pub class Interp : Builtins implements GilClient {
                 match f {
                     Value.VBuiltin(b) => {
                         if (b.ownerKind == OK_SCOPED) {
-                            var sc = this.vmSnapshot(code, vs, base, fs, g, fnv);
+                            var sc = this.vmSnapshot(code, vs, base, fs, g, vs.s[base - 1]);
                             if (arg > 0) {
                                 if (code.kind != CK_FUNC) {
                                     # In a module's or class body's inlined
@@ -12745,13 +13435,13 @@ pub class Interp : Builtins implements GilClient {
                                 }
                                 this.vmCompVars(sc, code, vs, base, arg - 1);
                             }
-                            vs.s.push(if (this.monOn == 0) { this.scopedBuiltinVals(b.name, this.vmItems(al), this.vmKwargs(kw), sc) } else { this.monScoped(code, fnv, ip - 2, f, this.vmItems(al), this.vmKwargs(kw), sc) });
+                            vs.s.push(if (this.monOn == 0) { this.scopedBuiltinVals(b.name, this.vmItems(al), this.vmKwargs(kw), sc) } else { this.monScoped(code, vs.s[base - 1], ip - 2, f, this.vmItems(al), this.vmKwargs(kw), sc) });
                             return ip;
                         }
                     },
                     _ => {},
                 }
-                vs.s.push(if (this.monOn == 0) { this.callValue(f, this.vmItems(al), this.vmKwargs(kw)) } else { this.monCallFull(code, fnv, ip - 2, f, this.vmItems(al), this.vmKwargs(kw)) });
+                vs.s.push(if (this.monOn == 0) { this.callValue(f, this.vmItems(al), this.vmKwargs(kw)) } else { this.monCallFull(code, vs.s[base - 1], ip - 2, f, this.vmItems(al), this.vmKwargs(kw)) });
             },
             78 => {
                 # CALL_SUPER0
@@ -12759,13 +13449,13 @@ pub class Interp : Builtins implements GilClient {
                 match f {
                     Value.VClass(c) => {
                         if (c.kind == BK_SUPER) {
-                            vs.s.push(this.vmSuper(arg, code, fnv, fs, vs, base));
+                            vs.s.push(this.vmSuper(arg, code, vs.s[base - 1], fs, vs, base));
                             return ip;
                         }
                     },
                     _ => {},
                 }
-                vs.s.push(if (this.monOn == 0) { this.callValue(f, [], {}) } else { this.monCallFull(code, fnv, ip - 2, f, [], {}) });
+                vs.s.push(if (this.monOn == 0) { this.callValue(f, [], {}) } else { this.monCallFull(code, vs.s[base - 1], ip - 2, f, [], {}) });
             },
             79 => {
                 # GETFRAME_CALL
@@ -13023,7 +13713,7 @@ pub class Interp : Builtins implements GilClient {
             },
             109 => {
                 # LOAD_CLASSCELL
-                match this.vmClassCell(fnv, fs) {
+                match this.vmClassCell(vs.s[base - 1], fs) {
                     Some(c) => { vs.s.push(Value.VClass(o_ = c)); },
                     None => { this.raiseErr("NameError", "name '__class__' is not defined"); },
                 }
@@ -13038,13 +13728,13 @@ pub class Interp : Builtins implements GilClient {
             },
             200 => {
                 # OPC_MON: sys.monitoring's events, then the instruction
-                return this.monStep(code, fnv, ip - 2, vs);
+                return this.monStep(code, vs.s[base - 1], ip - 2, vs);
             },
             32 => {
                 # STORE_NONLOCAL
                 let v = vs.s.pop();
                 let nn = code.names[arg];
-                let classCell = nn == "__class__" and this.storeClassCell(v, this.vmClassCell(fnv, fs));
+                let classCell = nn == "__class__" and this.storeClassCell(v, this.vmClassCell(vs.s[base - 1], fs));
                 if (!classCell) {
                     this.storeNonlocal(nn, v, Some(fs));
                 }

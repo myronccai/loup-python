@@ -1,0 +1,52 @@
+dflt(1) (1, 2, 3)
+dflt(1, 5) (1, 5, 3)
+dflt(1, 5, 6) (1, 5, 6)
+dflt(1, c=9) (1, 2, 9)
+dflt(c=9, a=4) (4, 2, 9)
+dflt() TypeError: dflt() missing 1 required positional argument: 'a'
+dflt(1, 2, 3, 4) TypeError: dflt() takes from 1 to 3 positional arguments but 4 were given
+dflt(1, a=2) TypeError: dflt() got multiple values for argument 'a'
+dflt(1, z=2) TypeError: dflt() got an unexpected keyword argument 'z'
+dflt(b=1) TypeError: dflt() missing 1 required positional argument: 'a'
+star(1) (1, ())
+star(1, 2, 3) (1, (2, 3))
+star() TypeError: star() missing 1 required positional argument: 'a'
+star(1, rest=2) TypeError: star() got an unexpected keyword argument 'rest'
+kwo(1, m=2) (1, 5, 2)
+kwo(1, k=3, m=2) (1, 3, 2)
+kwo(1) TypeError: kwo() missing 1 required keyword-only argument: 'm'
+kwo(1, 2, m=3) TypeError: kwo() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given
+bare(1) (1, 5)
+bare(1, 2) TypeError: bare() takes 1 positional argument but 2 were given
+bare(1, k=2) (1, 2)
+dstar(1) (1, [])
+dstar(1, x=2, y=3) (1, [('x', 2), ('y', 3)])
+dstar(a=1, x=2) (1, [('x', 2)])
+dstar(1, a=2) TypeError: dstar() got multiple values for argument 'a'
+both(1) (1, 1, (), 0, [])
+both(1, 2, 3, 4, k=5, z=6) (1, 2, (3, 4), 5, [('z', 6)])
+both(b=2, a=1, q=3) (1, 2, (), 0, [('q', 3)])
+posonly(1) (1, 7, 8)
+posonly(1, 2, c=3) (1, 2, 3)
+posonly(1, b=2) TypeError: posonly() got some positional-only arguments passed as keyword arguments: 'b'
+posonly(a=1) TypeError: posonly() got some positional-only arguments passed as keyword arguments: 'a'
+posonly_kw(1, a=2) (1, [('a', 2)])
+unpack (1, 2, 4)
+unpack too many TypeError: dflt() takes from 1 to 3 positional arguments but 4 were given
+[1, 2] [1, 2]
+[9, 3]
+after __defaults__ (1, 2, 20)
+after __defaults__, missing TypeError: dflt() missing 1 required positional argument: 'b'
+after __kwdefaults__ (1, 50, 60)
+7 3 15
+[10, 11, 12] [0, 1] [10]
+50
+30
+1 2 7 8 2
+(1, 3, (), []) (1, 1, (), []) (1, 1, (2,), [('k', 3)]) (1, 9, (), [])
+('C', 4) ('C', 1) 5 2
+C(1, 2) TypeError: C.__init__() takes from 1 to 2 positional arguments but 3 were given
+o.m(x=1, x2=2) (1, 1, (), [('x2', 2)])
+C.m() TypeError: C.m() missing 1 required positional argument: 'self'
+14400
+--- exit 0

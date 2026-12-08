@@ -44,6 +44,7 @@ column was checked on 2026-11-27.
 | 31 | Native (1.35.0 from main, 2026-12-03): `E_OWN_UNKNOWN_TYPE` on a field read of a caught exception, and on `slice` of a list typed by destructuring | n/a | n/a | bug (worked around) |
 | 32 | Native: `Thread.spawn` threads have a 512 KiB stack, and a reachable `Thread.spawn` makes every count atomic | n/a | n/a | limit, cost (avoided) |
 | 41 | Native: an enum element dropped by its list (`xs.pop();` with the result unused, a list that dies) is released through a lookup of the enum's name | n/a | n/a | cost (avoided for pops) |
+| 42 | Native: a `match` used as a statement keeps a result slot and frees it as a string in every arm | n/a | n/a | cost (avoided in the VM's loop) |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -112,8 +113,9 @@ In 1.25.1, `match sc.vars.get(name) { Some(v) => ..., None => ... }` raises
 `sc.vars` is a `dict[string, Value]` class field and `Value` is the large
 enum of values.loup. Small enums and local dicts work.
 
-**Workaround:** `vget(d, k)` in values.loup checks `containsKey` and then
-indexes. Use it for every lookup in a dict of `Value`.
+**Workaround (retired):** `vget(d, k)` in values.loup checked
+`containsKey` and then indexed. On 1.35.0 `d.get(k)` works on both lanes,
+and `vget` is `d.get(k)`: one hash of the key instead of two.
 
 ## 9. Matching an enum value returned by `next()` (retired)
 
@@ -784,3 +786,23 @@ call that is not inlined) still pay it. Reported to Loup as ask
 `ak_N0Q586XBQPGG` (2026-12-07), with the measurement that a cache of the
 last name looked up in the runtime made `fib` 13 percent faster before
 this workaround.
+
+## 42. Native: a statement `match` frees a result it does not have
+
+On 1.35.0 native, a `match` whose arms are blocks with no value, used as
+a statement, is compiled with a result slot. Every arm ends by calling
+`__loup_runtime_str_free` on the slot and storing 0 in it, so each run of
+the `match` makes one call that frees nothing (LLVM cannot remove a call
+it does not know).
+
+A loop of a 5-arm `match` on an int, per iteration:
+
+| Form | Time |
+|---|---|
+| `match op { 1 => { acc += 1; }, ... }` | 1.9 ns |
+| `let _r: int = match op { 1 => { acc += 1; 0 }, ... };` | 1.4 ns |
+
+`vmExec`'s `match` on the opcode is written the second way, which took an
+empty instruction (`pass`) from 4.1 ns to 2.9 ns. The matches inside its
+arms, and every other statement `match` of the interpreter, still make
+the call. Reported to Loup as ask `ak_5023WGM62JYS` (2026-12-08).
