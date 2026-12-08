@@ -223,7 +223,7 @@ native` line) also under `loup run`. See
 
 ## Performance
 
-Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-07.
+Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-08.
 Times are the best of three runs (five for startup); execution rows time
 the workload inside the script.
 
@@ -242,20 +242,30 @@ the workload inside the script.
 Yes, these numbers are bad.. That is the first priority to investigate the implementation
 to see why the performance is not comparable.
 
-One operation, with the loop around it subtracted (2026-12-08):
+One operation, with the loop around it subtracted (2026-12-08). The
+middle column is loup-python a day earlier, before calls with defaults
+and keywords, method calls, constructors, property reads and `len` ran
+as frames of the calling loop:
 
-| Operation | CPython 3.15 | loup-python |
-|---|---|---|
-| `f(1)`, a plain call and return | 11 ns | 93 ns |
-| `f(1)` with a default left out | 13 ns | 106 ns |
-| `f(n=1)` | 17 ns | 160 ns |
-| `f(1)` into `*args` | 20 ns | 410 ns |
-| `f(*t)` | 18 ns | 1061 ns |
-| `o.m(1)`, a method call | 12 ns | 145 ns |
-| `o.v`, an instance attribute | 3 ns | 43 ns |
-| `o.p`, a property | 11 ns | 191 ns |
-| `C(1)` with an `__init__` | 52 ns | 370 ns |
-| `len(s)` | 6 ns | 65 ns |
+| Operation | CPython 3.15 | loup-python, 2026-12-07 | loup-python |
+|---|---|---|---|
+| `f(1)`, a plain call and return | 11 ns | 93 ns | 93 ns |
+| `f(1)` with a default left out | 13 ns | 1352 ns | 106 ns |
+| `f(n=1)` | 17 ns | 1543 ns | 160 ns |
+| `f(1)` into `*args` | 20 ns | 1296 ns | 410 ns |
+| `f(*t)` | 18 ns | 1061 ns | 1061 ns |
+| `o.m(1)`, a method call | 12 ns | 606 ns | 145 ns |
+| `C.s(1)`, a staticmethod | 21 ns | 385 ns | 118 ns |
+| `o.v`, an instance attribute | 3 ns | 204 ns | 43 ns |
+| `o.p`, a property | 11 ns | 656 ns | 191 ns |
+| `C()` with no `__init__` | 44 ns | 370 ns | 115 ns |
+| `C(1)` with an `__init__` | 52 ns | 830 ns | 370 ns |
+| `len(s)` | 6 ns | 175 ns | 65 ns |
+
+The workloads in the first table use few of these (plain calls, loops,
+dict and generator steps), which is why they have not moved with them.
+Still on the general call path: `f(*t)`, `*args` and keyword-only
+parameters.
 
 Imported modules are cached as parsed trees with their bytecode in
 `__pycache__`, as CPython caches bytecode, so only the first run of a
