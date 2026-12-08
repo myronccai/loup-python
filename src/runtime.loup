@@ -1295,8 +1295,8 @@ pub class PyRuntime {
 
     pub safe modifier func popFrame(): void {
         if (this.frameLines.len() > 0) {
-            this.frameLines.pop();
-            this.frameFns.pop();
+            let _ = this.frameLines.pop();
+            let _ = this.frameFns.pop();
         }
         let n = this.frameLines.len();
         if (n > 0) {

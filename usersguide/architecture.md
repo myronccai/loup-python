@@ -375,6 +375,25 @@ the function then runs on the tree walker (`FuncDef.vmIdx` is -1), and
 `compileModule` hands a statement it cannot compile to the tree walker
 through `EXEC_STMT`.
 
+The compiler marks the instruction sequences the VM can run as one
+(`Compiler.fuse`, the `OPC_FUSED_*` opcodes): a local with a local or an
+int constant and then `BINARY_OP` or `COMPARE_OP`, with a `STORE_FAST` or
+`POP_JUMP_IF_FALSE` after them, and a load followed by a `STORE_FAST`. The
+fused opcode replaces only the first load; the other instructions stay
+where they are, so jump targets, the line table and `sys.monitoring`'s
+instrumentation do not change. `vmExec` reads the operands where they are
+and skips the rest of the sequence when both are ints and the result fits;
+otherwise it runs the instructions one by one. The reason is the cost of
+the value stack in Loup: copying a `Value` onto a list and dropping it
+takes about 20 ns, reading one in place about 1 ns
+([loup-notes.md](loup-notes.md) #19). For the same reason a handler reads
+what it needs in a `match` that changes nothing and writes the stack
+afterwards: a `match` whose arm also writes the list takes a copy of the
+value it matches. A popped value that is not used is bound (`let _ =
+vs.s.pop();`): a bare `pop();` is released through a lookup by name
+([loup-notes.md](loup-notes.md) #41). The frequent instructions are arms of `vmExec`'s own
+`match`; the rest go through `vmMisc`, a call that costs about 35 ns more.
+
 Opcode names follow CPython where one exists, and the header of
 `compiler.loup` lists where the encoding differs. `LOUP_PYTHON_VM=0` turns
 the VM off for everything except generator and coroutine bodies, which the

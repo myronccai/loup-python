@@ -265,6 +265,20 @@ pub const OPC_EXEC_STMT: int = 111;
 ## that carries a line (`try:`, `while True:`), as CPython's NOP. Unlike
 ## JUMP, it fires no sys.monitoring JUMP event.
 pub const OPC_JUMP_NI: int = 112;
+## The fused instructions: `fuse` puts each in place of the LOAD_FAST or
+## LOAD_CONST that starts a sequence the VM can run as one, without moving
+## values onto its stack and off it. The rest of the sequence stays where
+## it is, so jump targets, lines and sys.monitoring's instrumentation are
+## unchanged, and the VM runs the instructions one by one (this one as the
+## load it replaced) whenever it cannot run them as one.
+## LOAD_FAST; LOAD_FAST or LOAD_CONST of an int; BINARY_OP (; STORE_FAST).
+pub const OPC_FUSED_ARITH: int = 113;
+## LOAD_FAST; LOAD_FAST or LOAD_CONST of an int; COMPARE_OP (; POP_JUMP_IF_FALSE).
+pub const OPC_FUSED_COMPARE: int = 114;
+## LOAD_FAST; STORE_FAST.
+pub const OPC_FUSED_MOVE: int = 115;
+## LOAD_CONST; STORE_FAST.
+pub const OPC_FUSED_SETCONST: int = 116;
 ## Never compiled: sys.monitoring puts it in place of an instruction that
 ## fires LINE, INSTRUCTION, JUMP or BRANCH events (CodeObj.monOrig keeps
 ## the instruction; Interp.monInstr). Every opcode is below it.
@@ -2763,8 +2777,39 @@ pub class Compiler {
         }
     }
 
+    ## Marks the sequences the VM runs as one instruction (OPC_FUSED_*).
+    safe modifier func fuse(): void {
+        let n = this.ops.len();
+        var i = 0;
+        while (i + 3 < n) {
+            let op = this.ops[i];
+            let nx = this.ops[i + 2];
+            if (op == OPC_LOAD_FAST and nx == OPC_STORE_FAST) {
+                this.ops[i] = OPC_FUSED_MOVE;
+            } else if (op == OPC_LOAD_CONST and nx == OPC_STORE_FAST) {
+                this.ops[i] = OPC_FUSED_SETCONST;
+            } else if (op == OPC_LOAD_FAST and (nx == OPC_LOAD_FAST or nx == OPC_LOAD_CONST) and i + 5 < n) {
+                var intOperand = nx == OPC_LOAD_FAST;
+                if (!intOperand) {
+                    match this.consts[this.ops[i + 3]] {
+                        Value.VInt(_) => { intOperand = true; },
+                        _ => {},
+                    }
+                }
+                let o3 = this.ops[i + 4];
+                if (intOperand and o3 == OPC_BINARY_OP) {
+                    this.ops[i] = OPC_FUSED_ARITH;
+                } else if (intOperand and o3 == OPC_COMPARE_OP) {
+                    this.ops[i] = OPC_FUSED_COMPARE;
+                }
+            }
+            i += 2;
+        }
+    }
+
     pub safe modifier func build(): CodeObj {
         this.threadJumps();
+        this.fuse();
         return CodeObj(
             name = this.codeName,
             qualname = this.qualname,

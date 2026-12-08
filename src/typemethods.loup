@@ -2234,7 +2234,7 @@ pub class TypeMethods : PyRuntime {
             },
         }
         while (little.len() > length) {
-            little.pop();
+            let _ = little.pop();
         }
         while (little.len() < length) {
             little.push(0);

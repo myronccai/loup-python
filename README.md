@@ -199,7 +199,7 @@ The full list of behaviors and known differences is in
   `locale`, `optparse`, `tomllib`, ...) import and run unmodified; see
   [specs/stdlib-modules.md](specs/stdlib-modules.md).
 - Speed. Native builds are about 3 to 10 times slower than CPython on
-  compute-bound code. `loup run` is 100 to 300 times slower than that, and
+  compute-bound code. `loup run` is 250 to 300 times slower than that, and
   has no module cache, so it parses library modules on every run. See
   [Performance](#performance).
 
@@ -216,27 +216,28 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 121 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 100 that need no C library (no `# lanes:
+All 139 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 116 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
 ## Performance
 
-Native build, Loup 1.35.0, on an Apple Silicon Mac. Times are the best of
-three runs; execution rows time the workload inside the script.
+Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-07.
+Times are the best of three runs (five for startup); execution rows time
+the workload inside the script.
 
 | Workload | CPython 3.12 | CPython 3.15 | loup-python | vs 3.12 |
 |---|---|---|---|---|
-| `fib(20)`, recursive | 0.58 ms | 0.43 ms | 3.2 ms | ~5.5x |
-| 100k-iteration arithmetic loop | 7.2 ms | 5.6 ms | 21 ms | ~3x |
-| The same loop inside a function | 4.1 ms | 3.0 ms | 15 ms | ~4x |
-| Counting 18k words in a dict | 2.1 ms | 1.8 ms | 11 ms | ~5.5x |
-| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 5.1 ms | 4.5 ms | 29 ms | ~6x |
-| Coroutines: 100k `await`s of an `async def` call | 7.6 ms | 6.6 ms | 65 ms | ~8.5x |
-| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.18 ms | | 1.3 ms | ~7x |
-| Startup: `print(1)` | 17 ms | 13 ms | 3.6 ms | faster |
-| Startup with `import typing, dataclasses, enum, collections` | 30 ms | 19 ms | 17 ms (45 ms before the module cache is written) | faster |
+| `fib(20)`, recursive | 0.58 ms | 0.44 ms | 3.1 ms | ~5.5x |
+| 100k-iteration arithmetic loop | 9.9 ms | 7.3 ms | 24 ms | ~2.5x |
+| The same loop inside a function | 4.8 ms | 3.6 ms | 14 ms | ~3x |
+| Counting 18k words in a dict | 0.90 ms | 0.72 ms | 7.2 ms | ~8x |
+| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.6 ms | 26 ms | ~6x |
+| Coroutines: 100k `await`s of an `async def` call | 7.1 ms | 6.8 ms | 50 ms | ~7x |
+| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.13 ms | 1.1 ms | ~8x |
+| Startup: `print(1)` | 15 ms | 12 ms | 4.4 ms | faster |
+| Startup with `import typing, dataclasses, enum, collections` | 27 ms | 18 ms | 57 ms, with the module cache written | ~2x |
 
 Yes, these numbers are bad.. That is the first priority to investigate the implementation
 to see why the performance is not comparable.
@@ -246,16 +247,14 @@ Imported modules are cached as parsed trees with their bytecode in
 program parses and compiles them (about 4 µs per line).
 
 Generator and coroutine bodies run as bytecode in the same loop as
-functions, with fast locals; the two rows were measured on 2026-12-03
-against the previous build, which ran their yield-free statements on the
-tree walker (70 to 43 ms and 155 to 70 ms on that day's Loup build), and
-scaled to this table. A generator step still costs more than a call: each
-pause and resume saves and restores the frame, and each coroutine call
+functions, with fast locals. A generator step still costs more than a
+call: each pause and resume saves and restores the frame, and each
+coroutine call
 creates a generator object. Most of the remaining time is in Loup's runtime (an
 allocation for every int, atomic reference counts, an address registry)
 rather than in the interpreter's own code; see
 [usersguide/loup-notes.md](usersguide/loup-notes.md) #19 and #24. Under
-`loup run` (1.35.0), `fib(20)` takes 1.5 s and the arithmetic loop 6.6 s.
+`loup run` (1.35.0), `fib(20)` takes 1.3 s and the arithmetic loop 7.8 s.
 
 ## Layout
 

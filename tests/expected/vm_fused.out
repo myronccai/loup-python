@@ -1,0 +1,35 @@
+== ints
+(12, 6, 15, 3, 0, 8, -3) (-2, -8, 15, -4, 0, -6, 11) (0, -1, 0, 0, 0, 1, -1) (0, 0, -3, 0, 1, 2, -3)
+(['lt', 'le2', 'ne0'], True, False, True) (['le2', 'ne0', 'gt'], False, False, True) (['eq', 'ne0', 'ge10'], False, True, False) (['le2', 'eq'], False, True, False)
+(1, 1, 2, 7) (1, 0, 1, 0) (1, [], 1, [])
+(75, 0) (75, 1) (-3525, 25)
+== overflow goes to big ints, zero and negative division to the general path
+(9223372036854775808, 4611686018427387903, 13835058055282163712) (-9223372036854775808, -4611686018427387905, -13835058055282163712) 9 9111001500
+(-4, 0) (-6, 3, 0) 0
+div ZeroDivisionError division by zero
+mod ZeroDivisionError division by zero
+== other types take the same instructions
+('add', 4, 1) ('radd', 1, 4) 3.5 ab 2 [1, 2] 4.5
+lt called
+no yes yes yes no yes
+(3.5, 0.5, 6, 0.0, 1.5, 2.5, -0.5)
+('add', 1, 3) ('sub', 1, 1) 9 2
+add TypeError: unsupported operand type(s) for +: 'int' and 'str'
+lt TypeError: '<' not supported between instances of 'int' and 'str'
+add TypeError: can only concatenate str (not "int") to str
+lt TypeError: '<' not supported between instances of 'str' and 'int'
+add TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'
+lt TypeError: '<' not supported between instances of 'NoneType' and 'int'
+== an unbound local in a fused position
+(3, 1) cannot access local variable 'a' where it is not associated with a value
+cannot access local variable 'a' where it is not associated with a value
+== tracing sees every line of fused code
+(5, 1, 4)
+[('call', 0), ('line', 1), ('line', 2), ('line', 3), ('line', 5), ('line', 6), ('line', 5), ('line', 6), ('line', 5), ('line', 6), ('line', 5), ('line', 7), ('return', 7)]
+(6, 2, 4)
+[('line', 1), ('line', 2), ('line', 3), ('line', 5), ('line', 6), ('line', 5), ('line', 6), ('line', 5), ('line', 7)] 4
+(6, 2, 4)
+(10, 5, 5) (0, -1, 1)
+== generators and closures
+[0, 1, 4, 9, 16] 7 xy
+--- exit 0

@@ -43,6 +43,7 @@ column was checked on 2026-11-27.
 | 24 | Native: `Value` is never released anywhere in loup-python (the release pass rejects the type; loup#2097, #2098, #2099) | n/a | n/a | bug |
 | 31 | Native (1.35.0 from main, 2026-12-03): `E_OWN_UNKNOWN_TYPE` on a field read of a caught exception, and on `slice` of a list typed by destructuring | n/a | n/a | bug (worked around) |
 | 32 | Native: `Thread.spawn` threads have a 512 KiB stack, and a reachable `Thread.spawn` makes every count atomic | n/a | n/a | limit, cost (avoided) |
+| 41 | Native: an enum element dropped by its list (`xs.pop();` with the result unused, a list that dies) is released through a lookup of the enum's name | n/a | n/a | cost (avoided for pops) |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -752,3 +753,34 @@ with its own `match`, and iterate the list inside the arm that binds it.
   does) or to code points (the regex engine does).
 - **Float `%`** is the exact C `fmod`, which Python's float modulo and
   `divmod` are built on.
+
+## 41. Native: an enum element its list drops is released by name
+
+Measured on 1.35.0 native (Apple M2 Pro), in a program with 60 enum types,
+on a `list[V]` of an enum `V`:
+
+| Operation | Time |
+|---|---|
+| `xs.push(v); xs.pop();` (the result unused) | 37 ns |
+| `xs.push(v); let _ = xs.pop();` | 14 ns |
+| `xs[k] = v` (the old element replaced) | 14 ns |
+| a local `list[V]` of 3 elements that dies | 65 ns |
+| `d.remove(k);` on a `dict[string, V]` (the result unused) | 59 ns |
+| `let _ = d.remove(k);` | 31 ns |
+
+A value a list or a dict drops itself goes through
+`__loup_runtime_value_drop_at`: it reads the collection's descriptor text
+(`E<Name>;`) and finds `__loup_enum_release_<Name>` by comparing the name
+with every entry of the program's release table
+(`__loup_runtime_enum_release_named`), so the cost grows with the number
+of enum types. A value popped into a local is released by the typed call
+the compiler emits, with no lookup.
+
+loup-python's value stack is a `list[Value]`, so every `vs.s.pop();`
+without a use paid this. They are written `let _ = vs.s.pop();`, here
+and for the other lists of values, which took a Python call from 205 ns
+to 142 ns. Lists that die with elements in them (the argument list of a
+call that is not inlined) still pay it. Reported to Loup as ask
+`ak_N0Q586XBQPGG` (2026-12-07), with the measurement that a cache of the
+last name looked up in the runtime made `fib` 13 percent faster before
+this workaround.
