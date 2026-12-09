@@ -1657,12 +1657,22 @@ pub class PyRange {
     pub var bigStart: Value = Value.VNone;
     pub var bigStop: Value = Value.VNone;
     pub var bigStep: Value = Value.VNone;
+    ## For the object a `for` loop of the VM keeps as its cursor (GET_ITER
+    ## makes one per loop, FOR_ITER moves it): the next value of a range,
+    ## the next index of a list. Kept in an object so that a step changes
+    ## it in place, with no new int value.
+    pub var cur: int = 0;
 
     new(id: int, start: int, stop: int, step: int) {
         this.id = id;
         this.start = start;
         this.stop = stop;
         this.step = step;
+        this.cur = start;
+    }
+
+    pub modifier func setCur(i: int): void {
+        this.cur = i;
     }
 
     pub modifier func setLong(a: Value, b: Value, c: Value): void {

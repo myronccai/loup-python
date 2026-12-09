@@ -216,8 +216,8 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 143 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 120 that need no C library (no `# lanes:
+All 144 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 121 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
@@ -229,10 +229,10 @@ the workload inside the script.
 
 | Workload | CPython 3.12 | CPython 3.15 | loup-python | vs 3.12 |
 |---|---|---|---|---|
-| `fib(20)`, recursive | 0.58 ms | 0.44 ms | 2.8 ms | ~5x |
+| `fib(20)`, recursive | 0.58 ms | 0.44 ms | 2.4 ms | ~4x |
 | 100k-iteration arithmetic loop | 9.9 ms | 7.3 ms | 24 ms | ~2.5x |
-| The same loop inside a function | 4.8 ms | 3.6 ms | 14 ms | ~3x |
-| Counting 18k words in a dict | 0.90 ms | 0.72 ms | 7.8 ms | ~9x |
+| The same loop inside a function | 4.8 ms | 3.6 ms | 13 ms | ~2.5x |
+| Counting 18k words in a dict | 0.90 ms | 0.72 ms | 4.2 ms | ~4.5x |
 | Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.6 ms | 25 ms | ~6x |
 | Coroutines: 100k `await`s of an `async def` call | 7.1 ms | 6.8 ms | 49 ms | ~7x |
 | `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.13 ms | 1.1 ms | ~8x |
@@ -266,6 +266,11 @@ The workloads in the first table use few of these (plain calls, loops,
 dict and generator steps), which is why they have not moved with them.
 Still on the general call path: `f(*t)`, `*args` and keyword-only
 parameters.
+
+Every int result is a block the Loup runtime allocates and frees, about
+11 ns for the pair. The VM takes the ints 0 to 1023 from a table
+(`fib(20)` 2.8 ms to 2.4 ms; `x = n - 1` 27 ns to 16 ns); larger ones
+still allocate, which is most of what the loop rows above have left.
 
 Imported modules are cached as parsed trees with their bytecode in
 `__pycache__`, as CPython caches bytecode, so only the first run of a

@@ -231,6 +231,10 @@ pub class Interp : Builtins implements GilClient {
     ## The keyword arguments of a call without any (never written: a `{}`
     ## at the call makes a dict each time).
     pub var noKwargs: dict[string, Value] = {};
+    ## The ints 0 to 1023 as values: the VM's arithmetic and loop steps take
+    ## a result in that range from here, a counted copy, and not a new
+    ## value, which is an allocation and later a free.
+    pub var smallInts: list[Value] = [];
     ## Where CALL_KW puts a call's keyword values and defaults in parameter
     ## order before they go back on the stack; empty between calls.
     pub var kwScratch: list[Value] = [];
@@ -1366,6 +1370,11 @@ pub class Interp : Builtins implements GilClient {
         this.vmUnbound = Value.VInst(o_ = ub);
         this.useVM = (env("LOUP_PYTHON_VM") ?? "") != "0";
         this.vmInline = this.useVM;
+        var si = 0;
+        while (si < 1024) {
+            this.smallInts.push(Value.VInt(i_ = si));
+            si += 1;
+        }
         this.threadClient = Some(GilBox(this));
     }
 
@@ -11333,10 +11342,10 @@ pub class Interp : Builtins implements GilClient {
                                                 }
                                                 if (fused) {
                                                     if (code.ops[ip + 4] == 3) {
-                                                        vs.s[base + code.ops[ip + 5]] = Value.VInt(i_ = rv);
+                                                        vs.s[base + code.ops[ip + 5]] = if (rv >= 0 and rv < 1024) { this.smallInts[rv] } else { Value.VInt(i_ = rv) };
                                                         ip += 6;
                                                     } else {
-                                                        vs.s.push(Value.VInt(i_ = rv));
+                                                        vs.s.push(if (rv >= 0 and rv < 1024) { this.smallInts[rv] } else { Value.VInt(i_ = rv) });
                                                         ip += 4;
                                                     }
                                                 }
@@ -11454,26 +11463,26 @@ pub class Interp : Builtins implements GilClient {
                                             if (o == 1) {
                                                 let s = x + y;
                                                 if ((x >= 0) != (y >= 0) or (s >= 0) == (x >= 0)) {
-                                                    r = Value.VInt(i_ = s);
+                                                    r = if (s >= 0 and s < 1024) { this.smallInts[s] } else { Value.VInt(i_ = s) };
                                                     fast = true;
                                                 }
                                             } else if (o == 2) {
                                                 let s = x - y;
                                                 if ((x >= 0) == (y >= 0) or (s >= 0) == (x >= 0)) {
-                                                    r = Value.VInt(i_ = s);
+                                                    r = if (s >= 0 and s < 1024) { this.smallInts[s] } else { Value.VInt(i_ = s) };
                                                     fast = true;
                                                 }
                                             } else if (o == 3) {
                                                 if (x > -2147483648 and x < 2147483648 and y > -2147483648 and y < 2147483648) {
-                                                    r = Value.VInt(i_ = x * y);
+                                                    r = if ((x * y) >= 0 and (x * y) < 1024) { this.smallInts[(x * y)] } else { Value.VInt(i_ = (x * y)) };
                                                     fast = true;
                                                 }
                                             } else if (x >= 0 and y > 0) {
                                                 if (o == 6) {
-                                                    r = Value.VInt(i_ = x % y);
+                                                    r = if ((x % y) >= 0 and (x % y) < 1024) { this.smallInts[(x % y)] } else { Value.VInt(i_ = (x % y)) };
                                                     fast = true;
                                                 } else if (o == 5) {
-                                                    r = Value.VInt(i_ = x / y);
+                                                    r = if ((x / y) >= 0 and (x / y) < 1024) { this.smallInts[(x / y)] } else { Value.VInt(i_ = (x / y)) };
                                                     fast = true;
                                                 }
                                             }
@@ -11686,7 +11695,7 @@ pub class Interp : Builtins implements GilClient {
                         },
                         10 => {
                             # FOR_ITER: the two entries under the top are the
-                            # iterable and a cursor (VInt index for ranges and
+                            # iterable and a cursor (a PyRange's `cur` for ranges and
                             # lists, VNone for a generic iterator).
                             # The cursor and the iterable are read where
                             # they are, and the item goes straight into the
@@ -11699,7 +11708,7 @@ pub class Interp : Builtins implements GilClient {
                             var i = 0;
                             var isCursor = false;
                             match vs.s[n - 1] {
-                                Value.VInt(iv) => { i = iv; isCursor = true; },
+                                Value.VRange(c) => { i = c.cur; isCursor = true; },
                                 _ => {},
                             }
                             if (isCursor) {
@@ -11725,17 +11734,24 @@ pub class Interp : Builtins implements GilClient {
                                     if (isRange) {
                                         if ((step > 0 and i < stop) or (step < 0 and i > stop)) {
                                             let nx = i + step;
-                                            vs.s[n - 1] = if ((nx > i) == (step > 0)) { Value.VInt(i_ = nx) } else { Value.VInt(i_ = stop) };
+                                            let nc = if ((nx > i) == (step > 0)) { nx } else { stop };
+                                            match vs.s[n - 1] {
+                                                Value.VRange(c) => { c.setCur(nc); },
+                                                _ => {},
+                                            }
                                             if (code.ops[ip] == 3) {
-                                                vs.s[base + code.ops[ip + 1]] = Value.VInt(i_ = i);
+                                                vs.s[base + code.ops[ip + 1]] = if (i >= 0 and i < 1024) { this.smallInts[i] } else { Value.VInt(i_ = i) };
                                                 ip += 2;
                                             } else {
-                                                vs.s.push(Value.VInt(i_ = i));
+                                                vs.s.push(if (i >= 0 and i < 1024) { this.smallInts[i] } else { Value.VInt(i_ = i) });
                                             }
                                             more = true;
                                         }
                                     } else if (more) {
-                                        vs.s[n - 1] = Value.VInt(i_ = i + 1);
+                                        match vs.s[n - 1] {
+                                            Value.VRange(c) => { c.setCur(i + 1); },
+                                            _ => {},
+                                        }
                                         if (code.ops[ip] == 3) {
                                             vs.s[base + code.ops[ip + 1]] = item;
                                             ip += 2;
@@ -11893,10 +11909,15 @@ pub class Interp : Builtins implements GilClient {
                                     }
                                 },
                                 None => {
-                                    let cargs = this.vmPopN(edits: vs.s, margc);
-                                    let obj = vs.s.pop();
+                                    # (dict.get and list.append, the commonest
+                                    # calls of builtin methods, skip the
+                                    # argument list: vmMethodFast.)
                                     this.curLine = code.lines[ip - 2];
-                                    vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[a2 / 256], cargs, this.noKwargs) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, code.names[a2 / 256], cargs, {}) });
+                                    if (margc == 0 or margc > 2 or this.monOn != 0 or !this.vmMethodFast(code.names[a2 / 256], margc, vs)) {
+                                        let cargs = this.vmPopN(edits: vs.s, margc);
+                                        let obj = vs.s.pop();
+                                        vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[a2 / 256], cargs, this.noKwargs) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, code.names[a2 / 256], cargs, {}) });
+                                    }
                                 },
                             }
                             asCall
@@ -12087,12 +12108,12 @@ pub class Interp : Builtins implements GilClient {
                                         vs.s.push(Value.VNone);
                                     } else {
                                         vs.s.push(v);
-                                        vs.s.push(Value.VInt(i_ = r.start));
+                                        vs.s.push(Value.VRange(o_ = PyRange(0, r.start, r.stop, r.step)));
                                     }
                                 },
                                 Value.VList(_) => {
                                     vs.s.push(v);
-                                    vs.s.push(Value.VInt(i_ = 0));
+                                    vs.s.push(Value.VRange(o_ = PyRange(0, 0, 0, 1)));
                                 },
                                 _ => {
                                     this.curLine = code.lines[ip - 2];
@@ -12835,6 +12856,62 @@ pub class Interp : Builtins implements GilClient {
             }
         }
         return this.makeSuper(Value.VClass(o_ = owner), first);
+    }
+
+    ## For CALL_METHOD with one or two arguments: dict.get and list.append
+    ## on a dict and a list themselves, done with the arguments where they
+    ## are (no argument list, no search for the method by name). Returns
+    ## false, the stack as it was, for anything else.
+    pub safe modifier func vmMethodFast(name: string, margc: int, vs0: VmStack): bool {
+        let vs = vs0;
+        let rpos = vs.s.len() - margc - 1;
+        var kind = 0;
+        match vs.s[rpos] {
+            Value.VDict(d) => {
+                if (!d.frozen and !d.isSet and name == "get") {
+                    kind = 1;
+                }
+            },
+            Value.VList(_) => {
+                if (margc == 1 and name == "append") {
+                    kind = 2;
+                }
+            },
+            _ => {},
+        }
+        if (kind == 0) {
+            return false;
+        }
+        let recv = vs.s[rpos];
+        let a0 = vs.s[rpos + 1];
+        var r = Value.VNone;
+        if (kind == 1) {
+            match recv {
+                Value.VDict(d) => {
+                    match this.dictGet(d, a0) {
+                        Some(v) => { r = v; },
+                        None => {
+                            if (margc == 2) {
+                                r = vs.s[rpos + 2];
+                            }
+                        },
+                    }
+                },
+                _ => {},
+            }
+        } else {
+            match recv {
+                Value.VList(l) => { l.push(a0); },
+                _ => {},
+            }
+        }
+        var k = 0;
+        while (k < margc) {
+            let _ = vs.s.pop();
+            k += 1;
+        }
+        vs.s[rpos] = r;
+        return true;
     }
 
     ## For CALL of a class that ctorIsPlain accepted, at fpos with argc

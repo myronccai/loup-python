@@ -444,11 +444,28 @@ other call shapes run as frames of the same loop:
   None. The answer of `ctorIsPlain` is kept on the class
   (`PyClass.ctorPlain`) and forgotten, for the subclasses too, when
   `__new__`, `__abstractmethods__`, the MRO or the metaclass changes.
-- `CALL` of the builtin `len` with one argument makes no argument list.
+- `CALL` of the builtin `len` with one argument makes no argument list. Nor
+  does `CALL_METHOD` of `get` on a dict or `append` on a list
+  (`vmMethodFast`): a builtin type's other methods are found by name
+  through `callMethod` and `typeMethod`, with their arguments in a list.
 
 Each of these falls back to the general call when its conditions do not
 hold, and none is taken while `sys.monitoring` or a trace function is on
 (`vmInline`).
+
+Every int is a `Value.VInt`, whose payload is a block the Loup runtime
+allocates and frees (about 11 ns for the pair, measured; the ask to the
+Loup project is `ak_JD1JXSVH7ADS`). Two things keep that out of the
+common loop:
+
+- `Interp.smallInts` holds the ints 0 to 1023 as values. The VM's int
+  arithmetic (`FUSED_ARITH`, `BINARY_OP`'s int path) and `FOR_ITER`'s
+  items take a result in that range from the table, a counted copy.
+  Nothing can tell such a value from a new one: ints have no identity
+  here (`is` and `id` go by the number).
+- A `for` loop over a range or a list keeps its position in an object,
+  not in an int on the stack: `GET_ITER` pushes the iterable and a
+  private `PyRange` whose `cur` field `FOR_ITER` changes in place.
 
 An instance attribute is answered from the instance's own attributes
 (`Interp.getAttrOpt`) unless its class has `__getattribute__`

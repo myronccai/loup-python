@@ -1,0 +1,60 @@
+--- arithmetic across the table's ends
+-2 -1 -3 -4 5 -1 2 0
+-1 0 -2 -2 6 -1 2 0
+0 1 -1 0 0 0 2 0
+1 2 0 2 1 0 2 0
+2 3 1 4 2 0 2 0
+1021 1022 1020 2042 6 340 2 0
+1022 1023 1021 2044 0 340 2 0
+1023 1024 1022 2046 1 341 2 0
+1024 1025 1023 2048 2 341 2 0
+1025 1026 1024 2050 3 341 2 0
+1024 1023 1024 1023 True True True
+--- values from the table stay values
+[1020, 1021, 1022, 1023, 1024, 1025, 1026, 1027] 8188 2046
+999576 int True 10 1023
+10 1023   1023 True True
+--- ranges
+[0, 1, 2, 3, 4] [5, 4, 3, 2, 1] [0, 3, 6, 9] []
+[1020, 1021, 1022, 1023, 1024, 1025, 1026] [1026, 1024, 1022, 1020] [-3, -2, -1, 0, 1, 2]
+[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+[0, 1, 2] True
+--- break, continue, else
+6
+else 2
+empty else
+--- lists that change while they are looped over
+[1, 2, 3, 11, 12] [1, 2, 3, 11, 12]
+[1, 3, 5, 7]
+1 []
+[1, 2, 3] [2, 1, 0]
+--- one iterable in loops inside each other
+[(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3)]
+18
+--- loops paused in generators
+10 20 11 [21, 12, 22]
+[(10, 10), (20, 20), (11, 11), (21, 21)]
+1030 1029 1028
+stopped
+--- loops left by an exception or a return
+2 -1 -1
+caught at 0 0
+KeyError 1 0 1
+KeyError 1 1 1
+--- iterators that are not lists or ranges
+[1, 2] ['a'] ['a', 'b'] [1, 2] [2, 1, 0]
+[2, 3, 4]
+--- dict.get and list.append called on the objects themselves
+1 None 5 two two 0 pair None
+TypeError: get expected at least 1 argument, got 0
+TypeError: get expected at most 2 arguments, got 3
+TypeError: cannot use 'list' as a dict key (unhashable type: 'list')
+TypeError: cannot use 'list' as a dict key (unhashable type: 'list')
+TypeError: list.append() takes exactly one argument (0 given)
+TypeError: list.append() takes exactly one argument (2 given)
+one none ('overridden', 'a', 'mine') 3
+None True 2 1
+[8] True 2
+{'a': 3, 'b': 2, 'c': 1}
+1 None 3
+--- exit 0
