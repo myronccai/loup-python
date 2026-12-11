@@ -17,11 +17,11 @@ from values import (Value, vget, DK_DEAD, DK_STR, DK_INT, DK_GEN, DK_USER, OK_PY
     BK_BUILTIN, BK_METHOD, BK_MODULE, BK_SLICE, BK_ITER, BK_PROPERTY,
     BK_STATICMETHOD, BK_CLASSMETHOD, BK_SUPER, BK_GENERATOR, BK_EXCEPTION,
     BK_NOTIMPL, BK_ELLIPSIS, BK_FRAME, BK_CELL, BK_ENUMERATE, BK_ZIP, BK_MAP, BK_FILTER, BK_REVERSED,
-    IT_LIST, IT_LISTREV, IT_DICT, IT_DICTREV, IT_SEQREV, DI_KEYS, DI_VALUES, DI_ITEMS, IT_SEQ, IT_RANGE, IT_ENUM, IT_ZIP, IT_MAP, IT_FILTER, IT_CALLABLE,
+    IT_LIST, IT_LISTREV, IT_DICT, IT_DICTREV, IT_SEQREV, DI_KEYS, DI_VALUES, DI_ITEMS, IT_SEQ, IT_STRA, IT_RANGE, IT_ENUM, IT_ZIP, IT_MAP, IT_FILTER, IT_CALLABLE,
     IT_COUNT, IT_DONE, IT_SENTINEL, IT_LONGRANGE, WR_STATIC, WR_CLASS, WR_PROPERTY,
     BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP, GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, BK_COMPLEX,
     BK_BYTES, BK_BYTEARRAY, PyByteArray, BK_FROZENDICT, BK_MEMVIEW, VmStack, PyFrame, PyCell, PyMappingProxy);
-from values import (BK_TRACEBACK, BK_SENTINEL, isFuncSpecialAttr, sliceIsWhole);
+from values import (BK_TRACEBACK, BK_SENTINEL, isFuncSpecialAttr, sliceIsWhole, fastFuncId, fastClassId);
 from suggest import (closestName);
 from bytesutil import (bytesRepr, latin1FromInts, intsFromLatin1, byteHex, escapeCodePoint);
 from unicodedb import (hasSurrogate);
@@ -36,7 +36,7 @@ from strutil import (floatRepr, strRepr, intToBase, parseSpec, checkCharSpec, Fm
     formatStrSpec, formatIntSpec, formatFloatSpec, isNanF, isInfF, charOf, codeOf, MAX_INT, intText, asciiEscape, padFormatted, containsSub,
     isPrintableCode, formatCodeText, intSpecBase, formatIntDigits);
 from bigint import (pyHashInt, pyHashBig, pyHashFloat, pyHashTuple, pyHashSlice, bigBitOp, bigFromFloat, bigFromInt, bigToIntOpt, bigToFloat, bigCmp, bigAdd, bigSub,
-    bigMul, bigDivmod, bigPow, bigToString, bigToBase, bigNeg, bigAbs, bigIsOdd, bigBitLenApprox, pow2Float);
+    bigMul, bigDivmod, bigPow, bigToString, bigToBase, bigNeg, bigAbs, bigIsOdd, bigBitLenApprox, pow2Float, pyHashTupleStart, pyHashTupleStep, pyHashTupleEnd);
 from core.math import (floor, pow, isNan);
 from startup import (StartConfig);
 
@@ -315,6 +315,32 @@ pub safe func shapeOfSig(sig: string): SigShape {
     return shape;
 }
 
+## The items a slice takes, from bounds sliceWalk made. (A free function:
+## a list field given to it is lent, where a method that may run Python
+## code is given a copy of it.)
+pub func sliceItems(xs: list[Value], start: int, stop: int, step: int): list[Value] {
+    if (step == 1) {
+        if (stop <= start) {
+            return [];
+        }
+        return xs.slice(start, stop);
+    }
+    var out: list[Value] = [];
+    var i = start;
+    if (step > 0) {
+        while (i < stop) {
+            out.push(xs[i]);
+            i += step;
+        }
+    } else {
+        while (i > stop) {
+            out.push(xs[i]);
+            i += step;
+        }
+    }
+    return out;
+}
+
 pub class PyRuntime {
     ## typesModule()'s module, once imported.
     pub var typesMod: Value = Value.VNone;
@@ -336,6 +362,11 @@ pub class PyRuntime {
     pub var builtinsDict: dict[string, Value] = {};
     ## Counts the changes of builtinsDict after startup (CodeObj.gcB).
     pub var builtinsVer: int = 1;
+    ## True and False as values: a counted copy of one of these costs less
+    ## than a new Value.VBool, which is an allocation (hot paths only: the
+    ## VM's comparisons, isinstance, str.startswith).
+    pub var vTrue: Value = Value.VBool(b_ = true);
+    pub var vFalse: Value = Value.VBool(b_ = false);
     ## Whether lib/_loupsite.py has been asked for help, copyright, credits
     ## and license (Interp.intrinsicGlobal).
     pub var siteHelpersTried: bool = false;
@@ -367,6 +398,16 @@ pub class PyRuntime {
     ## file from it, and sys._getframe() builds frame objects from it.
     pub var frameFns: list[Value] = [];
     pub var frameLines: list[int] = [];
+    ## The one-character strs of U+0000 to U+00FF as values, as CPython
+    ## keeps them (Interp.setupInterp fills it): iteration over a str, an
+    ## index into one and chr() take a character in that range from here,
+    ## a counted copy, and not a new value and string.
+    pub var charVals: list[Value] = [];
+    ## The ints 0 to 1023 as values (Interp.setupInterp fills it): the VM's
+    ## arithmetic and loop steps, and list(range(...)), take an int in that
+    ## range from here, a counted copy, and not a new value, which is an
+    ## allocation and later a free.
+    pub var smallInts: list[Value] = [];
     ## Line of the innermost frame; frameLines holds each outer frame's line
     ## as saved when it made its call.
     pub var curLine: int = 0;
@@ -437,6 +478,9 @@ pub class PyRuntime {
     ## The ids of those that are member descriptors (`member_descriptor`:
     ## the function class's __globals__ and the like).
     pub var memberIds: set[int] = {};
+    ## The attribute each __slots__ member descriptor of a class written in
+    ## Python reads and writes (slotMember), by descriptor id.
+    pub var slotKeys: dict[int, string] = {};
     ## The __slots__ values of instances of ModuleType subclasses, by module
     ## id (a module keeps its attributes in its namespace).
     pub var moduleSlots: dict[int, PyDict] = {};
@@ -1066,6 +1110,40 @@ pub class PyRuntime {
         return Value.VList(o_ = PyList(this.newId(), xs));
     }
 
+    ## A list of str values, as str.split gives them. (Pushed into the new
+    ## list's own field: a local list would be copied into it and dropped.)
+    pub safe modifier func strValues(parts: list[string]): Value {
+        var o = PyList(this.newId(), []);
+        let n = parts.len();
+        var k = 0;
+        while (k < n) {
+            o.items.push(Value.VStr(s_ = parts[k]));
+            k += 1;
+        }
+        return Value.VList(o_ = o);
+    }
+
+    ## str.split() of a str of printable ASCII (asciiOnly): the words
+    ## between its spaces, put in the list object as they are cut.
+    pub safe modifier func splitSpaceValues(s: string): Value {
+        var o = PyList(this.newId(), []);
+        for (part in s.split(" ")) {
+            if (part.byteLength() > 0) {
+                o.items.push(Value.VStr(s_ = part));
+            }
+        }
+        return Value.VList(o_ = o);
+    }
+
+    ## The tuple (a, b), its two items pushed into its own field: a list
+    ## literal given to mkTuple would be made, copied in and dropped.
+    pub safe modifier func mkPair(a: Value, b: Value): Value {
+        var o = PyTuple(this.newId(), []);
+        o.items.push(a);
+        o.items.push(b);
+        return Value.VTuple(o_ = o);
+    }
+
     pub safe modifier func mkTuple(xs: list[Value]): Value {
         return Value.VTuple(o_ = PyTuple(this.newId(), xs));
     }
@@ -1124,7 +1202,12 @@ pub class PyRuntime {
     }
 
     pub safe modifier func mkBuiltin(name: string, selfv: Value, bound: bool, ownerKind: int): Value {
-        return Value.VBuiltin(o_ = PyBuiltin(this.newId(), name, selfv, bound, ownerKind));
+        let b = PyBuiltin(this.newId(), name, selfv, bound, ownerKind);
+        if (ownerKind == 0) {
+            b.setFid(fastFuncId(name));
+        }
+        let result = Value.VBuiltin(o_ = b);
+        return result;
     }
 
     pub safe modifier func mkMethod(selfv: Value, fnv: Value): Value {
@@ -1321,6 +1404,7 @@ pub class PyRuntime {
 
     pub safe modifier func mkClass(name: string, kind: int, base: Option[PyClass]): PyClass {
         let c = PyClass(this.newId(), name, kind);
+        c.setFid(fastClassId(name, kind));
         match base {
             Some(b) => {
                 c.setBases([b]);
@@ -2602,6 +2686,7 @@ pub class PyRuntime {
         let deleter = this.mkBuiltin("slotdel." + tail, Value.VNone, false, BK_TUPLE);
         this.getsetNames[gid] = c.name + "." + n;
         this.memberIds.add(gid);
+        this.slotKeys[gid] = n;
         this.descrOwners[gid] = c;
         return Value.VWrap(o_ = PyWrapper(gid, WR_PROPERTY, getter, setter, deleter, Value.VNone));
     }
@@ -3275,12 +3360,33 @@ pub class PyRuntime {
                 if (t.keyCache != "") {
                     return t.keyCache;
                 }
-                var parts: list[string] = ["t", str(t.items.len()), "("];
-                for (x in t.items) {
-                    parts.push(this.hashKey(x));
+                # "t<n>(" and the items' keys and ")": up to three items
+                # concatenated, with no list of the parts to join (a two-int
+                # key 394 ns joined, 197 ns so).
+                let n = t.items.len();
+                var made = "";
+                if (n == 1) {
+                    let k0 = this.hashKey(t.items[0]);
+                    made = "t1(" + k0 + ")";
+                } else if (n == 2) {
+                    let k0 = this.hashKey(t.items[0]);
+                    let k1 = this.hashKey(t.items[1]);
+                    made = "t2(" + k0 + k1 + ")";
+                } else if (n == 3) {
+                    let k0 = this.hashKey(t.items[0]);
+                    let k1 = this.hashKey(t.items[1]);
+                    let k2 = this.hashKey(t.items[2]);
+                    made = "t3(" + k0 + k1 + k2 + ")";
+                } else {
+                    var parts: list[string] = ["t", str(n), "("];
+                    var k = 0;
+                    while (k < n) {
+                        parts.push(this.hashKey(t.items[k]));
+                        k += 1;
+                    }
+                    parts.push(")");
+                    made = parts.join("");
                 }
-                parts.push(")");
-                let made = parts.join("");
                 let tt = t;
                 tt.setKeyCache(made);
                 return made;
@@ -3518,16 +3624,21 @@ pub class PyRuntime {
                 if (t.hashKnown) {
                     return t.hashCache;
                 }
-                var hashes: list[int] = [];
+                # (The items are read by index: a for-in over the field
+                # copies the list.)
+                let n = t.items.len();
+                var acc = pyHashTupleStart();
                 this.enterNative(" while hashing a tuple");
                 try {
-                    for (x in t.items) {
-                        hashes.push(this.hashInt(x));
+                    var k = 0;
+                    while (k < n) {
+                        acc = pyHashTupleStep(acc, this.hashInt(t.items[k]));
+                        k += 1;
                     }
                 } finally {
                     this.nativeDepth -= 1;
                 }
-                let made = pyHashTuple(hashes);
+                let made = pyHashTupleEnd(acc, n);
                 let tt = t;
                 tt.setHashCache(made);
                 return made;
@@ -3652,14 +3763,14 @@ pub class PyRuntime {
         match k {
             VStr(s) => {
                 let slot = d.findStr(s);
-                if (slot >= 0 or d.userIdx.len() == 0) {
+                if (slot >= 0 or !d.hasUserKeys()) {
                     return slot;
                 }
                 return this.strUserSlot(d, s, k);
             },
             VInt(n) => {
                 let slot = d.findInt(n);
-                if (slot >= 0 or d.userIdx.len() == 0) {
+                if (slot >= 0 or !d.hasUserKeys()) {
                     return slot;
                 }
                 return this.intUserSlot(d, n, k);
@@ -3843,14 +3954,14 @@ pub class PyRuntime {
         match c {
             VStr(s) => {
                 let slot = d.findStr(s);
-                if (slot >= 0 or d.userIdx.len() == 0) {
+                if (slot >= 0 or !d.hasUserKeys()) {
                     return slot;
                 }
                 return this.strUserSlot(d, s, k);
             },
             VInt(n) => {
                 let slot = d.findInt(n);
-                if (slot >= 0 or d.userIdx.len() == 0) {
+                if (slot >= 0 or !d.hasUserKeys()) {
                     return slot;
                 }
                 return this.intUserSlot(d, n, k);
@@ -3958,7 +4069,7 @@ pub class PyRuntime {
         match k {
             VStr(s) => {
                 var slot = d.findStr(s);
-                if (slot < 0 and d.userIdx.len() > 0) {
+                if (slot < 0 and d.hasUserKeys()) {
                     slot = this.strUserSlot(d, s, k);
                 }
                 if (slot >= 0) {
@@ -3974,7 +4085,7 @@ pub class PyRuntime {
             },
             VInt(n) => {
                 var slot = d.findInt(n);
-                if (slot < 0 and d.userIdx.len() > 0) {
+                if (slot < 0 and d.hasUserKeys()) {
                     slot = this.intUserSlot(d, n, k);
                 }
                 if (slot >= 0) {
@@ -3993,7 +4104,7 @@ pub class PyRuntime {
         match c {
             VStr(s) => {
                 var slot = d.findStr(s);
-                if (slot < 0 and d.userIdx.len() > 0) {
+                if (slot < 0 and d.hasUserKeys()) {
                     slot = this.strUserSlot(d, s, k);
                 }
                 if (slot >= 0) {
@@ -4005,7 +4116,7 @@ pub class PyRuntime {
             },
             VInt(n) => {
                 var slot = d.findInt(n);
-                if (slot < 0 and d.userIdx.len() > 0) {
+                if (slot < 0 and d.hasUserKeys()) {
                     slot = this.intUserSlot(d, n, k);
                 }
                 if (slot >= 0) {
@@ -4213,7 +4324,7 @@ pub class PyRuntime {
         let k = src.keys[slot];
         if (kind == DK_STR) {
             let found = d.findStr(hk);
-            if (found >= 0 or d.userIdx.len() == 0) {
+            if (found >= 0 or !d.hasUserKeys()) {
                 return found;
             }
             let us = this.strUserSlot(d, hk, k);
@@ -4222,7 +4333,7 @@ pub class PyRuntime {
         if (kind == DK_INT) {
             let n = src.ints[slot];
             let found = d.findInt(n);
-            if (found >= 0 or d.userIdx.len() == 0) {
+            if (found >= 0 or !d.hasUserKeys()) {
                 return found;
             }
             let us = this.intUserSlot(d, n, k);
@@ -5098,10 +5209,24 @@ pub class PyRuntime {
                 match b {
                     VList(y) => {
                         if (op == OP_ADD) {
-                            var items: list[Value] = [];
-                            for (v in x.items) { items.push(v); }
-                            for (v in y.items) { items.push(v); }
-                            return this.mkList(items);
+                            # (Pushed into the new list's own field, by
+                            # index: a local list would be copied into the
+                            # object and dropped, and a for-in over a field
+                            # copies it.)
+                            var o = PyList(this.newId(), []);
+                            let nx = x.items.len();
+                            var k = 0;
+                            while (k < nx) {
+                                o.items.push(x.items[k]);
+                                k += 1;
+                            }
+                            let ny = y.items.len();
+                            k = 0;
+                            while (k < ny) {
+                                o.items.push(y.items[k]);
+                                k += 1;
+                            }
+                            return Value.VList(o_ = o);
                         }
                     },
                     VInt(n) => {
@@ -5124,10 +5249,20 @@ pub class PyRuntime {
                             if (x.items.len() == 0) {
                                 return b;
                             }
-                            var items: list[Value] = [];
-                            for (v in x.items) { items.push(v); }
-                            for (v in y.items) { items.push(v); }
-                            return this.mkTuple(items);
+                            var o = PyTuple(this.newId(), []);
+                            let nx = x.items.len();
+                            var k = 0;
+                            while (k < nx) {
+                                o.items.push(x.items[k]);
+                                k += 1;
+                            }
+                            let ny = y.items.len();
+                            k = 0;
+                            while (k < ny) {
+                                o.items.push(y.items[k]);
+                                k += 1;
+                            }
+                            return Value.VTuple(o_ = o);
                         }
                     },
                     VInt(n) => {
@@ -6186,9 +6321,9 @@ pub class PyRuntime {
             Some(c) => {
                 # 2 and 99 are unordered (a NaN): only != holds.
                 if (c == 2 or c == 99) {
-                    return Value.VBool(b_ = op == CMP_NE);
+                    return if (op == CMP_NE) { this.vTrue } else { this.vFalse };
                 }
-                return Value.VBool(b_ = this.cmpResult(op, c));
+                return if (this.cmpResult(op, c)) { this.vTrue } else { this.vFalse };
             },
             None => {},
         }
@@ -6756,8 +6891,11 @@ pub class PyRuntime {
             },
             VTuple(t) => {
                 var parts: list[string] = [];
-                for (x in t.items) {
-                    parts.push(this.pyRepr(x));
+                let n = t.items.len();
+                var k = 0;
+                while (k < n) {
+                    parts.push(this.pyRepr(t.items[k]));
+                    k += 1;
                 }
                 if (parts.len() == 1) {
                     return "(" + parts[0] + ",)";
@@ -7418,7 +7556,14 @@ pub class PyRuntime {
                 }
                 match o.native {
                     VNone => {},
-                    _ => { return this.formatValue(o.native, spec); },
+                    _ => {
+                        # A builtin type's __format__ with no spec is str(),
+                        # the subclass's __str__ included.
+                        if (spec == "") {
+                            return this.pyStr(v);
+                        }
+                        return this.formatValue(o.native, spec);
+                    },
                 }
             },
             _ => {},
@@ -7504,6 +7649,21 @@ pub class PyRuntime {
     ## (a tuple) or "format argument 'key'" (a mapping), and a bad format
     ## names the position of its '%'.
     pub safe modifier func percentFormat(fmt: string, args: Value): string {
+        if (!this.pctBytes) {
+            let parts = pctSimpleParts(fmt);
+            if (parts.len() > 0) {
+                match this.pctSimple(parts, args) {
+                    Some(made) => { return made; },
+                    None => {},
+                }
+            }
+        }
+        let full = this.percentFormatFull(fmt, args);
+        return full;
+    }
+
+    ## percentFormat for any format and arguments.
+    pub safe modifier func percentFormatFull(fmt: string, args: Value): string {
         var argList: list[Value] = [];
         var mapping: Option[Value] = None;
         var isTuple = false;
@@ -7539,6 +7699,29 @@ pub class PyRuntime {
             },
             VDict(_) => {
                 mapping = Some(args);
+                argList = [args];
+            },
+            # Any other value with __getitem__ is a mapping too (so a
+            # format without conversions takes it), but a bytes-like one
+            # under bytes % (CPython's PyMapping_Check and its exceptions).
+            VList(_) => {
+                mapping = Some(args);
+                argList = [args];
+            },
+            VRange(_) => {
+                mapping = Some(args);
+                argList = [args];
+            },
+            VBytes(_) => {
+                if (!this.pctBytes) {
+                    mapping = Some(args);
+                }
+                argList = [args];
+            },
+            VByteArray(_) => {
+                if (!this.pctBytes) {
+                    mapping = Some(args);
+                }
                 argList = [args];
             },
             _ => { argList = [args]; },
@@ -7651,6 +7834,10 @@ pub class PyRuntime {
                     if (prec.len() > 9 and (prec.len() > 10 or prec > "2147483647")) {
                         this.raiseErr("ValueError", i"precision too big at position {$ pctPos $}");
                     }
+                    # A point with no digits is a precision of 0 ("%.f").
+                    if (prec == "") {
+                        prec = "0";
+                    }
                 }
             }
             while (i < cs.len() and (cs[i] == "l" or cs[i] == "h" or cs[i] == "L")) {
@@ -7665,12 +7852,10 @@ pub class PyRuntime {
             let conv = cs[i];
             i += 1;
             var arg = Value.VNone;
-            var argName = "format argument";
+            var argPos = 0;
             match keyArg {
                 Some(k) => {
                     arg = k;
-                    let keyShown = if (this.pctBytes) { bytesRepr(keyName) } else { strRepr(keyName) };
-                    argName = "format argument " + keyShown;
                 },
                 None => {
                     if (usedKey) {
@@ -7681,11 +7866,43 @@ pub class PyRuntime {
                     }
                     arg = argList[ai];
                     if (isTuple) {
-                        argName = "format argument " + intText(ai + 1);
+                        argPos = ai + 1;
                     }
                     ai += 1;
                     usedPositional = true;
                 },
+            }
+            # A str or int under a bare %s, or an int under a bare %d or %i,
+            # is its text: no spec to build and format by.
+            if (flags.len() == 0 and width == "" and !hasPrec and !this.pctBytes) {
+                var plain = "";
+                var isPlain = false;
+                match arg {
+                    VStr(s) => {
+                        if (conv == "s") {
+                            plain = s;
+                            isPlain = true;
+                        }
+                    },
+                    VInt(n) => {
+                        if (conv == "s" or conv == "d" or conv == "i") {
+                            plain = intText(n);
+                            isPlain = true;
+                        }
+                    },
+                    _ => {},
+                }
+                if (isPlain) {
+                    out.push(plain);
+                    continue;
+                }
+            }
+            var argName = "format argument";
+            if (keyArg.is_some()) {
+                let keyShown = if (this.pctBytes) { bytesRepr(keyName) } else { strRepr(keyName) };
+                argName = "format argument " + keyShown;
+            } else if (argPos > 0) {
+                argName = "format argument " + intText(argPos);
             }
             let flagStr = flags.join("");
             var align = "";
@@ -7747,6 +7964,77 @@ pub class PyRuntime {
         }
         let _u = usedPositional;
         return out.join("");
+    }
+
+    ## `fmt % args` for a format pctSimpleParts took apart, when args are
+    ## a tuple of as many values or one value of another type (not a dict
+    ## or an instance) for one conversion, %d and %i have ints and the
+    ## float conversions floats: what percentFormatFull makes of them,
+    ## without reading the format again. None for the others, before any
+    ## conversion has run.
+    pub safe modifier func pctSimple(parts: list[string], args: Value): Option[string] {
+        let n = (parts.len() - 1) / 2;
+        var items: list[Value] = [];
+        match args {
+            VTuple(t) => {
+                if (t.items.len() != n) {
+                    return None;
+                }
+                items = t.items;
+            },
+            VDict(_) => { return None; },
+            VInst(_) => { return None; },
+            _ => {
+                if (n != 1) {
+                    return None;
+                }
+                items = [args];
+            },
+        }
+        var j = 0;
+        while (j < n) {
+            let conv = parts[2 * j + 1];
+            if (conv == "d" or conv == "i") {
+                match items[j] {
+                    VInt(_) => {},
+                    _ => { return None; },
+                }
+            } else if (conv.len() > 1) {
+                match items[j] {
+                    VFloat(_) => {},
+                    _ => { return None; },
+                }
+            }
+            j += 1;
+        }
+        var out: list[string] = [parts[0]];
+        j = 0;
+        while (j < n) {
+            let conv = parts[2 * j + 1];
+            var text = "";
+            if (conv.len() > 1) {
+                out.push(this.formatValue(items[j], conv));
+                out.push(parts[2 * j + 2]);
+                j += 1;
+                continue;
+            }
+            match items[j] {
+                VStr(s) => {
+                    text = if (conv == "s") { s } else { this.pyRepr(items[j]) };
+                },
+                VInt(i) => {
+                    text = intText(i);
+                },
+                _ => {
+                    text = if (conv == "s") { this.pyStr(items[j]) } else { this.pyRepr(items[j]) };
+                },
+            }
+            out.push(text);
+            out.push(parts[2 * j + 2]);
+            j += 1;
+        }
+        let made = out.join("");
+        return Some(made);
     }
 
     ## CPython's error for a conversion character % does not know: a
@@ -7955,8 +8243,14 @@ pub class PyRuntime {
     # ------------------------------------------------------------ sequences
 
     pub safe modifier func toIndex(v: Value): int {
+        # An int is its own index: no error message to word first.
+        match v {
+            VInt(i) => { return i; },
+            _ => {},
+        }
         let msg = i"'{$ this.typeName(v) $}' object cannot be interpreted as an integer";
-        return this.toIndexMsg(v, msg);
+        let index = this.toIndexMsg(v, msg);
+        return index;
     }
 
     ## A Py_ssize_t argument, as Argument Clinic converts it: through
@@ -8014,6 +8308,22 @@ pub class PyRuntime {
 
     ## toIndex, raising TypeError(msg) when v has no __index__ (a sequence
     ## names its own type in that message).
+    ## idx as an index into a `kind` ("list", "tuple", "string", ...): an
+    ## int as it is, anything else as toIndexMsg converts it, with the
+    ## error CPython gives for a key of its type.
+    pub safe modifier func itemIndex(idx: Value, kind: string): int {
+        match idx {
+            VInt(i) => { return i; },
+            _ => {},
+        }
+        var msg = i"{$ kind $} indices must be integers or slices, not {$ this.typeName(idx) $}";
+        if (kind == "string") {
+            msg = i"string indices must be integers, not '{$ this.typeName(idx) $}'";
+        }
+        let index = this.toIndexMsg(idx, msg);
+        return index;
+    }
+
     pub safe modifier func toIndexMsg(v: Value, msg: string): int {
         match v {
             VInt(i) => { return i; },
@@ -8046,11 +8356,14 @@ pub class PyRuntime {
     ## included) is deprecated, anything else a TypeError, as in
     ## CPython's _PyNumber_Index.
     pub safe modifier func indexValue(v: Value, r: Value): Value {
-        let msg = i"{$ this.typeName(v) $}.__index__() must return an int, not {$ this.typeName(r) $}";
-        let dep = ".  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python.";
         match r {
             VInt(_) => { return r; },
             VBig(_) => { return r; },
+            _ => {},
+        }
+        let msg = i"{$ this.typeName(v) $}.__index__() must return an int, not {$ this.typeName(r) $}";
+        let dep = ".  The ability to return an instance of a strict subclass of int is deprecated, and may be removed in a future version of Python.";
+        match r {
             VBool(b) => {
                 this.warnDeprecated(msg + dep);
                 return Value.VInt(i_ = if (b) { 1 } else { 0 });
@@ -8082,6 +8395,35 @@ pub class PyRuntime {
 
     pub safe modifier func toInt(v: Value): int {
         return this.toIndex(v);
+    }
+
+    ## A slice bound, or a start or end argument (str.find, list.index):
+    ## clampIndex, with CPython's error for a value that is no int and has
+    ## no __index__.
+    pub safe modifier func sliceBound(v: Value): int {
+        match v {
+            VInt(i) => { return i; },
+            VBool(_) => { return this.clampIndex(v); },
+            VBig(_) => { return this.clampIndex(v); },
+            VInst(o) => {
+                var indexable = false;
+                match o.native {
+                    VInt(_) => { indexable = true; },
+                    VBig(_) => { indexable = true; },
+                    VBool(_) => { indexable = true; },
+                    _ => {},
+                }
+                if (!indexable) {
+                    indexable = this.classLookup(o.cls, "__index__").is_some();
+                }
+                if (indexable) {
+                    return this.clampIndex(v);
+                }
+            },
+            _ => {},
+        }
+        this.typeError("slice indices must be integers or have an __index__ method");
+        return 0;
     }
 
     ## An index that may be clamped: a slice bound, or a start or end
@@ -8260,7 +8602,7 @@ pub class PyRuntime {
         match s.step {
             VNone => {},
             _ => {
-                step = this.clampIndex(s.step);
+                step = this.sliceBound(s.step);
                 # (as CPython: a step can be negated)
                 if (step == minIndex) {
                     step = 0 - maxIndex;
@@ -8273,12 +8615,12 @@ pub class PyRuntime {
         var start = if (step < 0) { maxIndex } else { 0 };
         match s.start {
             VNone => {},
-            _ => { start = this.clampIndex(s.start); },
+            _ => { start = this.sliceBound(s.start); },
         }
         var stop = if (step < 0) { minIndex } else { maxIndex };
         match s.stop {
             VNone => {},
-            _ => { stop = this.clampIndex(s.stop); },
+            _ => { stop = this.sliceBound(s.stop); },
         }
         let plain = PySlice(this.newId(), Value.VInt(i_ = start), Value.VInt(i_ = stop), Value.VInt(i_ = step));
         return plain;
@@ -8290,7 +8632,7 @@ pub class PyRuntime {
         match s.step {
             VNone => {},
             _ => {
-                step = this.clampIndex(s.step);
+                step = this.sliceBound(s.step);
                 # (as CPython: a step can be negated)
                 if (step == 0 - 9223372036854775807 - 1) {
                     step = 0 - 9223372036854775807;
@@ -8312,7 +8654,7 @@ pub class PyRuntime {
         match s.start {
             VNone => {},
             _ => {
-                start = this.clampIndex(s.start);
+                start = this.sliceBound(s.start);
                 if (start < 0) {
                     start += length;
                     if (start < 0) {
@@ -8326,7 +8668,7 @@ pub class PyRuntime {
         match s.stop {
             VNone => {},
             _ => {
-                stop = this.clampIndex(s.stop);
+                stop = this.sliceBound(s.stop);
                 if (stop < 0) {
                     stop += length;
                     if (stop < 0) {
@@ -8340,29 +8682,6 @@ pub class PyRuntime {
         return (start, stop, step);
     }
 
-    pub safe modifier func sliceList(xs: list[Value], s: PySlice): list[Value] {
-        let (start, stop, step) = this.sliceWalk(s, xs.len());
-        if (step == 1) {
-            if (stop <= start) {
-                return [];
-            }
-            return xs.slice(start, stop);
-        }
-        var out: list[Value] = [];
-        var i = start;
-        if (step > 0) {
-            while (i < stop) {
-                out.push(xs[i]);
-                i += step;
-            }
-        } else {
-            while (i > stop) {
-                out.push(xs[i]);
-                i += step;
-            }
-        }
-        return out;
-    }
 
     # --------------------------------------------------------------- bytes
 
@@ -8517,7 +8836,7 @@ pub class PyRuntime {
             },
         }
         let kind = if (tn == "bytes") { "byte" } else { tn };
-        var k = this.toIndexMsg(idx, i"{$ kind $} indices must be integers or slices, not {$ this.typeName(idx) $}");
+        var k = this.itemIndex(idx, kind);
         if (k < 0) {
             k += length;
         }
@@ -9074,9 +9393,23 @@ pub class PyRuntime {
                 match idx {
                     VInt(i) => { return l.items[this.normIndex(i, l.items.len(), "list")]; },
                     VSlice(s) => {
+                        let (simple, a, b) = simpleSlice(s, l.items.len());
+                        if (simple) {
+                            # (Pushed into the new list's own field: a
+                            # slice made first would be copied into it and
+                            # dropped.)
+                            var o = PyList(this.newId(), []);
+                            var k = a;
+                            while (k < b) {
+                                o.items.push(l.items[k]);
+                                k += 1;
+                            }
+                            return Value.VList(o_ = o);
+                        }
                         # the length after __index__ (sliceUnpack)
                         let ps = this.sliceUnpack(s);
-                        return this.mkList(this.sliceList(l.items, ps));
+                        let (start, stop, step) = this.sliceWalk(ps, l.items.len());
+                        return this.mkList(sliceItems(l.items, start, stop, step));
                     },
                     _ => {
                         match idx {
@@ -9085,7 +9418,7 @@ pub class PyRuntime {
                             VInst(_) => {},
                             _ => { return this.typeError(i"list indices must be integers or slices, not {$ this.typeName(idx) $}"); },
                         }
-                        return l.items[this.normIndex(this.toIndexMsg(idx, i"list indices must be integers or slices, not {$ this.typeName(idx) $}"), l.items.len(), "list")];
+                        return l.items[this.normIndex(this.itemIndex(idx, "list"), l.items.len(), "list")];
                     },
                 }
             },
@@ -9098,7 +9431,20 @@ pub class PyRuntime {
                         if (sliceIsWhole(s, t.items.len())) {
                             return obj;
                         }
-                        return this.mkTuple(this.sliceList(t.items, s));
+                        let (simple, a, b) = simpleSlice(s, t.items.len());
+                        if (simple) {
+                            # (Pushed into the new tuple's own field, as for
+                            # a list.)
+                            var o = PyTuple(this.newId(), []);
+                            var k = a;
+                            while (k < b) {
+                                o.items.push(t.items[k]);
+                                k += 1;
+                            }
+                            return Value.VTuple(o_ = o);
+                        }
+                        let (start, stop, step) = this.sliceWalk(s, t.items.len());
+                        return this.mkTuple(sliceItems(t.items, start, stop, step));
                     },
                     _ => {
                         match idx {
@@ -9107,7 +9453,7 @@ pub class PyRuntime {
                             VInst(_) => {},
                             _ => { return this.typeError(i"tuple indices must be integers or slices, not {$ this.typeName(idx) $}"); },
                         }
-                        return t.items[this.normIndex(this.toIndexMsg(idx, i"tuple indices must be integers or slices, not {$ this.typeName(idx) $}"), t.items.len(), "tuple")];
+                        return t.items[this.normIndex(this.itemIndex(idx, "tuple"), t.items.len(), "tuple")];
                     },
                 }
             },
@@ -9139,6 +9485,11 @@ pub class PyRuntime {
             VStr(s) => {
                 match idx {
                     VSlice(sl) => {
+                        let (simple, a, b) = simpleSlice(sl, s.len());
+                        if (simple) {
+                            let part = if (a < b) { s.slice(a, b) } else { "" };
+                            return Value.VStr(s_ = part);
+                        }
                         let (start, stop, step) = this.sliceWalk(sl, s.len());
                         if (step == 1) {
                             if (stop <= start) {
@@ -9165,7 +9516,10 @@ pub class PyRuntime {
                     VStr(_) => { return this.typeError("string indices must be integers, not 'str'"); },
                     _ => {
                         let n = s.len();
-                        let k = this.normIndex(this.toIndexMsg(idx, i"string indices must be integers, not '{$ this.typeName(idx) $}'"), n, "string");
+                        let k = this.normIndex(this.itemIndex(idx, "string"), n, "string");
+                        if (s.byteLength() == n and this.charVals.len() > 127) {
+                            return this.charVals[s.byteAt(k)];
+                        }
                         return Value.VStr(s_ = s[k]);
                     },
                 }
@@ -9262,7 +9616,7 @@ pub class PyRuntime {
                         return;
                     },
                     _ => {
-                        let k = this.normIndex(this.toIndexMsg(idx, i"list indices must be integers or slices, not {$ this.typeName(idx) $}"), l.items.len(), "list assignment");
+                        let k = this.normIndex(this.itemIndex(idx, "list"), l.items.len(), "list assignment");
                         l.setAt(k, v);
                         return;
                     },
@@ -9387,7 +9741,7 @@ pub class PyRuntime {
                         return;
                     },
                     _ => {
-                        let k = this.normIndex(this.toIndexMsg(idx, i"list indices must be integers or slices, not {$ this.typeName(idx) $}"), l.items.len(), "list assignment");
+                        let k = this.normIndex(this.itemIndex(idx, "list"), l.items.len(), "list assignment");
                         l.removeAt(k);
                         return;
                     },
@@ -9470,10 +9824,15 @@ pub class PyRuntime {
                 return false;
             },
             VTuple(t) => {
-                for (x in t.items) {
+                # (By index: a for-in over the field copies the list.)
+                let n = t.items.len();
+                var i = 0;
+                while (i < n) {
+                    let x = t.items[i];
                     if (this.identical(x, item) or this.pyEq(x, item)) {
                         return true;
                     }
+                    i += 1;
                 }
                 return false;
             },
@@ -9604,6 +9963,29 @@ pub class PyRuntime {
 
     # ----------------------------------------------------------- iteration
 
+    ## Makes an IT_STRA iterator an IT_SEQ of its str's characters, at the
+    ## same position; any other iterator is left as it is.
+    pub safe modifier func strIterItems(it0: PyIter): void {
+        if (it0.kind != IT_STRA) {
+            return;
+        }
+        var it = it0;
+        var items: list[Value] = [];
+        match it.fnv {
+            VStr(s) => {
+                var k = 0;
+                while (k < it.stop) {
+                    items.push(this.charVals[s.byteAt(k)]);
+                    k += 1;
+                }
+            },
+            _ => {},
+        }
+        it.setItems(items);
+        it.setKind(IT_SEQ);
+        it.setFn(Value.VNone);
+    }
+
     pub safe modifier func seqIter(items: list[Value], typeName: string): Value {
         var it = this.mkIter(IT_SEQ);
         it.setItems(items);
@@ -9651,7 +10033,7 @@ pub class PyRuntime {
             return d.vals[slot];
         }
         if (mode == DI_ITEMS) {
-            return this.mkTuple([d.keys[slot], d.vals[slot]]);
+            return this.mkPair(d.keys[slot], d.vals[slot]);
         }
         return d.keys[slot];
     }
@@ -9659,35 +10041,51 @@ pub class PyRuntime {
     ## The next item of a dict or set iterator (IT_DICT, IT_DICTREV), as
     ## CPython's dictiter_iternext* and setiter_iternext.
     pub safe modifier func dictIterNext(iter: PyIter): Option[Value] {
+        let slot = this.dictIterAdvance(iter);
+        if (slot < 0) {
+            return None;
+        }
+        match iter.srcDict {
+            Some(d) => {
+                let v = this.dictIterItem(d, slot, iter.step);
+                return Some(v);
+            },
+            None => { return None; },
+        }
+    }
+
+    ## Moves a dict or set iterator past its next item and gives that
+    ## item's slot, or -1 at the end; the errors of a dict or set changed
+    ## while it iterates (dictIterNext).
+    pub safe modifier func dictIterAdvance(iter: PyIter): int {
         var it = iter;
         let d = match it.srcDict {
             Some(x) => x,
-            None => { return None; },
+            None => { return -1; },
         };
         if (d.size != it.srcSize) {
             # Sticky: every later call raises too.
             it.setSrcSize(-1);
             let what = if (d.isSet) { "Set" } else { "dictionary" };
             this.raiseErr("RuntimeError", what + " changed size during iteration");
-            return None;
+            return -1;
         }
         let reverse = it.kind == IT_DICTREV;
         let slot = this.dictIterSlot(d, it.pos, reverse);
         if (slot < 0) {
             it.setKind(IT_DONE);
-            return None;
+            return -1;
         }
         if (it.stop <= 0 and !d.isSet) {
             # An item it did not expect: keys were deleted and others added.
             it.setKind(IT_DONE);
             this.raiseErr("RuntimeError", "dictionary keys changed during iteration");
-            return None;
+            return -1;
         }
         let nextPos = if (reverse) { slot - 1 } else { slot + 1 };
         it.setPos(nextPos);
         it.setStop(it.stop - 1);
-        let v = this.dictIterItem(d, slot, it.step);
-        return Some(v);
+        return slot;
     }
 
     ## The items a dict or set iterator has left, without advancing it (its
@@ -9791,11 +10189,23 @@ pub class PyRuntime {
             },
             VStr(s) => {
                 var items: list[Value] = [];
-                var ascii = true;
-                for (c in s.chars()) {
-                    items.push(Value.VStr(s_ = c));
-                    if (ascii and codeOf(c) > 127) {
-                        ascii = false;
+                let n = s.byteLength();
+                let ascii = n == s.len();
+                let cached = this.charVals.len();
+                if (ascii and cached > 127) {
+                    var it = this.mkIter(IT_STRA);
+                    it.setFn(v);
+                    it.setStop(n);
+                    it.setTypeName("str_ascii_iterator");
+                    return Value.VIter(o_ = it);
+                } else {
+                    for (c in s.chars()) {
+                        let code = codeOf(c);
+                        if (code < cached) {
+                            items.push(this.charVals[code]);
+                        } else {
+                            items.push(Value.VStr(s_ = c));
+                        }
                     }
                 }
                 return this.seqIter(items, if (ascii) { "str_ascii_iterator" } else { "str_iterator" });
@@ -9932,6 +10342,21 @@ pub class PyRuntime {
                 if (k == IT_DICT or k == IT_DICTREV) {
                     return this.dictIterNext(it);
                 }
+                if (k == IT_STRA) {
+                    if (it.pos < it.stop) {
+                        match it.fnv {
+                            VStr(s) => {
+                                let v = this.charVals[s.byteAt(it.pos)];
+                                it.setPos(it.pos + 1);
+                                return Some(v);
+                            },
+                            _ => {},
+                        }
+                    }
+                    it.setKind(IT_DONE);
+                    it.setFn(Value.VNone);
+                    return None;
+                }
                 if (k == IT_SEQ) {
                     if (it.pos < it.items.len()) {
                         let v = it.items[it.pos];
@@ -9976,10 +10401,11 @@ pub class PyRuntime {
                                 # Past sys.maxsize the count is a Python int.
                                 let cur = this.enumCount(it);
                                 it.setFn(this.binop(OP_ADD, cur, Value.VInt(i_ = 1)));
-                                return Some(this.mkTuple([cur, v]));
+                                return Some(this.mkPair(cur, v));
                             }
                             it.setPos(n + 1);
-                            return Some(this.mkTuple([Value.VInt(i_ = n), v]));
+                            let count = if (n >= 0 and n < this.smallInts.len()) { this.smallInts[n] } else { Value.VInt(i_ = n) };
+                            return Some(this.mkPair(count, v));
                         },
                         None => { return None; },
                     }
@@ -9988,11 +10414,14 @@ pub class PyRuntime {
                     if (it.subs.len() == 0) {
                         return None;
                     }
-                    var vals: list[Value] = [];
+                    # (The iterables are read by index: a for-in over the
+                    # field copies the list each time. The items go into the
+                    # tuple's own field.)
+                    var o = PyTuple(this.newId(), []);
                     var j = 0;
-                    for (s in it.subs) {
-                        match this.iterNext(s) {
-                            Some(v) => { vals.push(v); },
+                    while (j < it.subs.len()) {
+                        match this.iterNext(it.subs[j]) {
+                            Some(v) => { o.items.push(v); },
                             None => {
                                 it.setKind(IT_DONE);
                                 match it.fnv {
@@ -10004,13 +10433,14 @@ pub class PyRuntime {
                         }
                         j += 1;
                     }
-                    return Some(this.mkTuple(vals));
+                    return Some(Value.VTuple(o_ = o));
                 }
                 if (k == IT_MAP) {
+                    # (By index, as zip's.)
                     var vals: list[Value] = [];
                     var j = 0;
-                    for (s in it.subs) {
-                        match this.iterNext(s) {
+                    while (j < it.subs.len()) {
+                        match this.iterNext(it.subs[j]) {
                             Some(v) => { vals.push(v); },
                             None => {
                                 it.setKind(IT_DONE);
@@ -10117,13 +10547,28 @@ pub class PyRuntime {
     pub safe modifier func toList(v: Value): list[Value] {
         match v {
             VList(l) => {
-                var out: list[Value] = [];
-                for (x in l.items) {
-                    out.push(x);
-                }
+                # (A copy, as the list may change while the caller works:
+                # binding the field makes it in one piece.)
+                let out: list[Value] = l.items;
                 return out;
             },
             VTuple(t) => { return t.items; },
+            VRange(r) => {
+                if (!r.isLong) {
+                    # (The ints are made here, small ones from their table:
+                    # a range iterator makes each a new value.)
+                    let n = r.length();
+                    let nsmall = this.smallInts.len();
+                    var items: list[Value] = [];
+                    var k = 0;
+                    while (k < n) {
+                        let x = r.start + k * r.step;
+                        items.push(if (x >= 0 and x < nsmall) { this.smallInts[x] } else { Value.VInt(i_ = x) });
+                        k += 1;
+                    }
+                    return items;
+                }
+            },
             _ => {},
         }
         let it = this.getIter(v);
@@ -13674,6 +14119,62 @@ pub class PyRuntime {
         return;
     }
 
+    ## Whether an attribute store on an instance of c goes the generic way
+    ## (genericSetAttr): no __setattr__ but object's, and not an exception
+    ## or a traceback, whose stores genericSetAttr treats apart. The answer
+    ## is kept on the class (PyClass.setPlain).
+    pub safe modifier func storesArePlain(c: PyClass): bool {
+        let known = c.setPlain[0];
+        if (known != 0) {
+            return known == 1;
+        }
+        var plain = c.kind != BK_TRACEBACK and !c.isExc;
+        if (plain) {
+            match this.userMethod(c, "__setattr__") {
+                Some(_) => { plain = false; },
+                None => {},
+            }
+        }
+        c.setSetPlain(if (plain) { 1 } else { 2 });
+        return plain;
+    }
+
+    ## Whether c's attribute `name` is the member descriptor of a __slots__
+    ## entry of that name that applies to c's instances (c is its owner or a
+    ## subclass): reading or writing it reads or writes the instance's own
+    ## attribute of that name (slotMemberCall), which the VM then does
+    ## itself. False for anything else, a property or another descriptor
+    ## in front of the slot, or a member stored under another name.
+    pub safe modifier func slotMemberFor(c: PyClass, name: string): bool {
+        # The answer is kept on the class until a class attribute or an
+        # MRO changes (PyClass.slotCacheCurrent).
+        var cc = c;
+        if (cc.slotCacheCurrent()) {
+            if (c.slotYes.contains(name)) {
+                return true;
+            }
+            if (c.slotNo.contains(name)) {
+                return false;
+            }
+        }
+        var direct = false;
+        match this.classLookup(c, name) {
+            Some(attr) => {
+                match attr {
+                    VWrap(w) => {
+                        if (this.slotKeys.contains_key(w.id) and this.slotKeys[w.id] == name) {
+                            direct = this.isSubclass(c, this.descrOwners[w.id]);
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            None => {},
+        }
+        cc.noteSlot(name, direct);
+        return direct;
+    }
+
     ## Whether calling class c only makes a plain instance and runs
     ## __init__: an ordinary class with type as its metaclass, object's
     ## __new__, no builtin, module, exception or abstract base. The answer
@@ -13955,6 +14456,127 @@ func kindHasOwnInit(k: int): bool {
 }
 
 ## Whether name is one of a super object's read-only members.
+## A slice of ints or None with no step or a step of 1, over a sequence
+## of `length`: (true, start, stop) cut to the sequence, as
+## PySlice_AdjustIndices does; stop may be below start (nothing). Such a
+## slice calls no __index__. (false, 0, 0) for any other slice.
+pub func simpleSlice(s: PySlice, length: int): (bool, int, int) {
+    match s.step {
+        VNone => {},
+        VInt(k) => {
+            if (k != 1) {
+                return (false, 0, 0);
+            }
+        },
+        _ => { return (false, 0, 0); },
+    }
+    var start = 0;
+    match s.start {
+        VNone => {},
+        VInt(i) => { start = i; },
+        _ => { return (false, 0, 0); },
+    }
+    var stop = length;
+    match s.stop {
+        VNone => {},
+        VInt(i) => { stop = i; },
+        _ => { return (false, 0, 0); },
+    }
+    if (start < 0) {
+        start += length;
+        if (start < 0) {
+            start = 0;
+        }
+    } else if (start > length) {
+        start = length;
+    }
+    if (stop < 0) {
+        stop += length;
+        if (stop < 0) {
+            stop = 0;
+        }
+    } else if (stop > length) {
+        stop = length;
+    }
+    return (true, start, stop);
+}
+
+## The % formats pctSimpleParts has taken apart, by their text. Up to 256.
+let PCT_SIMPLE: dict[string, list[string]] = {};
+
+## The pieces of a % format whose conversions are all a bare %s, %r, %d or
+## %i, or %e, %f or %g with at most a precision of two digits (and %%): its
+## text and conversions in turn, starting and ending with text; a float
+## conversion as its format spec (".6f"). [] for any other format, which
+## percentFormatFull reads.
+pub func pctSimpleParts(fmt: string): list[string] {
+    if (PCT_SIMPLE.contains_key(fmt)) {
+        return PCT_SIMPLE[fmt];
+    }
+    let parts = pctSimpleScan(fmt);
+    if (PCT_SIMPLE.len() < 256) {
+        PCT_SIMPLE[fmt] = parts;
+    }
+    return parts;
+}
+
+func pctSimpleScan(fmt: string): list[string] {
+    let cs = fmt.chars();
+    var parts: list[string] = [];
+    var lit: list[string] = [];
+    var i = 0;
+    while (i < cs.len()) {
+        let c = cs[i];
+        if (c != "%") {
+            lit.push(c);
+            i += 1;
+            continue;
+        }
+        if (i + 1 >= cs.len()) {
+            return [];
+        }
+        let d = cs[i + 1];
+        if (d == "%") {
+            lit.push("%");
+            i += 2;
+            continue;
+        }
+        var conv = d;
+        var next = i + 2;
+        if (d == "." or "eEfFgG".contains(d)) {
+            # A float conversion, with a precision of one or two digits
+            # or none (6): kept as the spec percentFormatFull would build.
+            var prec = "6";
+            var at = i + 1;
+            if (d == ".") {
+                prec = "";
+                at = i + 2;
+                while (at < cs.len() and prec.len() < 3 and cs[at] >= "0" and cs[at] <= "9") {
+                    prec = prec + cs[at];
+                    at += 1;
+                }
+                if (prec == "" or prec.len() > 2 or at >= cs.len()) {
+                    return [];
+                }
+            }
+            let fc = cs[at];
+            if (!"eEfFgG".contains(fc)) {
+                return [];
+            }
+            conv = "." + prec + fc;
+            next = at + 1;
+        } else if (d != "s" and d != "r" and d != "d" and d != "i") {
+            return [];
+        }
+        parts.push(lit.join(""));
+        parts.push(conv);
+        lit = [];
+        i = next;
+    }
+    parts.push(lit.join(""));
+    return parts;
+}
+
 pub func isSuperMember(name: string): bool {
     return name == "__thisclass__" or name == "__self__" or name == "__self_class__";
 }

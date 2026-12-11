@@ -1,0 +1,66 @@
+'' [] 0 str_ascii_iterator 0 []
+    True True True
+'a' ['a'] 1 str_ascii_iterator 1 [97]
+    True True True
+'hello, world' ['h', 'e', 'l', 'l', 'o', ',', ' ', 'w', 'o', 'r', 'l', 'd'] 12 str_ascii_iterator 12 [104, 101, 108, 108]
+    True True True
+'\x00\x7f\t\n' ['\x00', '\x7f', '\t', '\n'] 4 str_ascii_iterator 4 [0, 127, 9, 10]
+    True True True
+'héllo' ['h', 'é', 'l', 'l', 'o'] 5 str_iterator 5 [104, 233, 108, 108]
+    True True True
+'ÿ\x80' ['ÿ', '\x80'] 2 str_iterator 2 [255, 128]
+    True True True
+'日本語' ['日', '本', '語'] 3 str_iterator 3 [26085, 26412, 35486]
+    True True True
+'a😀b' ['a', '😀', 'b'] 3 str_iterator 3 [97, 128512, 98]
+    True True True
+'x\ud800y' ['x', '\ud800', 'y'] 3 str_iterator 3 [120, 55296, 121]
+    True True True
+'\udcff' ['\udcff'] 1 str_iterator 1 [56575]
+    True True True
+--- iterator protocol
+a b 4 (<built-in function iter>, ('abcdef',), 2) ['c', 'd', 'e', 'f'] 0 (<built-in function iter>, ('',)) end
+str_ascii_iterator b ['b', 'c', 'd', 'e', 'f'] ['c', 'd', 'e', 'f']
+0 ['x', 'y', 'z']
+2 ['z']
+6 []
+9 []
+-3 ['x', 'y', 'z']
+True ['y', 'z']
+(<built-in function iter>, ('héllo',), 1) 4 ['é', 'l', 'l', 'o']
+['a', 'b', 'c'] [] 0 (<built-in function iter>, ('',))
+a 2 b ['c']
+    TypeError: an integer is required
+    OverflowError: Python int too large to convert to C ssize_t
+abcc
+[('a', 'b'), ('c', 'd')] [(5, 'a'), (6, 'b')] ['A', 'B'] ['c', 'b', 'a'] ['a', 'b', 'c'] True
+True ('a', 'b') {'a': None, 'b': None} o e a-b-c
+{'m': 1, 'i': 4, 's': 4, 'p': 2}
+--- indexing
+a f f a b a
+日 語 本 True True b
+c d StrSub[0] b
+    IndexError: string index out of range
+    IndexError: string index out of range
+    IndexError: string index out of range
+    IndexError: cannot fit 'int' into an index-sized integer
+    TypeError: string indices must be integers, not 'str'
+    TypeError: string indices must be integers, not 'float'
+    TypeError: string indices must be integers, not 'NoneType'
+    IndexError: string index out of range
+    IndexError: string index out of range
+--- chr
+['\x00', '\t', 'A', 'a', '\x7f', '\x80', '\xa0', 'ÿ'] 'Ā' '\U0010ffff'  B 
+True True '\ud800'
+    ValueError: chr() arg not in range(0x110000)
+    ValueError: chr() arg not in range(0x110000)
+    ValueError: chr() arg not in range(0x110000)
+    ValueError: chr() arg not in range(0x110000)
+    TypeError: 'str' object cannot be interpreted as an integer
+    TypeError: 'float' object cannot be interpreted as an integer
+    TypeError: chr() takes exactly one argument (0 given)
+    TypeError: chr() takes exactly one argument (2 given)
+    TypeError: 'NoneType' object cannot be interpreted as an integer
+abcdefghijklmnopqrstuvwxyzabcd ABCDE 30
+['t', 'r', 'a', 'c', 'e', 'd'] a t
+--- exit 0

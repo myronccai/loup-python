@@ -24,10 +24,10 @@ from runtime import (PyRuntime, PyExc, excValue, isReduceName);
 from ast import (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_FLOORDIV, OP_MOD, OP_POW,
     OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND, OP_MATMUL,
     CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT, CMP_GE);
-from strutil import (strRepr, asciiRepr, asciiEscape, codeOf, charOf, isSpaceChar, isDigitChar,
+from strutil import (asciiOnly, strRepr, asciiRepr, asciiEscape, codeOf, charOf, isSpaceChar, isDigitChar,
     isAlphaChar, isUpperChar, isLowerChar, isTitleChar, lowerStr, casefoldStr, isPrintableCode, splitWhitespace,
     rsplitWhitespace, splitSep, rsplitSep, stripChars, titleCase, capitalizeStr,
-    swapCase, countSub, findFrom, rfind, expandTabs, splitLines, MAX_INT, findSub);
+    swapCase, countSub, findFrom, rfind, expandTabs, splitLines, MAX_INT, findSub, findWindowed);
 from bigint import (floatToHex, floatFromHex, bigFromInt, bigToIntOpt, bigToBase, bigAbs, floatParts,
     bigFromFloat, bigCmp, bigMul, bigPow, bigDivmod, magToBytesLE, magFromBytesLE, bigNorm);
 from core.math import (floor, ceil, trunc);
@@ -64,6 +64,342 @@ pub func namesToSet(groups: list[list[string]]): set[string] {
         }
     }
     return out;
+}
+
+## 1 when the sort keys are all ints, 2 when they are all strs, else 0.
+pub func sortKeyKind(keys: list[Value]): int {
+    if (keys.len() == 0) {
+        return 0;
+    }
+    var kind = 0;
+    match keys[0] {
+        VInt(_) => { kind = 1; },
+        VStr(_) => { kind = 2; },
+        _ => { return 0; },
+    }
+    var i = 1;
+    while (i < keys.len()) {
+        match keys[i] {
+            VInt(_) => {
+                if (kind != 1) {
+                    return 0;
+                }
+            },
+            VStr(_) => {
+                if (kind != 2) {
+                    return 0;
+                }
+            },
+            _ => { return 0; },
+        }
+        i += 1;
+    }
+    return kind;
+}
+
+## sortOrderValues for int keys.
+pub func sortOrderInts(ik: list[int], reverse: bool): list[int] {
+    let n = ik.len();
+    var idx: list[int] = [];
+    var tmp: list[int] = [];
+    var i = 0;
+    while (i < n) {
+        idx.push(i);
+        tmp.push(i);
+        i += 1;
+    }
+    # Insertion-sort runs of 8, then merge.
+    var run = 0;
+    while (run < n) {
+        let hi = if (run + 8 < n) { run + 8 } else { n };
+        var a = run + 1;
+        while (a < hi) {
+            let cur = idx[a];
+            var b = a - 1;
+            while (b >= run) {
+                let before = if (reverse) { ik[idx[b]] < ik[cur] } else { ik[cur] < ik[idx[b]] };
+                if (!before) {
+                    break;
+                }
+                idx[b + 1] = idx[b];
+                b -= 1;
+            }
+            idx[b + 1] = cur;
+            a += 1;
+        }
+        run = hi;
+    }
+    var width = 8;
+    var inIdx = true;
+    while (width < n) {
+        if (inIdx) {
+            sortOrderIntsPass(idx, edits: tmp, ik, width, reverse);
+        } else {
+            sortOrderIntsPass(tmp, edits: idx, ik, width, reverse);
+        }
+        inIdx = !inIdx;
+        width = width * 2;
+    }
+    if (!inIdx) {
+        return tmp;
+    }
+    return idx;
+}
+
+## One merge pass of sortOrderInts: runs of `width` in src merged in pairs into
+## dst.
+func sortOrderIntsPass(src: list[int], edits dst: list[int], ik: list[int], width: int, reverse: bool): void {
+    let n = src.len();
+    var lo = 0;
+    while (lo < n) {
+        let mid = if (lo + width < n) { lo + width } else { n };
+        let hi = if (lo + 2 * width < n) { lo + 2 * width } else { n };
+        var l = lo;
+        var r = mid;
+        var k = lo;
+        while (l < mid and r < hi) {
+            let takeRight = if (reverse) { ik[src[l]] < ik[src[r]] } else { ik[src[r]] < ik[src[l]] };
+            if (takeRight) {
+                dst[k] = src[r];
+                r += 1;
+            } else {
+                dst[k] = src[l];
+                l += 1;
+            }
+            k += 1;
+        }
+        while (l < mid) {
+            dst[k] = src[l];
+            l += 1;
+            k += 1;
+        }
+        while (r < hi) {
+            dst[k] = src[r];
+            r += 1;
+            k += 1;
+        }
+        lo = hi;
+    }
+}
+
+## sortOrderValues for str keys.
+pub func sortOrderStrs(sk: list[string], reverse: bool): list[int] {
+    let n = sk.len();
+    var idx: list[int] = [];
+    var tmp: list[int] = [];
+    var i = 0;
+    while (i < n) {
+        idx.push(i);
+        tmp.push(i);
+        i += 1;
+    }
+    # Insertion-sort runs of 8, then merge.
+    var run = 0;
+    while (run < n) {
+        let hi = if (run + 8 < n) { run + 8 } else { n };
+        var a = run + 1;
+        while (a < hi) {
+            let cur = idx[a];
+            var b = a - 1;
+            while (b >= run) {
+                let before = if (reverse) { sk[idx[b]] < sk[cur] } else { sk[cur] < sk[idx[b]] };
+                if (!before) {
+                    break;
+                }
+                idx[b + 1] = idx[b];
+                b -= 1;
+            }
+            idx[b + 1] = cur;
+            a += 1;
+        }
+        run = hi;
+    }
+    var width = 8;
+    var inIdx = true;
+    while (width < n) {
+        if (inIdx) {
+            sortOrderStrsPass(idx, edits: tmp, sk, width, reverse);
+        } else {
+            sortOrderStrsPass(tmp, edits: idx, sk, width, reverse);
+        }
+        inIdx = !inIdx;
+        width = width * 2;
+    }
+    if (!inIdx) {
+        return tmp;
+    }
+    return idx;
+}
+
+## One merge pass of sortOrderStrs: runs of `width` in src merged in pairs into
+## dst.
+func sortOrderStrsPass(src: list[int], edits dst: list[int], sk: list[string], width: int, reverse: bool): void {
+    let n = src.len();
+    var lo = 0;
+    while (lo < n) {
+        let mid = if (lo + width < n) { lo + width } else { n };
+        let hi = if (lo + 2 * width < n) { lo + 2 * width } else { n };
+        var l = lo;
+        var r = mid;
+        var k = lo;
+        while (l < mid and r < hi) {
+            let takeRight = if (reverse) { sk[src[l]] < sk[src[r]] } else { sk[src[r]] < sk[src[l]] };
+            if (takeRight) {
+                dst[k] = src[r];
+                r += 1;
+            } else {
+                dst[k] = src[l];
+                l += 1;
+            }
+            k += 1;
+        }
+        while (l < mid) {
+            dst[k] = src[l];
+            l += 1;
+            k += 1;
+        }
+        while (r < hi) {
+            dst[k] = src[r];
+            r += 1;
+            k += 1;
+        }
+        lo = hi;
+    }
+}
+
+## True when the int keys are non-decreasing (reverse: non-increasing).
+pub func intKeysInOrder(ik: list[int], reverse: bool): bool {
+    var i = 1;
+    while (i < ik.len()) {
+        let outOfOrder = if (reverse) { ik[i - 1] < ik[i] } else { ik[i] < ik[i - 1] };
+        if (outOfOrder) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+## True when the str keys are non-decreasing (reverse: non-increasing).
+pub func strKeysInOrder(sk: list[string], reverse: bool): bool {
+    var i = 1;
+    while (i < sk.len()) {
+        let outOfOrder = if (reverse) { sk[i - 1] < sk[i] } else { sk[i] < sk[i - 1] };
+        if (outOfOrder) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+## The ints of sort keys sortKeyKind found all ints.
+pub func sortKeyInts(keys: list[Value]): list[int] {
+    var out: list[int] = [];
+    var i = 0;
+    while (i < keys.len()) {
+        match keys[i] {
+            VInt(v) => { out.push(v); },
+            _ => { out.push(0); },
+        }
+        i += 1;
+    }
+    return out;
+}
+
+## The strs of sort keys sortKeyKind found all strs.
+pub func sortKeyStrs(keys: list[Value]): list[string] {
+    var out: list[string] = [];
+    var i = 0;
+    while (i < keys.len()) {
+        match keys[i] {
+            VStr(s) => { out.push(s); },
+            _ => { out.push(""); },
+        }
+        i += 1;
+    }
+    return out;
+}
+
+## The str.format formats fmtSimpleParts has taken apart, by their text.
+## Up to 256.
+let FMT_SIMPLE: dict[string, list[string]] = {};
+
+## The pieces of a str.format format whose fields are all numbered
+## automatically ({}, {:spec}, {!r}, {!s:spec}) with no field, [ or { in a
+## spec: its text, then each field's conversion and spec and the text after
+## it. [] for any other format, which formatWith reads.
+pub func fmtSimpleParts(fmt: string): list[string] {
+    if (FMT_SIMPLE.contains_key(fmt)) {
+        return FMT_SIMPLE[fmt];
+    }
+    let parts = fmtSimpleScan(fmt);
+    if (FMT_SIMPLE.len() < 256) {
+        FMT_SIMPLE[fmt] = parts;
+    }
+    return parts;
+}
+
+func fmtSimpleScan(fmt: string): list[string] {
+    let cs = fmt.chars();
+    let n = cs.len();
+    var parts: list[string] = [];
+    var lit: list[string] = [];
+    var i = 0;
+    while (i < n) {
+        let c = cs[i];
+        if (c == "{") {
+            if (i + 1 < n and cs[i + 1] == "{") {
+                lit.push("{");
+                i += 2;
+                continue;
+            }
+            var j = i + 1;
+            var conv = "";
+            if (j < n and cs[j] == "!") {
+                if (j + 1 >= n) {
+                    return [];
+                }
+                conv = cs[j + 1];
+                if (conv != "r" and conv != "s") {
+                    return [];
+                }
+                j += 2;
+            }
+            var spec: list[string] = [];
+            if (j < n and cs[j] == ":") {
+                j += 1;
+                while (j < n and cs[j] != "}") {
+                    if (cs[j] == "{" or cs[j] == "[") {
+                        return [];
+                    }
+                    spec.push(cs[j]);
+                    j += 1;
+                }
+            }
+            if (j >= n or cs[j] != "}") {
+                return [];
+            }
+            parts.push(lit.join(""));
+            parts.push(conv);
+            parts.push(spec.join(""));
+            lit = [];
+            i = j + 1;
+            continue;
+        }
+        if (c == "}") {
+            if (i + 1 < n and cs[i + 1] == "}") {
+                lit.push("}");
+                i += 2;
+                continue;
+            }
+            return [];
+        }
+        lit.push(c);
+        i += 1;
+    }
+    parts.push(lit.join(""));
+    return parts;
 }
 
 ## CPython's METH_NOARGS and METH_O methods of the builtin containers and
@@ -218,7 +554,8 @@ pub class TypeMethods : PyRuntime {
             if (lo == 1) {
                 this.typeError(i"{$ fname $}() takes exactly one argument ({$ n $} given)");
             }
-            this.typeError(i"{$ fname $}() takes exactly {$ lo $} arguments ({$ n $} given)");
+            # (CPython's _PyArg_CheckPositional and PyArg_UnpackTuple.)
+            this.typeError(i"{$ fname $} expected {$ lo $} arguments, got {$ n $}");
         }
         if (n < lo) {
             let plural = if (lo == 1) { "" } else { "s" };
@@ -652,7 +989,7 @@ pub class TypeMethods : PyRuntime {
                 match v {
                     VNone => {},
                     _ => {
-                        start = this.clampIndex(v);
+                        start = this.sliceBound(v);
                         if (start < 0) {
                             start += n;
                             if (start < 0) {
@@ -669,7 +1006,7 @@ pub class TypeMethods : PyRuntime {
                 match v {
                     VNone => {},
                     _ => {
-                        end = this.clampIndex(v);
+                        end = this.sliceBound(v);
                         if (end < 0) {
                             end += n;
                             if (end < 0) {
@@ -748,7 +1085,8 @@ pub class TypeMethods : PyRuntime {
                 ti += 1;
             }
         }
-        let bits = this.methArity.get(name) ?? 0;
+        # (contains_key and an index: `get(name) ?? 0` allocates its Option.)
+        let bits = if (this.methArity.contains_key(name)) { this.methArity[name] } else { 0 };
         if (bits == 0) {
             return;
         }
@@ -1175,6 +1513,12 @@ pub class TypeMethods : PyRuntime {
     }
 
     pub safe modifier func genericMethod(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (name == "__class__") {
+            # An attribute, not a method: `x.__class__(...)` calls the type.
+            let cls = this.getAttr(sv, name);
+            let made = this.callValue(cls, args, kwargs);
+            return made;
+        }
         if (isReduceName(name)) {
             # The pickling protocol: the type's own method or object's.
             match sv {
@@ -1297,12 +1641,23 @@ pub class TypeMethods : PyRuntime {
             "__rdivmod__" => this.slotDivmod(sv, a0, true),
             "__reversed__" => this.callBuiltinType(this.types["reversed"], [sv], {}),
             "__sizeof__" => Value.VInt(i_ = this.sizeofValue(sv)),
-            "__getattribute__" => this.genericGetAttr(sv, this.attrNameOf(a0)),
+            "__getattribute__" => {
+                if (args.len() != 1) {
+                    return this.typeError(i"expected 1 argument, got {$ args.len() $}");
+                }
+                this.genericGetAttr(sv, this.attrNameOf(a0))
+            },
             "__setattr__" => {
+                if (args.len() != 2) {
+                    return this.typeError(i"__setattr__ expected 2 arguments, got {$ args.len() $}");
+                }
                 this.setAttr(sv, this.attrNameOf(a0), args[1]);
                 Value.VNone
             },
             "__delattr__" => {
+                if (args.len() != 1) {
+                    return this.typeError(i"expected 1 argument, got {$ args.len() $}");
+                }
                 this.delAttr(sv, this.attrNameOf(a0));
                 Value.VNone
             },
@@ -1632,7 +1987,8 @@ pub class TypeMethods : PyRuntime {
     }
 
     pub safe modifier func bytesMethod(name: string, s: string, asArray: bool, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
-        let chunk = this.dspBytesMethod.get(name) ?? 0;
+        # (contains_key and an index: `get(name) ?? 0` allocates its Option.)
+        let chunk = if (this.dspBytesMethod.contains_key(name)) { this.dspBytesMethod[name] } else { 0 };
         if (chunk == 1) {
             return this.bytesMethodC1(name, s, asArray, sv, args, kwargs);
         }
@@ -2354,7 +2710,8 @@ pub class TypeMethods : PyRuntime {
     # -------------------------------------------------------------- str
 
     pub safe modifier func strMethod(name: string, s: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
-        let chunk = this.dspStrMethod.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspStrMethod.contains_key(name)) { this.dspStrMethod[name] } else { 1 };
         if (chunk == 2) {
             return this.strMethodC2(name, s, sv, args, kwargs);
         }
@@ -2381,7 +2738,24 @@ pub class TypeMethods : PyRuntime {
             this.needArgs("str.join", args, 1, 1);
             var parts: list[string] = [];
             var i = 0;
-            for (x in this.toList(args[0])) {
+            var items: list[Value] = [];
+            match args[0] {
+                VList(_) => { items = this.toList(args[0]); },
+                VTuple(_) => { items = this.toList(args[0]); },
+                _ => {
+                    var it = Value.VNone;
+                    try {
+                        it = this.getIter(args[0]);
+                    } catch (PyExc as e) {
+                        if (this.excIs(excValue(e), "TypeError")) {
+                            this.typeError("can only join an iterable");
+                        }
+                        throw PyExc(excValue(e), e.tb);
+                    }
+                    items = this.toList(it);
+                },
+            }
+            for (x in items) {
                 match x {
                     VStr(t) => { parts.push(t); },
                     _ => {
@@ -2407,17 +2781,32 @@ pub class TypeMethods : PyRuntime {
                     parts = if (name == "split") { splitSep(s, p, maxsplit) } else { rsplitSep(s, p, maxsplit) };
                 },
                 None => {
+                    if (name == "split" and maxsplit < 0 and asciiOnly(s)) {
+                        return this.splitSpaceValues(s);
+                    }
                     parts = if (name == "split") { splitWhitespace(s, maxsplit) } else { rsplitWhitespace(s, maxsplit) };
                 },
             }
-            var out: list[Value] = [];
-            for (p in parts) {
-                out.push(Value.VStr(s_ = p));
-            }
-            return this.mkList(out);
+            return this.strValues(parts);
         }
         if (name == "strip" or name == "lstrip" or name == "rstrip") {
-            let chars = this.strOrNone(this.argOpt(args, kwargs, 0, "chars"), "chars");
+            let carg = this.argOpt(args, kwargs, 0, "chars");
+            match carg {
+                Some(cv) => {
+                    match cv {
+                        VStr(_) => {},
+                        VNone => {},
+                        _ => {
+                            match this.nativeOf(cv) {
+                                VStr(_) => {},
+                                _ => { this.typeError(i"{$ name $} arg must be None or str"); },
+                            }
+                        },
+                    }
+                },
+                None => {},
+            }
+            let chars = this.strOrNone(carg, "chars");
             let left = name != "rstrip";
             let right = name != "lstrip";
             match chars {
@@ -2439,7 +2828,12 @@ pub class TypeMethods : PyRuntime {
             return Value.VStr(s_ = casefoldStr(s));
         }
         if (name == "replace") {
-            this.needArgs("replace", args, 2, 3);
+            if (args.len() < 2) {
+                this.typeError(i"replace() takes at least 2 positional arguments ({$ args.len() $} given)");
+            }
+            if (args.len() + kwargs.len() > 3) {
+                this.typeError(i"replace() takes at most 3 arguments ({$ args.len() + kwargs.len() $} given)");
+            }
             let old = this.strOf(args[0], "replace() argument 1");
             let new_s = this.strOf(args[1], "replace() argument 2");
             let count = this.intArg(this.argOpt(args, kwargs, 2, "count"), -1);
@@ -2447,6 +2841,22 @@ pub class TypeMethods : PyRuntime {
         }
         if (name == "startswith" or name == "endswith") {
             this.needArgs(name, args, 1, 3);
+            if (args.len() == 1 and kwargs.len() == 0) {
+                # One str and no window, the usual call: no list of
+                # candidates, no slice.
+                var one = false;
+                var hit1 = false;
+                match args[0] {
+                    VStr(p1) => {
+                        one = true;
+                        hit1 = if (name == "startswith") { s.startsWith(p1) } else { s.ends_with(p1) };
+                    },
+                    _ => {},
+                }
+                if (one) {
+                    return if (hit1) { this.vTrue } else { this.vFalse };
+                }
+            }
             let n = s.len();
             let (st, en) = this.window(n, this.argOpt(args, kwargs, 1, "start"), this.argOpt(args, kwargs, 2, "end"));
             if (st > n or st > en) {
@@ -2457,14 +2867,21 @@ pub class TypeMethods : PyRuntime {
             # (The whole string needs no copy.)
             let sub = if (st == 0 and en >= n) { s } else if (en > st) { s.slice(st, en) } else { "" };
             var cands: list[Value] = [];
+            var fromTuple = false;
             match args[0] {
-                VTuple(t) => { cands = t.items; },
+                VTuple(t) => {
+                    cands = t.items;
+                    fromTuple = true;
+                },
                 _ => { cands = [args[0]]; },
             }
             for (c in cands) {
                 let p = match c {
                     VStr(x) => x,
                     _ => {
+                        if (fromTuple) {
+                            this.typeError(i"tuple for {$ name $} must only contain str, not {$ this.typeName(c) $}");
+                        }
                         this.typeError(i"{$ name $} first arg must be str or a tuple of str, not {$ this.typeName(c) $}");
                         ""
                     },
@@ -2482,7 +2899,7 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func strMethodC3(name: string, s: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "find" or name == "index" or name == "rfind" or name == "rindex" or name == "count") {
             this.needArgs(name, args, 1, 3);
-            let sub = this.strOf(args[0], "must be str");
+            let sub = this.strOf(args[0], i"{$ name $}() argument 1");
             let n = s.len();
             let (st, en) = this.window(n, this.argOpt(args, kwargs, 1, "start"), this.argOpt(args, kwargs, 2, "end"));
             var r = -1;
@@ -2500,18 +2917,7 @@ pub class TypeMethods : PyRuntime {
                 if (sub == "") {
                     k = if (name == "find" or name == "index") { 0 } else { en - st };
                 } else if (name == "find" or name == "index") {
-                    # Searched in windows that grow from st, so a match
-                    # near st costs no copy of the rest (reading a long
-                    # text line by line would be quadratic).
-                    var width = 256 + sub.len();
-                    while (k < 0) {
-                        let stop = if (st + width < en) { st + width } else { en };
-                        k = findSub(s.slice(st, stop), sub);
-                        if (stop == en) {
-                            break;
-                        }
-                        width = width * 8;
-                    }
+                    k = findWindowed(s, sub, st, en);
                 } else {
                     k = rfind(s.slice(st, en), sub);
                 }
@@ -2844,8 +3250,30 @@ pub class TypeMethods : PyRuntime {
     # ------------------------------------------------------- str.format
 
     pub safe modifier func formatString(fmt: string, args: list[Value], kwargs: dict[string, Value]): string {
+        # A format of automatic fields with enough arguments: each field
+        # formatted as formatField would, without reading the format again.
+        let parts = fmtSimpleParts(fmt);
+        if (parts.len() > 0 and (parts.len() - 1) / 3 <= args.len()) {
+            var out: list[string] = [parts[0]];
+            var k = 0;
+            while (3 * k + 3 < parts.len()) {
+                let conv = parts[3 * k + 1];
+                var v = args[k];
+                if (conv == "r") {
+                    v = Value.VStr(s_ = this.pyRepr(v));
+                } else if (conv == "s") {
+                    v = Value.VStr(s_ = this.pyStr(v));
+                }
+                out.push(this.formatValue(v, parts[3 * k + 2]));
+                out.push(parts[3 * k + 3]);
+                k += 1;
+            }
+            let made = out.join("");
+            return made;
+        }
         var counter: list[int] = [0];
-        return this.formatWith(fmt, args, kwargs, Value.VNone, edits: counter);
+        let full = this.formatWith(fmt, args, kwargs, Value.VNone, edits: counter);
+        return full;
     }
 
     pub safe modifier func formatStringMap(fmt: string, mapping: Value): string {
@@ -3033,20 +3461,86 @@ pub class TypeMethods : PyRuntime {
     # ----------------------------------------------------------- sorting
 
     ## Stable merge sort of `xs` by key function (VNone for identity).
+    ## A stable sort of xs (by keyf of each, called once per item, when it
+    ## is not None), reversed when reverse is, keeping equal keys in their
+    ## order. Int keys and str keys are compared as such (sortOrderInts,
+    ## sortOrderStrs), others with lessThan.
     pub safe modifier func sortValues(xs: list[Value], keyf: Value, reverse: bool): list[Value] {
+        let order = this.sortOrder(xs, keyf, reverse);
+        if (order.len() == 0) {
+            return xs;
+        }
+        var out: list[Value] = [];
+        for (j in order) {
+            out.push(xs[j]);
+        }
+        return out;
+    }
+
+    ## sorted() of a list made for it (toList): a new list object, its
+    ## items pushed into the object's own field (a list made first would be
+    ## copied into it and dropped).
+    pub safe modifier func sortedList(xs: list[Value], keyf: Value, reverse: bool): Value {
+        let order = this.sortOrder(xs, keyf, reverse);
+        if (order.len() == 0) {
+            return this.mkList(xs);
+        }
+        var o = PyList(this.newId(), []);
+        let n = order.len();
+        var k = 0;
+        while (k < n) {
+            o.items.push(xs[order[k]]);
+            k += 1;
+        }
+        return Value.VList(o_ = o);
+    }
+
+    ## The positions of xs in sorted order, or none when xs is in order
+    ## already (or has fewer than two items): sortValues.
+    pub safe modifier func sortOrder(xs: list[Value], keyf: Value, reverse: bool): list[int] {
         let n = xs.len();
         var keys: list[Value] = [];
+        var keyed = false;
         match keyf {
-            VNone => { keys = xs; },
+            VNone => {},
             _ => {
                 for (x in xs) {
                     keys.push(this.callValue(keyf, [x], {}));
                 }
+                keyed = true;
             },
         }
         if (n < 2) {
-            return xs;
+            return [];
         }
+        let kind = if (keyed) { sortKeyKind(keys) } else { sortKeyKind(xs) };
+        if (kind == 1) {
+            let ik = if (keyed) { sortKeyInts(keys) } else { sortKeyInts(xs) };
+            # Keys already in order (non-decreasing; non-increasing for a
+            # reverse sort, which keeps equal keys in their order too): the
+            # items as they are.
+            if (intKeysInOrder(ik, reverse)) {
+                return [];
+            }
+            return sortOrderInts(ik, reverse);
+        }
+        if (kind == 2) {
+            let sk = if (keyed) { sortKeyStrs(keys) } else { sortKeyStrs(xs) };
+            if (strKeysInOrder(sk, reverse)) {
+                return [];
+            }
+            return sortOrderStrs(sk, reverse);
+        }
+        if (keyed) {
+            return this.sortOrderValues(keys, reverse);
+        }
+        return this.sortOrderValues(xs, reverse);
+    }
+
+    ## The positions of keys in the order of a stable sort by lessThan
+    ## (reversed: of the keys reversed, equal keys still in their order).
+    pub safe modifier func sortOrderValues(keys: list[Value], reverse: bool): list[int] {
+        let n = keys.len();
         var idx: list[int] = [];
         var tmp: list[int] = [];
         var i = 0;
@@ -3113,18 +3607,15 @@ pub class TypeMethods : PyRuntime {
             tmp = swap;
             width = width * 2;
         }
-        var out: list[Value] = [];
-        for (j in idx) {
-            out.push(xs[j]);
-        }
-        return out;
+        return idx;
     }
 
     # -------------------------------------------------------------- list
 
     pub safe modifier func listMethod(name: string, lst: PyList, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         var l = lst;
-        let chunk = this.dspListMethod.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspListMethod.contains_key(name)) { this.dspListMethod[name] } else { 1 };
         if (chunk == 2) {
             return this.listMethodC2(name, lst, sv, args, kwargs);
         }
@@ -3559,7 +4050,8 @@ pub class TypeMethods : PyRuntime {
 
     pub safe modifier func dictMethod(name: string, dd: PyDict, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         var d = dd;
-        let chunk = this.dspDictMethod.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspDictMethod.contains_key(name)) { this.dspDictMethod[name] } else { 1 };
         if (chunk == 2) {
             return this.dictMethodC2(name, dd, sv, args, kwargs);
         }
@@ -3751,7 +4243,8 @@ pub class TypeMethods : PyRuntime {
 
     pub safe modifier func setMethod(name: string, s: PySet, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         var d = s.d;
-        let chunk = this.dspSetMethod.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspSetMethod.contains_key(name)) { this.dspSetMethod[name] } else { 1 };
         if (chunk == 2) {
             return this.setMethodC2(name, s, sv, args, kwargs);
         }
@@ -3937,7 +4430,8 @@ pub class TypeMethods : PyRuntime {
             VBool(b) => Value.VInt(i_ = if (b) { 1 } else { 0 }),
             _ => sv,
         };
-        let chunk = this.dspIntMethod.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspIntMethod.contains_key(name)) { this.dspIntMethod[name] } else { 1 };
         if (chunk == 2) {
             return this.intMethodC2(name, sv, args, kwargs);
         }

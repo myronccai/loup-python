@@ -16,7 +16,11 @@ from values import (Value, vget, OK_PYWRAP, OK_SCOPED, VmStack, VmFrame, PyFrame
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
     BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
     GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE, BK_FRAME);
-from values import (PyTb, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner);
+from values import (PyTb, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner, IT_ENUM, IT_ZIP, IT_DONE, IT_DICT, IT_DICTREV, DI_ITEMS);
+from values import (fastMethodId, FN_LEN, FN_ABS, FN_ISINSTANCE, FN_MIN, FN_MAX, FN_ORD, FN_REPR, FN_GETATTR, FN_NEXT,
+    FN_HASH, FN_SUM, FN_INT, FN_STR, FN_FLOAT, FN_LIST, FN_TUPLE, FN_TYPE, FN_CHR,
+    FM_GET, FM_APPEND, FM_POP, FM_EXTEND, FM_ITEMS, FM_KEYS, FM_VALUES, FM_SETDEFAULT, FM_UPPER, FM_LOWER, FM_STRIP,
+    FM_LSTRIP, FM_RSTRIP, FM_STARTSWITH, FM_ENDSWITH, FM_SPLIT, FM_JOIN, FM_REPLACE, FM_FIND, FM_STRPRED, FM_ADD, FM_DISCARD);
 from ast import (Expr, Stmt, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
     ImportName, FuncDef, ClassDef, Module,
     UOP_NEG, UOP_POS, UOP_NOT, UOP_INVERT, CMP_EQ, CMP_NE, CMP_LT, CMP_LE, CMP_GT,
@@ -33,7 +37,8 @@ from astparse import (lexErrMsg, lexErrLine, sourceSyntaxError);
 from unparse import (unparseAnnotation);
 from runtime import (PyExc, Flow, excValue, excTb, STACK_CHECK_FRAMES);
 from builtins import (Builtins, latin1FromLoupBytes);
-from strutil import (strRepr, asciiRepr, asciiEscape, stripChars, intText, charOf, codeOf, nameIndex);
+from strutil import (asciiOnly, MAX_INT, strRepr, asciiRepr, asciiEscape, stripChars, intText, charOf, codeOf, nameIndex, lowerStr,
+    splitWhitespace, splitSep, findWindowed);
 from bytesutil import (decodeBytes, byteHex);
 from startup import (codingOf);
 from pylib import (libSource, libPackages);
@@ -167,8 +172,100 @@ func isAnnotateFd(fd: FuncDef): bool {
     }
 }
 
+## a op b for floats, as PyRuntime.floatOp has it, for +, -, * and / by a
+## nonzero number: the VM's BINARY_OP does these itself (op is OP_ADD to
+## OP_DIV). None, which no float operation gives, for any other.
+pub func floatArith(op: int, a: float, b: float): Value {
+    if (op == 1) {
+        return Value.VFloat(f_ = a + b);
+    }
+    if (op == 2) {
+        return Value.VFloat(f_ = a - b);
+    }
+    if (op == 3) {
+        return Value.VFloat(f_ = a * b);
+    }
+    if (op == 4 and b != 0.0) {
+        return Value.VFloat(f_ = a / b);
+    }
+    return Value.VNone;
+}
+
+## Whether every item is an int (not a bool or a subclass's) and their sum,
+## and each partial sum, fits in an int.
+pub func intsSumFit(items: list[Value]): bool {
+    var total = 0;
+    for (it in items) {
+        match it {
+            Value.VInt(n) => {
+                if ((n > 0 and total > MAX_INT - n) or (n < 0 and total < (0 - MAX_INT) - 1 - n)) {
+                    return false;
+                }
+                total += n;
+            },
+            _ => { return false; },
+        }
+    }
+    return true;
+}
+
+## The sum of items that intsSumFit accepts.
+## The position of the least (or, isMax, the greatest) of a list of ints,
+## the first of equal ones, as CPython's min_max keeps it; -1 for an empty
+## list or one holding anything else (a bool too), which the general call
+## takes.
+pub func intsExtremeAt(items: list[Value], isMax: bool): int {
+    let n = items.len();
+    var best = -1;
+    var bv = 0;
+    var k = 0;
+    while (k < n) {
+        match items[k] {
+            Value.VInt(v) => {
+                if (best < 0 or (isMax and v > bv) or (!isMax and v < bv)) {
+                    best = k;
+                    bv = v;
+                }
+            },
+            _ => { return -1; },
+        }
+        k += 1;
+    }
+    return best;
+}
+
+pub func intsSum(items: list[Value]): int {
+    var total = 0;
+    for (it in items) {
+        match it {
+            Value.VInt(n) => { total += n; },
+            _ => {},
+        }
+    }
+    return total;
+}
+
 ## Whether a syntax error is one CPython's parser reports at the end of the
 ## input, which PyCF_ALLOW_INCOMPLETE_INPUT turns into _IncompleteInputError.
+## sep.join(items) when every item is a str (None otherwise, for str.join's
+## general path): the VM's str.join of a list or a tuple
+## (Interp.vmStrFast). A function, not a method, so that a list field
+## passed to it is lent, not copied.
+func joinStrValues(sep: string, items: list[Value]): Option[string] {
+    var parts: list[string] = [];
+    let n = items.len();
+    var i = 0;
+    while (i < n) {
+        match items[i] {
+            Value.VStr(t) => { parts.push(t); },
+            _ => { return None; },
+        }
+        i += 1;
+    }
+    let joined = parts.join(sep);
+    return Some(joined);
+}
+
 func isIncompleteInput(msg: string, src: string): bool {
     if (msg.startsWith("expected an indented block")) {
         # Only a block header at the end: more lines may follow.
@@ -231,10 +328,6 @@ pub class Interp : Builtins implements GilClient {
     ## The keyword arguments of a call without any (never written: a `{}`
     ## at the call makes a dict each time).
     pub var noKwargs: dict[string, Value] = {};
-    ## The ints 0 to 1023 as values: the VM's arithmetic and loop steps take
-    ## a result in that range from here, a counted copy, and not a new
-    ## value, which is an allocation and later a free.
-    pub var smallInts: list[Value] = [];
     ## Where CALL_KW puts a call's keyword values and defaults in parameter
     ## order before they go back on the stack; empty between calls.
     pub var kwScratch: list[Value] = [];
@@ -1245,6 +1338,23 @@ pub class Interp : Builtins implements GilClient {
                     _ => {},
                 }
             },
+            VStr(s) => {
+                # A str of ASCII characters: the character at the byte.
+                match idx {
+                    VInt(i) => {
+                        let n = s.byteLength();
+                        if (n == s.len() and this.charVals.len() > 127) {
+                            if (i >= 0 and i < n) {
+                                return this.charVals[s.byteAt(i)];
+                            }
+                            if (i < 0 and i + n >= 0) {
+                                return this.charVals[s.byteAt(i + n)];
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+            },
             _ => {},
         }
         return this.getItemSlow(obj, idx);
@@ -1272,9 +1382,14 @@ pub class Interp : Builtins implements GilClient {
     }
 
     pub safe modifier override func hashKey(v: Value): string {
+        # (The int's key interpolated measured 99 ns against 111 for
+        # `"n" + intText(i) + ";"`; the str's 169 against 147.)
         match v {
             VStr(s) => { return "s" + str(s.len()) + ":" + s; },
-            VInt(i) => { return "n" + intText(i) + ";"; },
+            VInt(i) => {
+                let text = intText(i);
+                return i"n{$ text $};";
+            },
             _ => { return this.hashKeySlow(v); },
         }
     }
@@ -1374,6 +1489,11 @@ pub class Interp : Builtins implements GilClient {
         while (si < 1024) {
             this.smallInts.push(Value.VInt(i_ = si));
             si += 1;
+        }
+        var ci = 0;
+        while (ci < 256) {
+            this.charVals.push(Value.VStr(s_ = charOf(ci)));
+            ci += 1;
         }
         this.threadClient = Some(GilBox(this));
     }
@@ -1548,6 +1668,12 @@ pub class Interp : Builtins implements GilClient {
     ## the paused yield (throw). Returns the next yielded value, or None once
     ## the generator has finished (its return value is in retval).
     pub safe modifier func genResume(gv: Value, sent: Value, exc: Value, hasThrow: bool): Option[Value] {
+        return this.genResumeK(gv, sent, exc, hasThrow, None);
+    }
+
+    ## genResume for a caller that has an empty dict to lend the frame for
+    ## its calls (vmExec's okw).
+    pub safe modifier func genResumeK(gv: Value, sent: Value, exc: Value, hasThrow: bool, okw: Option[dict[string, Value]]): Option[Value] {
         let g = match gv {
             Value.VGen(x) => x,
             _ => {
@@ -1589,7 +1715,7 @@ pub class Interp : Builtins implements GilClient {
         try {
             match g.frame {
                 Some(fr) => {
-                    let v = this.vmExec(fr, g.vs, g, true, sent, exc, hasThrow);
+                    let v = this.vmExec(fr, g.vs, g, true, sent, exc, hasThrow, okw);
                     if (this.vmYielded) {
                         r = Some(v);
                     }
@@ -3871,10 +3997,13 @@ pub class Interp : Builtins implements GilClient {
                 return this.isInstanceOf(v, c);
             },
             Value.VTuple(tt) => {
-                for (x in tt.items) {
-                    if (this.excMatches(v, x)) {
+                let n = tt.items.len();
+                var k = 0;
+                while (k < n) {
+                    if (this.excMatches(v, tt.items[k])) {
                         return true;
                     }
+                    k += 1;
                 }
                 return false;
             },
@@ -10909,7 +11038,7 @@ pub class Interp : Builtins implements GilClient {
         this.curPos = 0;
         var result = Value.VNone;
         try {
-            result = this.vmExec(VmFrame(code, 0, 1, fs, pfn.globals, fv, this.handling.len(), 0), vs, this.vmNoGen, false, Value.VNone, Value.VNone, false);
+            result = this.vmExec(VmFrame(code, 0, 1, fs, pfn.globals, fv, this.handling.len(), 0), vs, this.vmNoGen, false, Value.VNone, Value.VNone, false, if (kwargs.len() == 0) { Some(kwargs) } else { None });
         } finally {
             let _ = this.vmRuns.pop();
             this.curPos = savedPos;
@@ -11162,7 +11291,8 @@ pub class Interp : Builtins implements GilClient {
         }
         var result = Value.VNone;
         try {
-            result = this.vmExec(VmFrame(code, 0, 1, fs, g, Value.VNone, this.handling.len(), 0), vs, this.vmNoGen, false, Value.VNone, Value.VNone, false);
+            let noKw: dict[string, Value] = {};
+            result = this.vmExec(VmFrame(code, 0, 1, fs, g, Value.VNone, this.handling.len(), 0), vs, this.vmNoGen, false, Value.VNone, Value.VNone, false, Some(noKw));
         } finally {
             let _ = this.vmRuns.pop();
             let _ = this.monBodies.pop();
@@ -11213,7 +11343,12 @@ pub class Interp : Builtins implements GilClient {
     ## run, because `match` tests its arms in order, and the rarer
     ## instructions are in vmMisc.
     @overflowWrapping
-    pub safe modifier func vmExec(entry: VmFrame, vs0: VmStack, gp0: PyGen, isGen: bool, sent: Value, thr: Value, hasThrow: bool): Value {
+    ## okw: an empty dict the frame's calls pass as "no keyword arguments",
+    ## when the caller has one to lend (a parameter or a local of its own).
+    ## Without it they pass this.noKwargs, which is copied for each call:
+    ## Loup lends a callee a local or a parameter, and copies a dict that
+    ## is a field or a module-level value (the callee might change it).
+    pub safe modifier func vmExec(entry: VmFrame, vs0: VmStack, gp0: PyGen, isGen: bool, sent: Value, thr: Value, hasThrow: bool, okw: Option[dict[string, Value]]): Value {
         let vs = vs0;
         var code = entry.code;
         var ip = entry.ip;
@@ -11286,73 +11421,84 @@ pub class Interp : Builtins implements GilClient {
                             # ints it performs all three, and a STORE_FAST
                             # after them, reading the operands where they are:
                             # copying a value onto the stack and dropping it
-                            # cost far more than the arithmetic. The
+                            # cost far more than the arithmetic. It goes on
+                            # through each further LOAD_FAST or LOAD_CONST of
+                            # an int and BINARY_OP (`i * 2 % 7`), so a
+                            # result in between is never made. The
                             # instructions stay in place, so anything else
                             # (other types, overflow, sys.monitoring's OPC_MON
                             # in place of one of them) runs them one by one,
-                            # this one as LOAD_FAST.
-                            var fused = false;
-                            let nop = code.ops[ip];
-                            if ((nop == 2 or nop == 1) and code.ops[ip + 2] == 4) {
-                                # (Each int is read in a match that changes
-                                # nothing: a match whose arm also writes the
-                                # stack takes a copy of what it matches.)
-                                var x = 0;
-                                var y = 0;
-                                var yInt = false;
-                                match vs.s[base + code.ops[ip - 1]] {
-                                    Value.VInt(xv) => { x = xv; yInt = true; },
-                                    _ => {},
-                                }
-                                if (yInt) {
-                                            yInt = false;
-                                            if (nop == 2) {
-                                                match code.consts[code.ops[ip + 1]] {
-                                                    Value.VInt(yc) => { y = yc; yInt = true; },
-                                                    _ => {},
-                                                }
-                                            } else {
-                                                match vs.s[base + code.ops[ip + 1]] {
-                                                    Value.VInt(yl) => { y = yl; yInt = true; },
-                                                    _ => {},
-                                                }
+                            # this one as LOAD_FAST, or from where the chain
+                            # stopped, with its result so far pushed.
+                            var x = 0;
+                            var xInt = false;
+                            # (Each int is read in a match that changes
+                            # nothing: a match whose arm also writes the
+                            # stack takes a copy of what it matches.)
+                            match vs.s[base + code.ops[ip - 1]] {
+                                Value.VInt(xv) => { x = xv; xInt = true; },
+                                _ => {},
+                            }
+                            var p = ip;
+                            var chain = xInt;
+                            while (chain) {
+                                chain = false;
+                                let nop = code.ops[p];
+                                if ((nop == 2 or nop == 1) and p + 3 < code.ops.len() and code.ops[p + 2] == 4) {
+                                    var y = 0;
+                                    var yInt = false;
+                                    if (nop == 2) {
+                                        match code.consts[code.ops[p + 1]] {
+                                            Value.VInt(yc) => { y = yc; yInt = true; },
+                                            _ => {},
+                                        }
+                                    } else {
+                                        match vs.s[base + code.ops[p + 1]] {
+                                            Value.VInt(yl) => { y = yl; yInt = true; },
+                                            _ => {},
+                                        }
+                                    }
+                                    if (yInt) {
+                                        let o = code.ops[p + 3] % BINOP_INPLACE;
+                                        var rv = 0;
+                                        var good = false;
+                                        if (o == 1) {
+                                            rv = x + y;
+                                            good = (x >= 0) != (y >= 0) or (rv >= 0) == (x >= 0);
+                                        } else if (o == 2) {
+                                            rv = x - y;
+                                            good = (x >= 0) == (y >= 0) or (rv >= 0) == (x >= 0);
+                                        } else if (o == 3) {
+                                            if (x > -2147483648 and x < 2147483648 and y > -2147483648 and y < 2147483648) {
+                                                rv = x * y;
+                                                good = true;
                                             }
-                                            if (yInt) {
-                                                let o = code.ops[ip + 3] % BINOP_INPLACE;
-                                                var rv = 0;
-                                                if (o == 1) {
-                                                    rv = x + y;
-                                                    fused = (x >= 0) != (y >= 0) or (rv >= 0) == (x >= 0);
-                                                } else if (o == 2) {
-                                                    rv = x - y;
-                                                    fused = (x >= 0) == (y >= 0) or (rv >= 0) == (x >= 0);
-                                                } else if (o == 3) {
-                                                    if (x > -2147483648 and x < 2147483648 and y > -2147483648 and y < 2147483648) {
-                                                        rv = x * y;
-                                                        fused = true;
-                                                    }
-                                                } else if (x >= 0 and y > 0) {
-                                                    if (o == 6) {
-                                                        rv = x % y;
-                                                        fused = true;
-                                                    } else if (o == 5) {
-                                                        rv = x / y;
-                                                        fused = true;
-                                                    }
-                                                }
-                                                if (fused) {
-                                                    if (code.ops[ip + 4] == 3) {
-                                                        vs.s[base + code.ops[ip + 5]] = if (rv >= 0 and rv < 1024) { this.smallInts[rv] } else { Value.VInt(i_ = rv) };
-                                                        ip += 6;
-                                                    } else {
-                                                        vs.s.push(if (rv >= 0 and rv < 1024) { this.smallInts[rv] } else { Value.VInt(i_ = rv) });
-                                                        ip += 4;
-                                                    }
-                                                }
+                                        } else if (x >= 0 and y > 0) {
+                                            if (o == 6) {
+                                                rv = x % y;
+                                                good = true;
+                                            } else if (o == 5) {
+                                                rv = x / y;
+                                                good = true;
                                             }
+                                        }
+                                        if (good) {
+                                            x = rv;
+                                            p += 4;
+                                            chain = true;
+                                        }
+                                    }
                                 }
                             }
-                            if (!fused) {
+                            if (p > ip) {
+                                if (code.ops[p] == 3) {
+                                    vs.s[base + code.ops[p + 1]] = if (x >= 0 and x < 1024) { this.smallInts[x] } else { Value.VInt(i_ = x) };
+                                    ip = p + 2;
+                                } else {
+                                    vs.s.push(if (x >= 0 and x < 1024) { this.smallInts[x] } else { Value.VInt(i_ = x) });
+                                    ip = p;
+                                }
+                            } else {
                                 vs.s.push(vs.s[base + code.ops[ip - 1]]);
                             }
                             0
@@ -11409,7 +11555,7 @@ pub class Interp : Builtins implements GilClient {
                                                     if (code.ops[ip + 4] == 7) {
                                                         ip = if (t) { ip + 6 } else { code.ops[ip + 5] };
                                                     } else {
-                                                        vs.s.push(Value.VBool(b_ = t));
+                                                        vs.s.push(if (t) { this.vTrue } else { this.vFalse });
                                                         ip += 4;
                                                     }
                                                 }
@@ -11485,6 +11631,35 @@ pub class Interp : Builtins implements GilClient {
                                                     r = if ((x / y) >= 0 and (x / y) < 1024) { this.smallInts[(x / y)] } else { Value.VInt(i_ = (x / y)) };
                                                     fast = true;
                                                 }
+                                            }
+                                        },
+                                        Value.VFloat(fy) => {
+                                            r = floatArith(bop % BINOP_INPLACE, x as float, fy);
+                                            match r {
+                                                Value.VNone => {},
+                                                _ => { fast = true; },
+                                            }
+                                        },
+                                        _ => {},
+                                    }
+                                },
+                                # A float with a float or an int: +, -, * and
+                                # / by a nonzero number (floatArith); the rest
+                                # as binop has them.
+                                Value.VFloat(fx) => {
+                                    match b {
+                                        Value.VFloat(fy) => {
+                                            r = floatArith(bop % BINOP_INPLACE, fx, fy);
+                                            match r {
+                                                Value.VNone => {},
+                                                _ => { fast = true; },
+                                            }
+                                        },
+                                        Value.VInt(iy) => {
+                                            r = floatArith(bop % BINOP_INPLACE, fx, iy as float);
+                                            match r {
+                                                Value.VNone => {},
+                                                _ => { fast = true; },
                                             }
                                         },
                                         _ => {},
@@ -11615,7 +11790,7 @@ pub class Interp : Builtins implements GilClient {
                                     ip = code.ops[ip - 1];
                                 }
                             } else {
-                                vs.s.push(Value.VBool(b_ = t));
+                                vs.s.push(if (t) { this.vTrue } else { this.vFalse });
                             }
                             0
                         },
@@ -11772,7 +11947,22 @@ pub class Interp : Builtins implements GilClient {
                                         Value.VGen(gi) => { isGenIt = gi.kind == GK_GEN; },
                                         _ => {},
                                     }
-                                    let nx = if (isGenIt) { this.genResume(itv, Value.VNone, Value.VNone, false) } else { this.iterNext(itv) };
+                                    # `for a, b in enumerate(...)` or a zip()
+                                    # of two: the pair goes on the stack as
+                                    # UNPACK_SEQUENCE would leave it, which is
+                                    # skipped (vmForPair).
+                                    var paired = -1;
+                                    if (!isGenIt and this.vmInline and code.ops[ip] == 85 and code.ops[ip + 1] == 2) {
+                                        paired = this.vmForPair(itv, vs);
+                                    }
+                                    if (paired == 1) {
+                                        ip += 2;
+                                    } else if (paired == 0) {
+                                        let _ = vs.s.pop();
+                                        let _ = vs.s.pop();
+                                        ip = code.ops[ip - 1];
+                                    } else {
+                                    let nx = if (isGenIt) { this.genResumeK(itv, Value.VNone, Value.VNone, false, okw) } else { this.iterNext(itv) };
                                     match nx {
                                         Some(x) => { vs.s.push(x); },
                                         None => {
@@ -11783,6 +11973,7 @@ pub class Interp : Builtins implements GilClient {
                                             let _ = vs.s.pop();
                                             ip = code.ops[ip - 1];
                                         },
+                                    }
                                     }
                             }
                             0
@@ -11909,14 +12100,21 @@ pub class Interp : Builtins implements GilClient {
                                     }
                                 },
                                 None => {
-                                    # (dict.get and list.append, the commonest
-                                    # calls of builtin methods, skip the
-                                    # argument list: vmMethodFast.)
+                                    # (The commonest methods of str, list and
+                                    # dict skip the argument list and the
+                                    # lookup by name: vmMethodFast.)
                                     this.curLine = code.lines[ip - 2];
-                                    if (margc == 0 or margc > 2 or this.monOn != 0 or !this.vmMethodFast(code.names[a2 / 256], margc, vs)) {
+                                    if (margc > 2 or this.monOn != 0 or !this.vmMethodFast(code, a2 / 256, margc, vs)) {
                                         let cargs = this.vmPopN(edits: vs.s, margc);
                                         let obj = vs.s.pop();
-                                        vs.s.push(if (this.monOn == 0) { this.callMethod(obj, code.names[a2 / 256], cargs, this.noKwargs) } else { this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, code.names[a2 / 256], cargs, {}) });
+                                        if (this.monOn != 0) {
+                                            vs.s.push(this.monCallMethod(code, vs.s[base - 1], ip - 2, obj, code.names[a2 / 256], cargs, {}));
+                                        } else {
+                                            match okw {
+                                                Some(kd) => { vs.s.push(this.callMethod(obj, code.names[a2 / 256], cargs, kd)); },
+                                                None => { vs.s.push(this.callMethod(obj, code.names[a2 / 256], cargs, this.noKwargs)); },
+                                            }
+                                        }
                                     }
                                 },
                             }
@@ -11935,15 +12133,27 @@ pub class Interp : Builtins implements GilClient {
                             # AttributeError).
                             # how: 0 the instance's own attribute answers
                             # when it has one, 1 a getter is in place, 2 the
-                            # general lookup, 3 ask vmPropGetter which.
+                            # general lookup, 3 ask vmPropGetter which, 5 a
+                            # class attribute is in place (vmClassAttrFast).
                             var how = 2;
+                            var classHit: Option[Value] = None;
                             match vs.s[vs.s.len() - 1] {
                                 Value.VInst(o) => {
                                     if (!o.cls.customGA) {
                                         how = if (o.cls.hasProp) { 3 } else { 0 };
                                     }
                                 },
+                                Value.VClass(c) => {
+                                    classHit = this.vmClassAttrFast(c, code.names[code.ops[ip - 1]]);
+                                },
                                 _ => {},
+                            }
+                            match classHit {
+                                Some(cv) => {
+                                    vs.s[vs.s.len() - 1] = cv;
+                                    how = 5;
+                                },
+                                None => {},
                             }
                             if (how == 3) {
                                 how = this.vmPropGetter(code.names[code.ops[ip - 1]], vs);
@@ -11951,7 +12161,7 @@ pub class Interp : Builtins implements GilClient {
                             var asCall = 0;
                             if (how == 1) {
                                 asCall = 2;
-                            } else {
+                            } else if (how != 5) {
                                 var own: Option[Value] = None;
                                 if (how == 0) {
                                     match vs.s[vs.s.len() - 1] {
@@ -12091,11 +12301,15 @@ pub class Interp : Builtins implements GilClient {
                             0
                         },
                         21 => {
-                            # STORE_ATTR: stack is value, object
+                            # STORE_ATTR: stack is value, object. An
+                            # instance's plain store goes straight into its
+                            # attributes (vmSetAttrFast).
                             let o = vs.s.pop();
                             let v = vs.s.pop();
-                            this.curLine = code.lines[ip - 2];
-                            this.setAttr(o, code.names[code.ops[ip - 1]], v);
+                            if (!this.vmSetAttrFast(o, code.names[code.ops[ip - 1]], v)) {
+                                this.curLine = code.lines[ip - 2];
+                                this.setAttr(o, code.names[code.ops[ip - 1]], v);
+                            }
                             0
                         },
                         22 => {
@@ -12159,6 +12373,34 @@ pub class Interp : Builtins implements GilClient {
                             }
                             0
                         },
+                        53 => {
+                            # SET_ADD (a key's __hash__ may raise: the line
+                            # is set first).
+                            let ln = code.lines[ip - 2];
+                            if (ln >= 0) {
+                                this.curLine = ln;
+                            }
+                            let v = vs.s.pop();
+                            match vs.s[vs.s.len() - code.ops[ip - 1]] {
+                                Value.VSet(st) => { this.setAdd(edits: st.d, v); },
+                                _ => {},
+                            }
+                            0
+                        },
+                        59 => {
+                            # MAP_ADD (as SET_ADD).
+                            let ln = code.lines[ip - 2];
+                            if (ln >= 0) {
+                                this.curLine = ln;
+                            }
+                            let v = vs.s.pop();
+                            let k = vs.s.pop();
+                            match vs.s[vs.s.len() - code.ops[ip - 1]] {
+                                Value.VDict(d) => { this.dictSet(edits: d, k, v); },
+                                _ => {},
+                            }
+                            0
+                        },
                         27 => {
                             # COPY
                             vs.s.push(vs.s[vs.s.len() - code.ops[ip - 1]]);
@@ -12177,12 +12419,17 @@ pub class Interp : Builtins implements GilClient {
                             # UNPACK_SEQUENCE: the first item ends on top
                             let v = vs.s.pop();
                             let n = code.ops[ip - 1];
-                            var items: list[Value] = [];
                             var done = false;
                             match v {
                                 Value.VTuple(t) => {
+                                    # An exact tuple's items go on as they
+                                    # are, without a copy of its list.
                                     if (t.items.len() == n) {
-                                        items = t.items;
+                                        var k = n - 1;
+                                        while (k >= 0) {
+                                            vs.s.push(t.items[k]);
+                                            k -= 1;
+                                        }
                                         done = true;
                                     }
                                 },
@@ -12190,12 +12437,12 @@ pub class Interp : Builtins implements GilClient {
                             }
                             if (!done) {
                                 this.curLine = code.lines[ip - 2];
-                                items = this.unpackItems(v, n, -1);
-                            }
-                            var j = n - 1;
-                            while (j >= 0) {
-                                vs.s.push(items[j]);
-                                j -= 1;
+                                let items = this.unpackItems(v, n, -1);
+                                var j = n - 1;
+                                while (j >= 0) {
+                                    vs.s.push(items[j]);
+                                    j -= 1;
+                                }
                             }
                             0
                         },
@@ -12203,7 +12450,7 @@ pub class Interp : Builtins implements GilClient {
                             # UNARY_NOT
                             let v = vs.s.pop();
                             this.curLine = code.lines[ip - 2];
-                            vs.s.push(Value.VBool(b_ = !this.truthy(v)));
+                            vs.s.push(if (this.truthy(v)) { this.vFalse } else { this.vTrue });
                             0
                         },
                         28 => {
@@ -12228,12 +12475,14 @@ pub class Interp : Builtins implements GilClient {
                         },
                         25 => {
                             # BUILD_LIST
-                            vs.s.push(this.mkList(this.vmPopN(edits: vs.s, code.ops[ip - 1])));
+                            let built = this.vmPopList(edits: vs.s, code.ops[ip - 1]);
+                            vs.s.push(built);
                             0
                         },
                         26 => {
                             # BUILD_TUPLE
-                            vs.s.push(this.mkTuple(this.vmPopN(edits: vs.s, code.ops[ip - 1])));
+                            let built = this.vmPopTuple(edits: vs.s, code.ops[ip - 1]);
+                            vs.s.push(built);
                             0
                         },
                         24 => {
@@ -12287,6 +12536,40 @@ pub class Interp : Builtins implements GilClient {
                             }
                             asCall
                         },
+                        60 => {
+                            # LIST_EXTEND: an exact tuple or list into a
+                            # list (a call's *args, a display's *x) here;
+                            # anything else checked and iterated in vmMisc.
+                            if (!this.vmExtendFast(code.ops[ip - 1], vs)) {
+                                ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
+                            }
+                            0
+                        },
+                        82 => {
+                            # FORMAT_VALUE with no spec or conversion: a str
+                            # stays, an int becomes its text (vmFormatPlain).
+                            if (code.ops[ip - 1] != 0 or !this.vmFormatPlain(vs)) {
+                                ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
+                            }
+                            0
+                        },
+                        83 => {
+                            # BUILD_STRING of strs (what FORMAT_VALUE left).
+                            if (!this.vmBuildStringFast(code.ops[ip - 1], vs)) {
+                                ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
+                            }
+                            0
+                        },
+                        75 => {
+                            # CALL_EX: with no keyword arguments (None for
+                            # the keyword dict), the call of `f(*args)` is a
+                            # CALL of the list's items (vmExArrange).
+                            let asCall = if (this.vmInline) { this.vmExArrange(vs) } else { 0 };
+                            if (asCall == 0) {
+                                ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
+                            }
+                            asCall
+                        },
                         _ => {
                             ip = this.vmMisc(op, code.ops[ip - 1], code, ip, base, fs, g, vs);
                             0
@@ -12310,9 +12593,16 @@ pub class Interp : Builtins implements GilClient {
                             # saved frame keeps the instance, which
                             # RETURN_VALUE leaves as the call's value.
                             var isCtor = false;
+                            # A builtin function the VM calls itself (len,
+                            # abs, isinstance, ...): its FN_* number.
+                            var fid = 0;
                             match vs.s[fpos] {
                                 Value.VFunc(p0) => { callee0 = Some(p0); },
-                                Value.VClass(kc) => { isCtor = kc.ctorPlain[0] == 1 and this.vmInline; },
+                                Value.VClass(kc) => {
+                                    isCtor = kc.ctorPlain[0] == 1 and this.vmInline;
+                                    fid = kc.fid;
+                                },
+                                Value.VBuiltin(fb) => { fid = fb.fid; },
                                 _ => {},
                             }
                             if (isCtor) {
@@ -12361,7 +12651,49 @@ pub class Interp : Builtins implements GilClient {
                                             }
                                         }
                                     }
-                                    if (ci > 0 and pfn.simple and np == given and this.vmInline) {
+                                    # A function with *args, keyword-only
+                                    # parameters or **kwargs: vmBindFast binds
+                                    # the arguments into its parameters on the
+                                    # stack. When it cannot (an error to
+                                    # report), the arguments go back and the
+                                    # general call reports it. A constructor's
+                                    # __init__ needs self as its first
+                                    # parameter, where the instance stays. A
+                                    # function made by types.FunctionType is
+                                    # not simple whatever its parameters, and
+                                    # has a code override: it stays off the VM
+                                    # (its globals may be any mapping).
+                                    var bindNS = false;
+                                    var ownCode = false;
+                                    match pfn.codeOverride {
+                                        Value.VNone => { ownCode = true; },
+                                        _ => {},
+                                    }
+                                    if (ci > 0 and !pfn.simple and ownCode and this.vmInline and !this.vmCodes[ci - 1].isGen) {
+                                        var selfFirst = !isCtor;
+                                        if (isCtor and np > 0) {
+                                            match pfn.fd.params[0] {
+                                                Param.P(_, _, k0) => { selfFirst = k0 == PARAM_NORMAL; },
+                                            }
+                                        }
+                                        if (selfFirst) {
+                                            let cargs = this.vmPopN(edits: vs.s, argc);
+                                            var bound = false;
+                                            match okw {
+                                                Some(kd) => { bound = this.vmBindFast(pfn, vs, cargs, kd); },
+                                                None => { bound = this.vmBindFast(pfn, vs, cargs, this.noKwargs); },
+                                            }
+                                            if (bound) {
+                                                given = np;
+                                                bindNS = true;
+                                            } else {
+                                                for (a in cargs) {
+                                                    vs.s.push(a);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (ci > 0 and (pfn.simple or bindNS) and np == given and this.vmInline) {
                                         let callee = this.vmCodes[ci - 1];
                                         if (!callee.isGen) {
                                             budget -= 1;
@@ -12420,25 +12752,25 @@ pub class Interp : Builtins implements GilClient {
                                 },
                                 None => {},
                             }
-                            if (!inlined and argc == 1 and this.vmInline) {
-                                # len(x): no argument list is made.
-                                var isLen = false;
-                                match vs.s[fpos] {
-                                    Value.VBuiltin(b) => { isLen = b.ownerKind == 0 and b.name == "len"; },
-                                    _ => {},
-                                }
-                                if (isLen) {
-                                    this.curLine = code.lines[ip - 2];
-                                    let lv = vs.s.pop();
-                                    vs.s[fpos] = Value.VInt(i_ = this.length(lv));
-                                    inlined = true;
-                                }
+                            if (!inlined and fid != 0 and this.vmInline) {
+                                # (No argument list is made: vmBuiltinFast
+                                # reads the arguments on the stack.)
+                                this.curLine = code.lines[ip - 2];
+                                inlined = this.vmBuiltinFast(fid, argc, fpos, vs);
                             }
                             if (!inlined) {
                                 let cargs = this.vmPopN(edits: vs.s, argc);
                                 let fv = vs.s.pop();
                                 this.curLine = code.lines[ip - 2];
-                                let rv = if (this.monOn == 0) { this.callValue(fv, cargs, this.noKwargs) } else { this.monCallRest(code, vs.s[base - 1], ip - 2, fv, cargs, {}) };
+                                var rv = Value.VNone;
+                                if (this.monOn != 0) {
+                                    rv = this.monCallRest(code, vs.s[base - 1], ip - 2, fv, cargs, {});
+                                } else {
+                                    match okw {
+                                        Some(kd) => { rv = this.callValue(fv, cargs, kd); },
+                                        None => { rv = this.callValue(fv, cargs, this.noKwargs); },
+                                    }
+                                }
                                 if (isCtor) {
                                     match rv {
                                         Value.VNone => {},
@@ -12600,6 +12932,42 @@ pub class Interp : Builtins implements GilClient {
             j += 1;
         }
         return out;
+    }
+
+    ## vmPopN as a new list object (BUILD_LIST): the values are pushed into
+    ## the object's own field, where a list made first would be copied into
+    ## it and then dropped.
+    pub safe modifier func vmPopList(edits stack: list[Value], n: int): Value {
+        var o = PyList(this.newId(), []);
+        var j = stack.len() - n;
+        let end = stack.len();
+        while (j < end) {
+            o.items.push(stack[j]);
+            j += 1;
+        }
+        j = 0;
+        while (j < n) {
+            let _ = stack.pop();
+            j += 1;
+        }
+        return Value.VList(o_ = o);
+    }
+
+    ## vmPopList for a tuple (BUILD_TUPLE).
+    pub safe modifier func vmPopTuple(edits stack: list[Value], n: int): Value {
+        var o = PyTuple(this.newId(), []);
+        var j = stack.len() - n;
+        let end = stack.len();
+        while (j < end) {
+            o.items.push(stack[j]);
+            j += 1;
+        }
+        j = 0;
+        while (j < n) {
+            let _ = stack.pop();
+            j += 1;
+        }
+        return Value.VTuple(o_ = o);
     }
 
     ## The items of a list value (the VM's argument lists).
@@ -12858,52 +13226,666 @@ pub class Interp : Builtins implements GilClient {
         return this.makeSuper(Value.VClass(o_ = owner), first);
     }
 
-    ## For CALL_METHOD with one or two arguments: dict.get and list.append
-    ## on a dict and a list themselves, done with the arguments where they
-    ## are (no argument list, no search for the method by name). Returns
-    ## false, the stack as it was, for anything else.
-    pub safe modifier func vmMethodFast(name: string, margc: int, vs0: VmStack): bool {
-        let vs = vs0;
-        let rpos = vs.s.len() - margc - 1;
-        var kind = 0;
-        match vs.s[rpos] {
-            Value.VDict(d) => {
-                if (!d.frozen and !d.isSet and name == "get") {
-                    kind = 1;
+    ## STORE_ATTR on an instance whose stores go the generic way
+    ## (PyRuntime.storesArePlain), done here when genericSetAttr would only
+    ## put the value in the instance's attributes: for a __slots__ member
+    ## of the name (slotMemberFor: its setter's own step), or for a name no
+    ## class attribute takes first (PyClass.shadow), not __class__ or
+    ## __dict__, on an instance with a __dict__ that has no __dict__ object
+    ## of its own yet (PyInstance.pyd) and no builtin payload (ext). False,
+    ## nothing done, otherwise.
+    pub safe modifier func vmSetAttrFast(obj: Value, name: string, v: Value): bool {
+        match obj {
+            Value.VInst(o) => {
+                if (!this.storesArePlain(o.cls)) {
+                    return false;
                 }
+                if (o.cls.hasProp and o.cls.shadow.contains(name)) {
+                    if (!this.slotMemberFor(o.cls, name)) {
+                        return false;
+                    }
+                    o.setAttr(name, v);
+                    return true;
+                }
+                if (name == "__class__" or name == "__dict__") {
+                    return false;
+                }
+                if (o.ext.is_some() or o.pyd.is_some() or !this.instancesHaveDict(o.cls)) {
+                    return false;
+                }
+                o.setAttr(name, v);
+                return true;
             },
-            Value.VList(_) => {
-                if (margc == 1 and name == "append") {
-                    kind = 2;
+            _ => {},
+        }
+        return false;
+    }
+
+    ## LIST_EXTEND (argument as vmMisc reads it) of a tuple or list, not a
+    ## subclass's instance (a VInst, whose __iter__ may differ), into a
+    ## list: pushes the items onto it and pops the value. False, the stack
+    ## as it was, for any other value or target.
+    ## LOAD_ATTR on a class made by a class statement whose metaclass is
+    ## type, of a name not starting with "__" (type's own data descriptors
+    ## all do): a class attribute that is no descriptor (a number, str,
+    ## bytes, container, function or class) is what type.__getattribute__
+    ## gives, as it is. None for anything else, left to getAttr.
+    pub safe modifier func vmClassAttrFast(c: PyClass, name: string): Option[Value] {
+        if (c.kind != BK_USER or c.meta.is_some() or name.startsWith("__")) {
+            return None;
+        }
+        match this.classLookup(c, name) {
+            Some(v) => {
+                var plain = false;
+                match v {
+                    Value.VInt(_) => { plain = true; },
+                    Value.VBool(_) => { plain = true; },
+                    Value.VFloat(_) => { plain = true; },
+                    Value.VStr(_) => { plain = true; },
+                    Value.VBytes(_) => { plain = true; },
+                    Value.VNone => { plain = true; },
+                    Value.VTuple(_) => { plain = true; },
+                    Value.VList(_) => { plain = true; },
+                    Value.VDict(_) => { plain = true; },
+                    Value.VFunc(_) => { plain = true; },
+                    Value.VClass(_) => { plain = true; },
+                    _ => {},
+                }
+                if (plain) {
+                    return Some(v);
+                }
+                return None;
+            },
+            None => { return None; },
+        }
+    }
+
+    ## FOR_ITER followed by UNPACK_SEQUENCE 2 over enumerate(), a zip() of
+    ## two iterables or dict.items(): the pair's items pushed as the
+    ## unpacking would leave them (the first on top), without the tuple
+    ## iterNextSlow would make.
+    ## 1 when it pushed them, 0 when the iterator is done (as iterNextSlow
+    ## ends it, zip's strict check included), -1 for any other iterator or
+    ## an enumerate count past sys.maxsize: nothing done, for iterNext.
+    pub safe modifier func vmForPair(itv: Value, vs0: VmStack): int {
+        let vs = vs0;
+        match itv {
+            Value.VIter(it) => {
+                if (it.kind == IT_ENUM) {
+                    let n = it.pos;
+                    if (n == MAX_INT) {
+                        return -1;
+                    }
+                    match this.iterNext(it.subs[0]) {
+                        Some(v) => {
+                            it.setPos(n + 1);
+                            vs.s.push(v);
+                            vs.s.push(if (n >= 0 and n < 1024) { this.smallInts[n] } else { Value.VInt(i_ = n) });
+                            return 1;
+                        },
+                        None => { return 0; },
+                    }
+                }
+                if ((it.kind == IT_DICT or it.kind == IT_DICTREV) and it.step == DI_ITEMS) {
+                    # dict.items(): the key and value from their slot.
+                    let slot = this.dictIterAdvance(it);
+                    if (slot < 0) {
+                        return 0;
+                    }
+                    match it.srcDict {
+                        Some(d) => {
+                            vs.s.push(d.vals[slot]);
+                            vs.s.push(d.keys[slot]);
+                            return 1;
+                        },
+                        None => { return 0; },
+                    }
+                }
+                if (it.kind == IT_ZIP and it.subs.len() == 2) {
+                    match this.iterNext(it.subs[0]) {
+                        Some(a) => {
+                            match this.iterNext(it.subs[1]) {
+                                Some(b) => {
+                                    vs.s.push(b);
+                                    vs.s.push(a);
+                                    return 1;
+                                },
+                                None => {
+                                    it.setKind(IT_DONE);
+                                    match it.fnv {
+                                        Value.VBool(_) => { this.zipStrictCheck(it.subs, 1); },
+                                        _ => {},
+                                    }
+                                    return 0;
+                                },
+                            }
+                        },
+                        None => {
+                            it.setKind(IT_DONE);
+                            match it.fnv {
+                                Value.VBool(_) => { this.zipStrictCheck(it.subs, 0); },
+                                _ => {},
+                            }
+                            return 0;
+                        },
+                    }
                 }
             },
             _ => {},
         }
-        if (kind == 0) {
+        return -1;
+    }
+
+    ## FORMAT_VALUE with no spec or conversion of a str or an int, which is
+    ## what formatValue makes of them with no spec: the str as it is, the
+    ## int's text. False for any other value, left to vmMisc.
+    pub safe modifier func vmFormatPlain(vs0: VmStack): bool {
+        let vs = vs0;
+        let n = vs.s.len();
+        var done = false;
+        var text = "";
+        var isInt = false;
+        match vs.s[n - 1] {
+            Value.VStr(_) => { done = true; },
+            Value.VInt(i) => {
+                text = intText(i);
+                isInt = true;
+                done = true;
+            },
+            _ => {},
+        }
+        if (isInt) {
+            vs.s[n - 1] = Value.VStr(s_ = text);
+        }
+        return done;
+    }
+
+    ## BUILD_STRING when its arg values are all strs: joined in place of
+    ## them. False, with the stack as it was, when any is not.
+    pub safe modifier func vmBuildStringFast(arg: int, vs0: VmStack): bool {
+        let vs = vs0;
+        let n = vs.s.len();
+        if (arg == 1) {
+            # One part, already the str it makes.
+            match vs.s[n - 1] {
+                Value.VStr(_) => { return true; },
+                _ => { return false; },
+            }
+        }
+        var out: list[string] = [];
+        var j = n - arg;
+        while (j < n) {
+            match vs.s[j] {
+                Value.VStr(s) => { out.push(s); },
+                _ => { return false; },
+            }
+            j += 1;
+        }
+        j = 0;
+        while (j < arg) {
+            let _ = vs.s.pop();
+            j += 1;
+        }
+        vs.s.push(Value.VStr(s_ = out.join("")));
+        return true;
+    }
+
+    pub safe modifier func vmExtendFast(arg: int, vs0: VmStack): bool {
+        let vs = vs0;
+        let n = vs.s.len();
+        let target = vs.s[n - 1 - arg / 2];
+        let v = vs.s[n - 1];
+        var done = false;
+        match target {
+            Value.VList(l) => {
+                match v {
+                    Value.VTuple(t) => {
+                        let m = t.items.len();
+                        var i = 0;
+                        while (i < m) {
+                            l.push(t.items[i]);
+                            i += 1;
+                        }
+                        done = true;
+                    },
+                    Value.VList(src) => {
+                        let m = src.items.len();
+                        var i = 0;
+                        while (i < m) {
+                            l.push(src.items[i]);
+                            i += 1;
+                        }
+                        done = true;
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        if (done) {
+            let _ = vs.s.pop();
+        }
+        return done;
+    }
+
+    ## For CALL_EX whose keyword dict is None (cArgsEx: the call has no
+    ## keyword arguments): replaces the argument list on the stack with its
+    ## items, where CALL finds its arguments, and returns their count plus
+    ## one. Returns 0, the stack as it was, when there is a keyword dict.
+    pub safe modifier func vmExArrange(vs0: VmStack): int {
+        let vs = vs0;
+        var plain = false;
+        match vs.s[vs.s.len() - 1] {
+            Value.VNone => {
+                match vs.s[vs.s.len() - 2] {
+                    Value.VList(_) => { plain = true; },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        if (!plain) {
+            return 0;
+        }
+        let _ = vs.s.pop();
+        let al = vs.s.pop();
+        var n = 0;
+        match al {
+            Value.VList(l) => {
+                n = l.items.len();
+                var i = 0;
+                while (i < n) {
+                    vs.s.push(l.items[i]);
+                    i += 1;
+                }
+            },
+            _ => {},
+        }
+        let asCall = n + 1;
+        return asCall;
+    }
+
+    ## sum(x) or a call of a builtin type with one argument (FN_SUM to
+    ## FN_TUPLE) for an argument whose conversion runs no Python code: an
+    ## int, bool, float or str to int (int(s) in base 10) or float, a value
+    ## of a builtin type to str, a list or tuple to list or tuple, and the
+    ## sum of a list or tuple of ints with no overflow (a float in it would
+    ## be summed with compensation, as CPython does). None for anything
+    ## else, which the general call takes, nothing done.
+    pub safe modifier func vmConvertFast(fid: int, x: Value): Option[Value] {
+        if (fid == FN_INT) {
+            match x {
+                Value.VInt(_) => { return Some(x); },
+                Value.VBig(_) => { return Some(x); },
+                Value.VBool(b) => { return Some(this.smallInts[if (b) { 1 } else { 0 }]); },
+                Value.VFloat(f) => { return Some(this.floatToIntValue(f, x)); },
+                Value.VStr(s) => { return Some(this.parseIntStr(s, 10)); },
+                _ => {},
+            }
+        } else if (fid == FN_FLOAT) {
+            match x {
+                Value.VFloat(_) => { return Some(x); },
+                Value.VInt(_) => { return Some(this.floatCtor(x)); },
+                Value.VBool(_) => { return Some(this.floatCtor(x)); },
+                Value.VBig(_) => { return Some(this.floatCtor(x)); },
+                Value.VStr(_) => { return Some(this.floatCtor(x)); },
+                _ => {},
+            }
+        } else if (fid == FN_STR) {
+            match x {
+                Value.VStr(_) => { return Some(x); },
+                Value.VInt(_) => { return Some(Value.VStr(s_ = this.pyStr(x))); },
+                Value.VBool(_) => { return Some(Value.VStr(s_ = this.pyStr(x))); },
+                Value.VFloat(_) => { return Some(Value.VStr(s_ = this.pyStr(x))); },
+                Value.VNone => { return Some(Value.VStr(s_ = this.pyStr(x))); },
+                _ => {},
+            }
+        } else if (fid == FN_LIST) {
+            match x {
+                # (The object's constructor copies the list it is given, in
+                # one piece: slice(0) would push item by item, and a local
+                # copy would be one more copy to drop.)
+                Value.VList(l) => { return Some(this.mkList(l.items)); },
+                Value.VTuple(t) => { return Some(this.mkList(t.items)); },
+                _ => {},
+            }
+        } else if (fid == FN_TUPLE) {
+            match x {
+                Value.VTuple(_) => { return Some(x); },
+                Value.VList(l) => { return Some(this.mkTuple(l.items)); },
+                _ => {},
+            }
+        } else if (fid == FN_SUM) {
+            # (The items are read where they are: a free function is lent
+            # the list, a local copies it.)
+            var total = 0;
+            match x {
+                Value.VList(l) => {
+                    if (!intsSumFit(l.items)) {
+                        return None;
+                    }
+                    total = intsSum(l.items);
+                },
+                Value.VTuple(t) => {
+                    if (!intsSumFit(t.items)) {
+                        return None;
+                    }
+                    total = intsSum(t.items);
+                },
+                _ => { return None; },
+            }
+            let made = if (total >= 0 and total < 1024) { this.smallInts[total] } else { Value.VInt(i_ = total) };
+            return Some(made);
+        }
+        return None;
+    }
+
+    ## For CALL of a builtin function the VM calls itself (PyBuiltin.fid,
+    ## FN_*) at fpos with argc arguments above it, read where they are (no
+    ## argument list, no search by name): puts the result in the
+    ## function's place, pops the arguments and returns true. Returns
+    ## false, the stack as it was, for a call left to callBuiltinNamed (an
+    ## other number of arguments, arguments not taken here); that is
+    ## decided before anything that can run Python code.
+    pub safe modifier func vmBuiltinFast(fid: int, argc: int, fpos: int, vs0: VmStack): bool {
+        let vs = vs0;
+        var r = Value.VNone;
+        var done = false;
+        if (argc == 1) {
+            if (fid == FN_LEN) {
+                let n = this.length(vs.s[fpos + 1]);
+                r = if (n < 1024) { this.smallInts[n] } else { Value.VInt(i_ = n) };
+                done = true;
+            } else if (fid == FN_ABS) {
+                r = this.absValue(vs.s[fpos + 1]);
+                done = true;
+            } else if (fid == FN_REPR) {
+                r = Value.VStr(s_ = this.pyRepr(vs.s[fpos + 1]));
+                done = true;
+            } else if (fid == FN_ORD) {
+                var code = -1;
+                match vs.s[fpos + 1] {
+                    Value.VStr(s) => {
+                        if (s.len() == 1) {
+                            code = codeOf(s);
+                        }
+                    },
+                    _ => {},
+                }
+                if (code >= 0) {
+                    r = if (code < 1024) { this.smallInts[code] } else { Value.VInt(i_ = code) };
+                    done = true;
+                }
+            } else if (fid == FN_CHR) {
+                match vs.s[fpos + 1] {
+                    Value.VInt(n) => {
+                        if (n >= 0 and n < this.charVals.len()) {
+                            r = this.charVals[n];
+                            done = true;
+                        } else if (n >= 0 and n <= 0x10ffff) {
+                            r = Value.VStr(s_ = charOf(n));
+                            done = true;
+                        }
+                    },
+                    _ => {},
+                }
+            } else if (fid == FN_NEXT) {
+                match this.iterNext(vs.s[fpos + 1]) {
+                    Some(v) => { r = v; },
+                    None => { r = this.stopIteration(vs.s[fpos + 1]); },
+                }
+                done = true;
+            } else if (fid == FN_HASH) {
+                r = Value.VInt(i_ = this.hashInt(vs.s[fpos + 1]));
+                done = true;
+            } else if (fid == FN_TYPE) {
+                r = Value.VClass(o_ = this.typeOf(vs.s[fpos + 1]));
+                done = true;
+            } else if (fid == FN_MIN or fid == FN_MAX) {
+                # A list or tuple of ints, read where it is (a free
+                # function is lent the list).
+                var at = -1;
+                match vs.s[fpos + 1] {
+                    Value.VList(l) => {
+                        at = intsExtremeAt(l.items, fid == FN_MAX);
+                        if (at >= 0) {
+                            r = l.items[at];
+                        }
+                    },
+                    Value.VTuple(t) => {
+                        at = intsExtremeAt(t.items, fid == FN_MAX);
+                        if (at >= 0) {
+                            r = t.items[at];
+                        }
+                    },
+                    _ => {},
+                }
+                done = at >= 0;
+            } else if (fid >= FN_SUM) {
+                # sum() and the builtin types: only the arguments whose
+                # conversion runs no Python code (vmConvertFast).
+                match this.vmConvertFast(fid, vs.s[fpos + 1]) {
+                    Some(v) => {
+                        r = v;
+                        done = true;
+                    },
+                    None => {},
+                }
+            }
+        } else if (argc == 2) {
+            if (fid == FN_ISINSTANCE) {
+                r = if (this.isInstanceSpec(vs.s[fpos + 1], vs.s[fpos + 2])) { this.vTrue } else { this.vFalse };
+                done = true;
+            } else if (fid == FN_MIN or fid == FN_MAX) {
+                # Two ints or two floats: the first unless the second is
+                # less (min) or greater (max), as CPython's min_max keeps
+                # it (a NaN compares false).
+                var which = 0;
+                match vs.s[fpos + 1] {
+                    Value.VInt(x) => {
+                        match vs.s[fpos + 2] {
+                            Value.VInt(y) => {
+                                let second = if (fid == FN_MIN) { y < x } else { y > x };
+                                which = if (second) { 2 } else { 1 };
+                            },
+                            _ => {},
+                        }
+                    },
+                    Value.VFloat(x) => {
+                        match vs.s[fpos + 2] {
+                            Value.VFloat(y) => {
+                                let second = if (fid == FN_MIN) { y < x } else { y > x };
+                                which = if (second) { 2 } else { 1 };
+                            },
+                            _ => {},
+                        }
+                    },
+                    _ => {},
+                }
+                if (which > 0) {
+                    r = vs.s[fpos + which];
+                    done = true;
+                }
+            } else if (fid == FN_GETATTR) {
+                var attr = "";
+                var isStr = false;
+                match vs.s[fpos + 2] {
+                    Value.VStr(an) => {
+                        attr = an;
+                        isStr = true;
+                    },
+                    _ => {},
+                }
+                if (isStr) {
+                    r = this.getAttr(vs.s[fpos + 1], attr);
+                    done = true;
+                }
+            } else if (fid == FN_NEXT) {
+                match this.iterNext(vs.s[fpos + 1]) {
+                    Some(v) => { r = v; },
+                    None => { r = vs.s[fpos + 2]; },
+                }
+                done = true;
+            }
+        }
+        if (!done) {
             return false;
         }
-        let recv = vs.s[rpos];
-        let a0 = vs.s[rpos + 1];
-        var r = Value.VNone;
+        var k = 0;
+        while (k < argc) {
+            let _ = vs.s.pop();
+            k += 1;
+        }
+        vs.s[fpos] = r;
+        return true;
+    }
+
+    ## For CALL_METHOD of a method of a str, list or dict that the VM calls
+    ## itself (CodeObj.mids, FM_*), with margc arguments above the
+    ## receiver, read where they are (no argument list, no search by
+    ## name): puts the result in the receiver's place, pops the arguments
+    ## and returns true. Returns false, the stack as it was, for any other
+    ## call; that is decided before anything that can run Python code (a
+    ## key's __hash__).
+    pub safe modifier func vmMethodFast(code: CodeObj, ni: int, margc: int, vs0: VmStack): bool {
+        if (code.mids.len() == 0) {
+            var m: list[int] = [];
+            for (n in code.names) {
+                m.push(fastMethodId(n));
+            }
+            # (A CodeObj is shared: the local is the same object.)
+            var cw = code;
+            cw.setMids(m);
+        }
+        let mid = code.mids[ni];
+        if (mid == 0) {
+            return false;
+        }
+        let vs = vs0;
+        let rpos = vs.s.len() - margc - 1;
+        var kind = 0;
+        match vs.s[rpos] {
+            Value.VStr(_) => { kind = 1; },
+            Value.VList(_) => { kind = 2; },
+            Value.VDict(d) => {
+                if (!d.frozen and !d.isSet) {
+                    kind = 3;
+                }
+            },
+            Value.VSet(st) => {
+                if (!st.frozen) {
+                    kind = 4;
+                }
+            },
+            _ => {},
+        }
+        if (kind == 4) {
+            let handled = this.vmSetFast(mid, margc, rpos, vs);
+            return handled;
+        }
         if (kind == 1) {
-            match recv {
-                Value.VDict(d) => {
-                    match this.dictGet(d, a0) {
-                        Some(v) => { r = v; },
-                        None => {
-                            if (margc == 2) {
-                                r = vs.s[rpos + 2];
+            let handled = this.vmStrFast(mid, code.names[ni], margc, rpos, vs);
+            return handled;
+        }
+        if (kind == 2) {
+            let handled = this.vmListFast(mid, margc, rpos, vs);
+            return handled;
+        }
+        if (kind == 3) {
+            let handled = this.vmDictFast(mid, margc, rpos, vs);
+            return handled;
+        }
+        return false;
+    }
+
+    ## vmMethodFast for a str at rpos; name is the method's name.
+    pub safe modifier func vmStrFast(mid: int, name: string, margc: int, rpos: int, vs0: VmStack): bool {
+        let vs = vs0;
+        var r = Value.VNone;
+        var done = false;
+        match vs.s[rpos] {
+            Value.VStr(s) => {
+                if (margc == 0) {
+                    if (mid == FM_UPPER) {
+                        r = Value.VStr(s_ = s.toUpperCase());
+                        done = true;
+                    } else if (mid == FM_LOWER) {
+                        r = Value.VStr(s_ = lowerStr(s));
+                        done = true;
+                    } else if (mid == FM_STRIP or mid == FM_LSTRIP or mid == FM_RSTRIP) {
+                        r = Value.VStr(s_ = stripChars(s, "", mid != FM_RSTRIP, mid != FM_LSTRIP, true));
+                        done = true;
+                    } else if (mid == FM_SPLIT) {
+                        r = if (asciiOnly(s)) { this.splitSpaceValues(s) } else { this.strValues(splitWhitespace(s, -1)) };
+                        done = true;
+                    } else if (mid == FM_STRPRED) {
+                        r = if (this.strPredicate(name, s)) { this.vTrue } else { this.vFalse };
+                        done = true;
+                    }
+                } else if (margc == 1) {
+                    match vs.s[rpos + 1] {
+                        Value.VStr(a) => {
+                            if (mid == FM_STARTSWITH) {
+                                r = if (s.startsWith(a)) { this.vTrue } else { this.vFalse };
+                                done = true;
+                            } else if (mid == FM_ENDSWITH) {
+                                r = if (s.ends_with(a)) { this.vTrue } else { this.vFalse };
+                                done = true;
+                            } else if (mid == FM_STRIP or mid == FM_LSTRIP or mid == FM_RSTRIP) {
+                                r = Value.VStr(s_ = stripChars(s, a, mid != FM_RSTRIP, mid != FM_LSTRIP, false));
+                                done = true;
+                            } else if (mid == FM_SPLIT and a != "") {
+                                r = this.strValues(splitSep(s, a, -1));
+                                done = true;
+                            } else if (mid == FM_FIND and a != "") {
+                                let at = findWindowed(s, a, 0, s.len());
+                                r = if (at >= 0 and at < 1024) { this.smallInts[at] } else { Value.VInt(i_ = at) };
+                                done = true;
                             }
                         },
+                        Value.VList(l) => {
+                            if (mid == FM_JOIN) {
+                                match joinStrValues(s, l.items) {
+                                    Some(j) => {
+                                        r = Value.VStr(s_ = j);
+                                        done = true;
+                                    },
+                                    None => {},
+                                }
+                            }
+                        },
+                        Value.VTuple(t) => {
+                            if (mid == FM_JOIN) {
+                                match joinStrValues(s, t.items) {
+                                    Some(j) => {
+                                        r = Value.VStr(s_ = j);
+                                        done = true;
+                                    },
+                                    None => {},
+                                }
+                            }
+                        },
+                        _ => {},
                     }
-                },
-                _ => {},
-            }
-        } else {
-            match recv {
-                Value.VList(l) => { l.push(a0); },
-                _ => {},
-            }
+                } else if (margc == 2 and mid == FM_REPLACE) {
+                    match vs.s[rpos + 1] {
+                        Value.VStr(a) => {
+                            match vs.s[rpos + 2] {
+                                Value.VStr(b) => {
+                                    r = Value.VStr(s_ = this.replaceStr(s, a, b, -1));
+                                    done = true;
+                                },
+                                _ => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        if (!done) {
+            return false;
         }
         var k = 0;
         while (k < margc) {
@@ -12911,6 +13893,154 @@ pub class Interp : Builtins implements GilClient {
             k += 1;
         }
         vs.s[rpos] = r;
+        return true;
+    }
+
+    ## vmMethodFast for a list at rpos.
+    pub safe modifier func vmListFast(mid: int, margc: int, rpos: int, vs0: VmStack): bool {
+        let vs = vs0;
+        var r = Value.VNone;
+        var done = false;
+        let recv = vs.s[rpos];
+        match recv {
+            Value.VList(l) => {
+                if (mid == FM_APPEND and margc == 1) {
+                    l.push(vs.s[rpos + 1]);
+                    done = true;
+                } else if (mid == FM_POP and margc == 0) {
+                    let n = l.items.len();
+                    if (n > 0) {
+                        r = l.removeAt(n - 1);
+                        done = true;
+                    }
+                } else if (mid == FM_POP and margc == 1) {
+                    let n = l.items.len();
+                    var at = -1;
+                    match vs.s[rpos + 1] {
+                        Value.VInt(i) => { at = if (i < 0) { i + n } else { i }; },
+                        _ => {},
+                    }
+                    if (at >= 0 and at < n) {
+                        r = l.removeAt(at);
+                        done = true;
+                    }
+                } else if (mid == FM_EXTEND and margc == 1) {
+                    # (The length is read first: `l.extend(l)` adds the
+                    # items it had.)
+                    match vs.s[rpos + 1] {
+                        Value.VList(m) => {
+                            let n = m.items.len();
+                            var i = 0;
+                            while (i < n) {
+                                l.push(m.items[i]);
+                                i += 1;
+                            }
+                            done = true;
+                        },
+                        Value.VTuple(t) => {
+                            let n = t.items.len();
+                            var i = 0;
+                            while (i < n) {
+                                l.push(t.items[i]);
+                                i += 1;
+                            }
+                            done = true;
+                        },
+                        _ => {},
+                    }
+                }
+            },
+            _ => {},
+        }
+        if (!done) {
+            return false;
+        }
+        var k = 0;
+        while (k < margc) {
+            let _ = vs.s.pop();
+            k += 1;
+        }
+        vs.s[rpos] = r;
+        return true;
+    }
+
+    ## vmMethodFast for a dict at rpos (not a frozendict).
+    pub safe modifier func vmDictFast(mid: int, margc: int, rpos: int, vs0: VmStack): bool {
+        let vs = vs0;
+        var r = Value.VNone;
+        var done = false;
+        let recv = vs.s[rpos];
+        match recv {
+            Value.VDict(d) => {
+                if (mid == FM_GET and (margc == 1 or margc == 2)) {
+                    match this.dictGet(d, vs.s[rpos + 1]) {
+                        Some(v) => { r = v; },
+                        None => {
+                            if (margc == 2) {
+                                r = vs.s[rpos + 2];
+                            }
+                        },
+                    }
+                    done = true;
+                } else if (margc == 0 and (mid == FM_ITEMS or mid == FM_KEYS or mid == FM_VALUES)) {
+                    let view = if (mid == FM_ITEMS) { "dict_items" } else if (mid == FM_KEYS) { "dict_keys" } else { "dict_values" };
+                    r = this.makeView(view, d);
+                    done = true;
+                } else if (mid == FM_SETDEFAULT and (margc == 1 or margc == 2)) {
+                    var dd = d;
+                    let dv = if (margc == 2) { vs.s[rpos + 2] } else { Value.VNone };
+                    r = this.dictSetDefault(edits: dd, vs.s[rpos + 1], dv);
+                    done = true;
+                } else if (mid == FM_POP and (margc == 1 or margc == 2)) {
+                    let key = vs.s[rpos + 1];
+                    let slot = this.dictFind(d, key);
+                    if (slot < 0) {
+                        r = if (margc == 2) { vs.s[rpos + 2] } else { this.raiseKeyError(key) };
+                    } else {
+                        r = d.vals[slot];
+                        let pk = d.keys[slot];
+                        var dd = d;
+                        dd.removeSlot(slot);
+                        this.linkedPopped(d, pk);
+                    }
+                    done = true;
+                }
+            },
+            _ => {},
+        }
+        if (!done) {
+            return false;
+        }
+        var k = 0;
+        while (k < margc) {
+            let _ = vs.s.pop();
+            k += 1;
+        }
+        vs.s[rpos] = r;
+        return true;
+    }
+
+    ## vmMethodFast for a set at rpos: add and discard of one value, as
+    ## setMethodC1 does them.
+    pub safe modifier func vmSetFast(mid: int, margc: int, rpos: int, vs0: VmStack): bool {
+        let vs = vs0;
+        if (margc != 1 or (mid != FM_ADD and mid != FM_DISCARD)) {
+            return false;
+        }
+        let recv = vs.s[rpos];
+        match recv {
+            Value.VSet(st) => {
+                var d = st.d;
+                if (mid == FM_ADD) {
+                    this.setAdd(edits: d, vs.s[rpos + 1]);
+                } else {
+                    this.dictDel(edits: d, this.setProbe(vs.s[rpos + 1]));
+                }
+            },
+            _ => { return false; },
+        }
+        let _ = vs.s.pop();
+        vs.s[rpos] = Value.VNone;
         return true;
     }
 
@@ -12987,6 +14117,12 @@ pub class Interp : Builtins implements GilClient {
         match vs.s[top] {
             Value.VInst(o) => {
                 if (!o.cls.shadow.contains(name)) {
+                    return 0;
+                }
+                # A __slots__ member of the name reads the instance's own
+                # attribute (an unset slot goes the general way, which
+                # raises or calls __getattr__).
+                if (this.slotMemberFor(o.cls, name)) {
                     return 0;
                 }
                 if (this.vmInline) {
@@ -13184,23 +14320,6 @@ pub class Interp : Builtins implements GilClient {
                     j += 2;
                 }
                 vs.s.push(Value.VDict(o_ = d));
-            },
-            53 => {
-                # SET_ADD
-                let v = vs.s.pop();
-                match vs.s[vs.s.len() - arg] {
-                    Value.VSet(st) => { this.setAdd(edits: st.d, v); },
-                    _ => {},
-                }
-            },
-            59 => {
-                # MAP_ADD
-                let v = vs.s.pop();
-                let k = vs.s.pop();
-                match vs.s[vs.s.len() - arg] {
-                    Value.VDict(d) => { this.dictSet(edits: d, k, v); },
-                    _ => {},
-                }
             },
             99 => {
                 # GET_ITER1

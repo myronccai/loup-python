@@ -1035,6 +1035,33 @@ pub func pyHashTuple(hashes: list[int]): int {
     return acc;
 }
 
+## pyHashTuple one item at a time, with no list of the hashes: start from
+## pyHashTupleStart(), give each item's hash to pyHashTupleStep, and end
+## with pyHashTupleEnd and the number of items.
+pub func pyHashTupleStart(): int {
+    return 2870177450012600261;
+}
+
+@overflowWrapping
+pub func pyHashTupleStep(acc0: int, lane: int): int {
+    let prime1 = -7046029288634856825;
+    let prime2 = -4417276706812531889;
+    var acc = acc0 + lane * prime2;
+    acc = (acc << 31) | ((acc >> 33) & 2147483647);
+    acc = acc * prime1;
+    return acc;
+}
+
+@overflowWrapping
+pub func pyHashTupleEnd(acc0: int, n: int): int {
+    let prime5 = 2870177450012600261;
+    let acc = acc0 + (n ^ (prime5 ^ 3527539));
+    if (acc == -1) {
+        return 1546275796;
+    }
+    return acc;
+}
+
 ## CPython's slice_hash: the tuple hash of (start, stop, step) without the
 ## length mixed in at the end.
 @overflowWrapping

@@ -163,6 +163,11 @@ pub const IT_DICTREV: int = 15;
 ## reversed: fnv is the sequence and pos the index of the next item,
 ## counting down.
 pub const IT_SEQREV: int = 16;
+## An iterator over a str of ASCII characters, read where it is: fnv the
+## str, pos the next byte and stop its length. When more than the next
+## item is asked of it (__length_hint__, __reduce__, __setstate__),
+## PyRuntime.strIterItems makes it an IT_SEQ of its characters.
+pub const IT_STRA: int = 17;
 pub const DI_KEYS: int = 0;
 pub const DI_VALUES: int = 1;
 pub const DI_ITEMS: int = 2;
@@ -231,7 +236,10 @@ pub class PyByteArray {
 
 pub class PyTuple {
     pub let id: int;
-    pub let items: list[Value];
+    ## Changed only while the tuple is made (Interp.vmPopTuple pushes its
+    ## items here, as a list made first would be copied in and dropped): a
+    ## tuple's items never change once it is seen.
+    pub var items: list[Value];
     ## Its dict key and hash once computed ("" and false before): CPython
     ## 3.15 caches a tuple's hash, so its items are hashed once.
     pub var keyCache: string = "";
@@ -273,6 +281,44 @@ pub const DK_USER: int = 4;
 
 ## A Python dict (and the table behind a set): keys and values in insertion
 ## order, slot by slot, with removed slots left dead until a compaction.
+## A PyDict's indexes of DK_GEN keys (hash key to slot) and DK_USER keys
+## (hash key to the slots whose user `__hash__` gave it).
+pub class PyDictRare {
+    pub var genIdx: dict[string, int] = {};
+    pub var userIdx: dict[string, list[int]] = {};
+
+    new() {}
+
+    pub modifier func setGen(hk: string, slot: int): void {
+        this.genIdx[hk] = slot;
+    }
+
+    pub modifier func addUserSlot(hk: string, slot: int): void {
+        var b = this.userIdx.get(hk) ?? [];
+        b.push(slot);
+        this.userIdx[hk] = b;
+    }
+
+    pub modifier func unindexSlot(user: bool, hk: string, slot: int): void {
+        if (!user) {
+            this.genIdx.remove(hk);
+            return;
+        }
+        let b = this.userIdx.get(hk) ?? [];
+        var nb: list[int] = [];
+        for (s in b) {
+            if (s != slot) {
+                nb.push(s);
+            }
+        }
+        if (nb.len() == 0) {
+            this.userIdx.remove(hk);
+        } else {
+            this.userIdx[hk] = nb;
+        }
+    }
+}
+
 pub class PyDict {
     pub let id: int;
     ## globals() and a module's __dict__: a copy of the namespace that
@@ -291,8 +337,10 @@ pub class PyDict {
     pub var ints: list[int] = [];
     pub var strIdx: dict[string, int] = {};
     pub var intIdx: dict[int, int] = {};
-    pub var genIdx: dict[string, int] = {};
-    pub var userIdx: dict[string, list[int]] = {};
+    ## The indexes of DK_GEN and DK_USER keys, made with the first such key:
+    ## most dicts have none, and each empty index is an allocation when a
+    ## dict is made.
+    pub var rare: Option[PyDictRare] = None;
     pub var size: int = 0;
     pub var dead: int = 0;
     ## Bumped by every change to the slots (a new key, a removal, a
@@ -334,15 +382,47 @@ pub class PyDict {
 
     ## Slot of the key with hash key `hk` (not a user hash), or -1.
     pub func findGen(hk: string): int {
-        if (this.genIdx.contains_key(hk)) {
-            return this.genIdx[hk];
+        match this.rare {
+            Some(r) => {
+                if (r.genIdx.contains_key(hk)) {
+                    return r.genIdx[hk];
+                }
+            },
+            None => {},
         }
         return -1;
     }
 
     ## Slots whose user `__hash__` gave the hash key `hk`.
     pub func userChain(hk: string): list[int] {
-        return this.userIdx.get(hk) ?? [];
+        match this.rare {
+            Some(r) => {
+                if (r.userIdx.contains_key(hk)) {
+                    return r.userIdx[hk];
+                }
+            },
+            None => {},
+        }
+        return [];
+    }
+
+    ## Whether a key with a user `__hash__` is in it.
+    pub func hasUserKeys(): bool {
+        match this.rare {
+            Some(r) => { return r.userIdx.len() > 0; },
+            None => { return false; },
+        }
+    }
+
+    ## The DK_GEN and DK_USER indexes, made when first needed.
+    safe modifier func rareIdx(): PyDictRare {
+        match this.rare {
+            Some(r) => { return r; },
+            None => {},
+        }
+        let r = PyDictRare();
+        this.rare = Some(r);
+        return r;
     }
 
     modifier func pushSlot(kind: int, hk: string, n: int, k: Value, v: Value): int {
@@ -367,16 +447,16 @@ pub class PyDict {
         this.intIdx[n] = slot;
     }
 
-    pub modifier func addGen(hk: string, k: Value, v: Value): void {
+    pub safe modifier func addGen(hk: string, k: Value, v: Value): void {
         let slot = this.pushSlot(DK_GEN, hk, 0, k, v);
-        this.genIdx[hk] = slot;
+        var r = this.rareIdx();
+        r.setGen(hk, slot);
     }
 
-    pub modifier func addUser(hk: string, k: Value, v: Value): void {
+    pub safe modifier func addUser(hk: string, k: Value, v: Value): void {
         let slot = this.pushSlot(DK_USER, hk, 0, k, v);
-        var b = this.userIdx.get(hk) ?? [];
-        b.push(slot);
-        this.userIdx[hk] = b;
+        var r = this.rareIdx();
+        r.addUserSlot(hk, slot);
     }
 
     pub func setVal(slot: int, v: Value): void {
@@ -384,45 +464,31 @@ pub class PyDict {
     }
 
     ## Takes slot out of its index (the slot itself is left as it is).
-    modifier func unindex(slot: int): void {
+    safe modifier func unindex(slot: int): void {
         let kind = this.kinds[slot];
         if (kind == DK_STR) {
             this.strIdx.remove(this.hks[slot]);
         } else if (kind == DK_INT) {
             this.intIdx.remove(this.ints[slot]);
-        } else if (kind == DK_GEN) {
-            this.genIdx.remove(this.hks[slot]);
-        } else if (kind == DK_USER) {
-            let hk = this.hks[slot];
-            let b = this.userIdx.get(hk) ?? [];
-            var nb: list[int] = [];
-            for (s in b) {
-                if (s != slot) {
-                    nb.push(s);
-                }
-            }
-            if (nb.len() == 0) {
-                this.userIdx.remove(hk);
-            } else {
-                this.userIdx[hk] = nb;
-            }
+        } else if (kind == DK_GEN or kind == DK_USER) {
+            var r = this.rareIdx();
+            r.unindexSlot(kind == DK_USER, this.hks[slot], slot);
         }
     }
 
     ## Puts slot (now at index `slot`) back into its index.
-    modifier func reindex(slot: int): void {
+    safe modifier func reindex(slot: int): void {
         let kind = this.kinds[slot];
         if (kind == DK_STR) {
             this.strIdx[this.hks[slot]] = slot;
         } else if (kind == DK_INT) {
             this.intIdx[this.ints[slot]] = slot;
         } else if (kind == DK_GEN) {
-            this.genIdx[this.hks[slot]] = slot;
+            var r = this.rareIdx();
+            r.setGen(this.hks[slot], slot);
         } else if (kind == DK_USER) {
-            let hk = this.hks[slot];
-            var b = this.userIdx.get(hk) ?? [];
-            b.push(slot);
-            this.userIdx[hk] = b;
+            var r = this.rareIdx();
+            r.addUserSlot(this.hks[slot], slot);
         }
     }
 
@@ -465,8 +531,7 @@ pub class PyDict {
         this.ints = ni;
         this.strIdx = {};
         this.intIdx = {};
-        this.genIdx = {};
-        this.userIdx = {};
+        this.rare = None;
         var j = 0;
         while (j < this.keys.len()) {
             this.reindex(j);
@@ -484,8 +549,7 @@ pub class PyDict {
         this.ints = [];
         this.strIdx = {};
         this.intIdx = {};
-        this.genIdx = {};
-        this.userIdx = {};
+        this.rare = None;
         this.size = 0;
         this.dead = 0;
     }
@@ -559,6 +623,23 @@ pub class PySet {
 ## The last stamp given to a scope's names (Scope.ver): one counter for
 ## every scope, so a stamp names both a scope and a state of its names.
 let SCOPE_VER: list[int] = [0];
+
+## Counts the changes of class attributes and MROs (PyClass.setAttr,
+## delAttr, setMro, setBases): what a class keeps about its attributes'
+## kinds (slotYes, slotNo) is good while this has not moved.
+let CLASS_VER: list[int] = [1];
+
+## Numbers the tuples made as constants (a tuple display of literals the
+## compiler folds, a tuple the code cache reads): their ids count down
+## from -3.5 * 2^60, a range no other identity uses (PyRuntime.identity),
+## so `is` and id() tell them apart from each other and from objects.
+let CONST_TUPLE_IDS: list[int] = [0];
+
+pub func constTupleId(): int {
+    CONST_TUPLE_IDS[0] += 1;
+    let id = -4035225266123964416 - CONST_TUPLE_IDS[0];
+    return id;
+}
 
 pub class Scope {
     pub let kind: int;
@@ -839,14 +920,129 @@ pub func isFuncSpecialAttr(name: string): bool {
         or name == "__type_params__" or name == "__closure__";
 }
 
+## PyBuiltin.fid: the builtin functions the VM calls itself, with their
+## arguments read where they are on its stack (Interp.vmBuiltinFast); 0
+## for the others.
+pub const FN_LEN: int = 1;
+pub const FN_ABS: int = 2;
+pub const FN_ISINSTANCE: int = 3;
+pub const FN_MIN: int = 4;
+pub const FN_MAX: int = 5;
+pub const FN_ORD: int = 6;
+pub const FN_REPR: int = 7;
+pub const FN_GETATTR: int = 8;
+pub const FN_NEXT: int = 9;
+pub const FN_HASH: int = 10;
+pub const FN_SUM: int = 11;
+## The builtin types the VM calls itself with one argument
+## (PyClass.fid, fastClassId).
+pub const FN_INT: int = 12;
+pub const FN_STR: int = 13;
+pub const FN_FLOAT: int = 14;
+pub const FN_LIST: int = 15;
+pub const FN_TUPLE: int = 16;
+pub const FN_TYPE: int = 17;
+pub const FN_CHR: int = 18;
+
+## The FN_* number of a builtin function's name, 0 when the VM does not
+## call it itself.
+pub func fastFuncId(name: string): int {
+    if (name == "len") { return FN_LEN; }
+    if (name == "abs") { return FN_ABS; }
+    if (name == "isinstance") { return FN_ISINSTANCE; }
+    if (name == "min") { return FN_MIN; }
+    if (name == "max") { return FN_MAX; }
+    if (name == "ord") { return FN_ORD; }
+    if (name == "chr") { return FN_CHR; }
+    if (name == "repr") { return FN_REPR; }
+    if (name == "getattr") { return FN_GETATTR; }
+    if (name == "next") { return FN_NEXT; }
+    if (name == "hash") { return FN_HASH; }
+    if (name == "sum") { return FN_SUM; }
+    return 0;
+}
+
+## The FN_* number of a builtin type (PyRuntime.mkClass, which makes only
+## those), 0 for the others: a subclass is another PyClass, which has none.
+pub func fastClassId(name: string, kind: int): int {
+    if (kind == BK_INT and name == "int") { return FN_INT; }
+    if (kind == BK_STR and name == "str") { return FN_STR; }
+    if (kind == BK_FLOAT and name == "float") { return FN_FLOAT; }
+    if (kind == BK_LIST and name == "list") { return FN_LIST; }
+    if (kind == BK_TUPLE and name == "tuple") { return FN_TUPLE; }
+    if (kind == BK_TYPE and name == "type") { return FN_TYPE; }
+    return 0;
+}
+
+## CodeObj.mids: the methods of str, list and dict the VM calls itself
+## (Interp.vmMethodFast), by the name a CALL_METHOD names; 0 for the
+## others. One number may name a method of several types (pop).
+pub const FM_GET: int = 1;
+pub const FM_APPEND: int = 2;
+pub const FM_POP: int = 3;
+pub const FM_EXTEND: int = 4;
+pub const FM_ITEMS: int = 5;
+pub const FM_KEYS: int = 6;
+pub const FM_VALUES: int = 7;
+pub const FM_SETDEFAULT: int = 8;
+pub const FM_UPPER: int = 20;
+pub const FM_LOWER: int = 21;
+pub const FM_STRIP: int = 22;
+pub const FM_LSTRIP: int = 23;
+pub const FM_RSTRIP: int = 24;
+pub const FM_STARTSWITH: int = 25;
+pub const FM_ENDSWITH: int = 26;
+pub const FM_SPLIT: int = 27;
+pub const FM_JOIN: int = 28;
+pub const FM_REPLACE: int = 29;
+pub const FM_FIND: int = 30;
+## isdigit, isalpha and the other predicates of TypeMethods.strPredicate.
+pub const FM_STRPRED: int = 31;
+pub const FM_ADD: int = 32;
+pub const FM_DISCARD: int = 33;
+
+## The FM_* number of a method name, 0 when the VM does not call the
+## method itself.
+pub func fastMethodId(name: string): int {
+    if (name == "get") { return FM_GET; }
+    if (name == "append") { return FM_APPEND; }
+    if (name == "pop") { return FM_POP; }
+    if (name == "extend") { return FM_EXTEND; }
+    if (name == "items") { return FM_ITEMS; }
+    if (name == "keys") { return FM_KEYS; }
+    if (name == "values") { return FM_VALUES; }
+    if (name == "setdefault") { return FM_SETDEFAULT; }
+    if (name == "upper") { return FM_UPPER; }
+    if (name == "lower") { return FM_LOWER; }
+    if (name == "strip") { return FM_STRIP; }
+    if (name == "lstrip") { return FM_LSTRIP; }
+    if (name == "rstrip") { return FM_RSTRIP; }
+    if (name == "startswith") { return FM_STARTSWITH; }
+    if (name == "endswith") { return FM_ENDSWITH; }
+    if (name == "split") { return FM_SPLIT; }
+    if (name == "join") { return FM_JOIN; }
+    if (name == "replace") { return FM_REPLACE; }
+    if (name == "find") { return FM_FIND; }
+    if (name == "add") { return FM_ADD; }
+    if (name == "discard") { return FM_DISCARD; }
+    if (name == "isdigit" or name == "isnumeric" or name == "isdecimal" or name == "isalpha"
+        or name == "isalnum" or name == "isspace" or name == "isascii" or name == "isprintable") {
+        return FM_STRPRED;
+    }
+    return 0;
+}
+
 ## A function implemented by the interpreter. `ownerKind` is the builtin class
 ## it is a method of (0 for plain functions); `bound` says `selfv` is set.
+## `fid` is its FN_* number when the VM calls it itself (set by
+## PyRuntime.mkBuiltin for plain functions).
 pub class PyBuiltin {
     pub let id: int;
     pub let name: string;
     pub let selfv: Value;
     pub let bound: bool;
     pub let ownerKind: int;
+    pub var fid: int = 0;
 
     new(id: int, name: string, selfv: Value, bound: bool, ownerKind: int) {
         this.id = id;
@@ -854,6 +1050,10 @@ pub class PyBuiltin {
         this.selfv = selfv;
         this.bound = bound;
         this.ownerKind = ownerKind;
+    }
+
+    pub modifier func setFid(f: int): void {
+        this.fid = f;
     }
 }
 
@@ -890,6 +1090,20 @@ pub class PyClass {
     ## __init__ (PyRuntime.ctorIsPlain): [0] not known, [1] yes, [2] no.
     ## In a list so that delAttr, which is not a modifier, can forget it.
     pub var ctorPlain: list[int] = [0];
+    ## The FN_* number of a builtin type the VM calls itself
+    ## (fastClassId), else 0.
+    pub var fid: int = 0;
+    ## Whether an attribute store on an instance goes the generic way, with
+    ## no __setattr__ but object's (PyRuntime.storesArePlain): [0] not
+    ## known, [1] yes, [2] no. Forgotten with ctorPlain (resetCtor), which a
+    ## change of __setattr__ also calls.
+    pub var setPlain: list[int] = [0];
+    ## The names whose class attribute is a __slots__ member that the VM
+    ## reads and writes itself, and the names whose is not
+    ## (PyRuntime.slotMemberFor), as of CLASS_VER slotVer[0].
+    pub var slotYes: set[string] = {};
+    pub var slotNo: set[string] = {};
+    pub var slotVer: list[int] = [0];
     ## The classes that name this one as a base (__subclasses__()).
     pub var subclassList: list[PyClass] = [];
     ## The attribute names of the __slots__ of this class and its bases
@@ -926,10 +1140,12 @@ pub class PyClass {
     pub modifier func setBases(bs: list[PyClass]): void {
         this.bases = bs;
         this.dictKind = 0;
+        CLASS_VER[0] += 1;
     }
 
     pub modifier func setMro(m: list[PyClass]): void {
         this.mro = m;
+        CLASS_VER[0] += 1;
         this.resetCtor();
         for (k in m) {
             for (sn in k.shadowOwn) {
@@ -947,6 +1163,7 @@ pub class PyClass {
         # (Not stopped at a class already unknown: a subclass may be known
         # while its base is not.)
         this.ctorPlain[0] = 0;
+        this.setPlain[0] = 0;
         for (sc in this.subclassList) {
             sc.resetCtor();
         }
@@ -954,6 +1171,36 @@ pub class PyClass {
 
     pub func setCtorPlain(v: int): void {
         this.ctorPlain[0] = v;
+    }
+
+    pub func setSetPlain(v: int): void {
+        this.setPlain[0] = v;
+    }
+
+    pub modifier func setFid(f: int): void {
+        this.fid = f;
+    }
+
+    ## Whether slotYes and slotNo are current; empties them when a class
+    ## attribute or an MRO has changed since they were filled.
+    pub modifier func slotCacheCurrent(): bool {
+        if (this.slotVer[0] == CLASS_VER[0]) {
+            return true;
+        }
+        let noneYes: set[string] = {};
+        let noneNo: set[string] = {};
+        this.slotYes = noneYes;
+        this.slotNo = noneNo;
+        this.slotVer[0] = CLASS_VER[0];
+        return false;
+    }
+
+    pub modifier func noteSlot(name: string, direct: bool): void {
+        if (direct) {
+            this.slotYes.add(name);
+        } else {
+            this.slotNo.add(name);
+        }
     }
 
     pub modifier func setExc(flag: bool): void {
@@ -977,6 +1224,7 @@ pub class PyClass {
 
     pub modifier func setAttr(n: string, v: Value): void {
         this.attrs[n] = v;
+        CLASS_VER[0] += 1;
         # (object's own __getattribute__ is the plain lookup: flagging it
         # would flag every class, and none would take the direct paths.)
         if (n == "__getattribute__" and this.kind != BK_OBJECT) {
@@ -997,7 +1245,7 @@ pub class PyClass {
             this.abstractSet = true;
             this.resetCtor();
         }
-        if (n == "__new__") {
+        if (n == "__new__" or n == "__setattr__") {
             this.resetCtor();
         }
         if (n == "__module__") {
@@ -1060,7 +1308,8 @@ pub class PyClass {
 
     pub func delAttr(n: string): void {
         this.attrs.remove(n);
-        if (n == "__new__") {
+        CLASS_VER[0] += 1;
+        if (n == "__new__" or n == "__setattr__") {
             this.resetCtor();
         }
     }
@@ -1967,6 +2216,9 @@ pub class CodeObj {
     pub var monOff: dict[int, int] = {};
     pub var monWhy: list[int] = [];
     pub var monHide: bool = false;
+    ## The FM_* number of each name (fastMethodId), for CALL_METHOD's
+    ## builtin methods: filled on the first such call (Interp.vmMethodFast).
+    pub var mids: list[int] = [];
 
     pub modifier func setOp(i: int, op: int): void {
         this.ops[i] = op;
@@ -1998,6 +2250,10 @@ pub class CodeObj {
 
     pub modifier func setMonWhy(why: list[int]): void {
         this.monWhy = why;
+    }
+
+    pub modifier func setMids(m: list[int]): void {
+        this.mids = m;
     }
 
     pub modifier func setMonHide(b: bool): void {

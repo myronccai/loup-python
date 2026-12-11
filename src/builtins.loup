@@ -29,7 +29,8 @@ from strutil import (strRepr, asciiRepr, asciiEscape, codeOf, charOf, intToBase,
 from bigint import (floatNextUp, floatNextDown, bigFromInt, bigToIntOpt, bigToFloat, bigToBase, bigAbs, bigCmp,
     bigFromDigits, bigFromFloat, bigDivmod, bigMul, bigAdd, bigPow, floatParts,
     exactDigits);
-from strutil import (roundDigits, isSpaceChar, intText, nameIndex, floatSyntax, asciiDigitsAndSpaces, stripAsciiSpace);
+from strutil import (roundDigits, isSpaceChar, intText, nameIndex, floatSyntax, asciiDigitsAndSpaces, stripAsciiSpace, smallDecimal, NOT_SMALL_DECIMAL,
+    plainFloatText);
 from startup import (normJoin);
 from parser import (sortStrings);
 from regex import (RxProg, RxVM, RxSubject, RegexSyntaxError, rxCompile, rxErrorPos);
@@ -569,6 +570,9 @@ pub class Builtins : TypeMethods {
     ## Builtins with qualified names: object/BaseException defaults, property
     ## helpers, file and view methods.
     pub safe modifier func callSpecial(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
+        if (name.startsWith("object.")) {
+            this.checkObjectSlotArgs(name, args.len());
+        }
         if (name == "module.__init__") {
             match sv {
                 VModule(mo) => {
@@ -675,7 +679,8 @@ pub class Builtins : TypeMethods {
                 None => {},
             }
         }
-        let chunk = this.dspCallSpecial.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspCallSpecial.contains_key(name)) { this.dspCallSpecial[name] } else { 1 };
         if (chunk == 2) {
             return this.callSpecialC2(name, sv, args, kwargs);
         }
@@ -841,6 +846,46 @@ pub class Builtins : TypeMethods {
         }
     }
 
+    ## CPython's TypeError for a slot or method of object called with the
+    ## wrong number of arguments (after self): its slot wrappers check with
+    ## check_num_args (__setattr__ with PyArg_UnpackTuple), its methods
+    ## are METH_O or METH_NOARGS.
+    pub safe modifier func checkObjectSlotArgs(name: string, n: int): void {
+        let m = name.slice(7);
+        if (m == "__eq__" or m == "__ne__" or m == "__lt__" or m == "__le__" or m == "__gt__" or m == "__ge__"
+            or m == "__delattr__" or m == "__getattribute__") {
+            if (n != 1) {
+                this.typeError(i"expected 1 argument, got {$ n $}");
+            }
+            return;
+        }
+        if (m == "__setattr__") {
+            if (n != 2) {
+                this.typeError(i"__setattr__ expected 2 arguments, got {$ n $}");
+            }
+            return;
+        }
+        if (m == "__hash__" or m == "__repr__" or m == "__str__") {
+            if (n != 0) {
+                this.typeError(i"expected 0 arguments, got {$ n $}");
+            }
+            return;
+        }
+        if (m == "__format__" or m == "__reduce_ex__") {
+            if (n != 1) {
+                this.typeError(i"object.{$ m $}() takes exactly one argument ({$ n $} given)");
+            }
+            return;
+        }
+        if (m == "__dir__" or m == "__sizeof__" or m == "__getstate__") {
+            if (n != 0) {
+                this.typeError(i"object.{$ m $}() takes no arguments ({$ n $} given)");
+            }
+            return;
+        }
+        return;
+    }
+
     pub safe modifier func callSpecialC2(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "object.__eq__") {
             if (this.identical(sv, args[0])) {
@@ -918,8 +963,16 @@ pub class Builtins : TypeMethods {
             return Value.VStr(s_ = this.pyStr(sv));
         }
         if (name == "object.__init_subclass__") {
+            # (A classmethod: sv is the class, as super() binds it.)
             if (kwargs.len() > 0) {
-                return this.typeError("__init_subclass__() takes no keyword arguments");
+                let owner = match sv {
+                    VClass(c) => c.name + ".",
+                    _ => "",
+                };
+                return this.typeError(i"{$ owner $}__init_subclass__() takes no keyword arguments");
+            }
+            if (args.len() > 0) {
+                return this.typeError(i"object.__init_subclass__() takes no arguments ({$ args.len() $} given)");
             }
             return Value.VNone;
         }
@@ -1583,7 +1636,8 @@ pub class Builtins : TypeMethods {
         if (name.contains(".")) {
             return this.moduleFunc(name, args, kwargs);
         }
-        let chunk = this.dspCallGlobal.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspCallGlobal.contains_key(name)) { this.dspCallGlobal[name] } else { 1 };
         if (chunk == 2) {
             return this.callGlobalC2(name, args, kwargs);
         }
@@ -1618,7 +1672,7 @@ pub class Builtins : TypeMethods {
         }
         if (name == "isinstance") {
             this.needArgs("isinstance", args, 2, 2);
-            return Value.VBool(b_ = this.isInstanceSpec(args[0], args[1]));
+            return if (this.isInstanceSpec(args[0], args[1])) { this.vTrue } else { this.vFalse };
         }
         if (name == "abs") {
             this.needArgs("abs", args, 1, 1);
@@ -1635,10 +1689,12 @@ pub class Builtins : TypeMethods {
             return this.bSum(args, kwargs);
         }
         if (name == "sorted") {
-            this.needArgs("sorted", args, 1, 1);
+            if (args.len() != 1) {
+                return this.typeError(i"sorted expected 1 argument, got {$ args.len() $}");
+            }
             let keyf = vget(kwargs, "key") ?? Value.VNone;
             let rev = this.truthy(vget(kwargs, "reverse") ?? Value.VBool(b_ = false));
-            return this.mkList(this.sortValues(this.toList(args[0]), keyf, rev));
+            return this.sortedList(this.toList(args[0]), keyf, rev);
         }
         if (name == "any" or name == "all") {
             this.needArgs(name, args, 1, 1);
@@ -1725,6 +1781,9 @@ pub class Builtins : TypeMethods {
             let n = this.clampIndex(args[0]);
             if (n < 0 or n > 0x10ffff) {
                 return this.raiseErr("ValueError", "chr() arg not in range(0x110000)");
+            }
+            if (n < this.charVals.len()) {
+                return this.charVals[n];
             }
             return Value.VStr(s_ = charOf(n));
         }
@@ -3494,6 +3553,7 @@ pub class Builtins : TypeMethods {
     pub safe modifier override func iterLengthHint(sv: Value): Value {
         match sv {
             VIter(it) => {
+                this.strIterItems(it);
                 let k = it.kind;
                 if (k == IT_LIST) {
                     match it.lst {
@@ -3570,6 +3630,7 @@ pub class Builtins : TypeMethods {
     ## for a sequence iterator and (iter, (remaining_list,)) for a dict or
     ## set iterator.
     pub safe modifier func iterReduce(it: PyIter): Value {
+        this.strIterItems(it);
         let iterF = this.builtinRef("iter");
         let tn = it.typeName;
         let k = it.kind;
@@ -3730,6 +3791,7 @@ pub class Builtins : TypeMethods {
     ## iterator.__setstate__(state): moves the iterator to an index, clipped
     ## as CPython clips it for each type; zip's and map's state is strict.
     pub safe modifier func iterSetState(it: PyIter, state: Value): void {
+        this.strIterItems(it);
         let tn = it.typeName;
         var i = it;
         if (tn == "zip" or tn == "map") {
@@ -5669,6 +5731,14 @@ pub class Builtins : TypeMethods {
     ## int(text, base) for a str: its Unicode digits and spaces count as
     ## ASCII ones; an error shows the str given.
     pub safe modifier func parseIntStr(text: string, base: int): Value {
+        # The common case first, with no copy of the text and no message
+        # made in advance: base 10, a sign and a few ASCII digits.
+        if (base == 10) {
+            let quick = smallDecimal(text);
+            if (quick != NOT_SMALL_DECIMAL) {
+                return Value.VInt(i_ = quick);
+            }
+        }
         return this.parseIntShown(asciiDigitsAndSpaces(text), base, strRepr(text));
     }
 
@@ -6060,7 +6130,22 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func parseFloatStr(text: string): float {
-        return this.parseFloatShown(text, strRepr(text));
+        if (plainFloatText(text)) {
+            # Most text is a plain number: parsed as parseFloatText would,
+            # without first quoting the text for its error message.
+            let c0 = text.byteAt(0);
+            let signed = c0 == 45 or c0 == 43;
+            let digits = if (signed) { text.slice(1) } else { text };
+            match parseFloat(digits) {
+                Ok(f) => {
+                    let value = if (c0 == 45) { -f } else { f };
+                    return value;
+                },
+                Err(_) => {},
+            }
+        }
+        let parsed = this.parseFloatShown(text, strRepr(text));
+        return parsed;
     }
 
     pub safe modifier override func erangeText(): string {
@@ -6929,7 +7014,8 @@ pub class Builtins : TypeMethods {
                 this.stdinEnsure();
             }
         }
-        let chunk = this.dspFileMethod.get(name) ?? 1;
+        # (contains_key and an index: `get(name) ?? 1` allocates its Option.)
+        let chunk = if (this.dspFileMethod.contains_key(name)) { this.dspFileMethod[name] } else { 1 };
         if (chunk == 2) {
             return this.fileMethodC2(name, sv, args, kwargs);
         }

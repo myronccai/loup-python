@@ -4,7 +4,7 @@
 ## repr, integer bases, and the format-spec mini-language.
 
 from core.math import (floor);
-from bigint import (exactDigits);
+from bigint import (exactDigits, floatParts);
 from values import (reversedStrings);
 import unicodedb as udb;
 
@@ -36,10 +36,65 @@ pub func isInfF(f: float): bool {
     return f > 1.7976931348623157e308 or f < -1.7976931348623157e308;
 }
 
+## floatDigits in ints, for a > 0 whose shortest decimal has at most 22
+## decimals and fits below 2^53 without its point: ("", 0) for the others.
+## For k = 0, 1, ... the decimals n / 10^k near a are tried: n and 10^k
+## are exact floats, so n / 10^k is the float the decimal reads back as,
+## as float() would read it. a * 10^k is within 1.5 of the integers that
+## could read back as a, so n - 1, n and n + 1 cover them. The first k with
+## one that does gives the shortest; two at one k (a tie) go the long way.
+pub func shortDigitsSmall(a: float): (string, int) {
+    let two53 = 9007199254740992.0;
+    let two52 = 4503599627370496.0;
+    var k = 0;
+    var p10 = 1.0;
+    while (k <= 22) {
+        let y = a * p10;
+        if (!(y < two53 - 1.0)) {
+            return ("", 0);
+        }
+        var n = 0;
+        if (y < two52) {
+            n = (y + 0.5) as int;
+        } else {
+            n = y as int;
+        }
+        var found = 0;
+        var hits = 0;
+        var m = n - 1;
+        while (m <= n + 1) {
+            if (m > 0 and (m as float) / p10 == a) {
+                found = m;
+                hits += 1;
+            }
+            m += 1;
+        }
+        if (hits > 1) {
+            return ("", 0);
+        }
+        if (hits == 1) {
+            var digits = str(found);
+            let point = digits.len() - k;
+            while (digits.len() > 1 and digits.endsWith("0")) {
+                digits = digits.slice(0, digits.len() - 1);
+            }
+            return (digits, point);
+        }
+        k += 1;
+        p10 = p10 * 10.0;
+    }
+    return ("", 0);
+}
+
 ## Decomposes a finite, non-zero float into its shortest round-trip decimal
 ## digits and the position of the decimal point (value = 0.DIGITS * 10^point).
 pub func floatDigits(f: float): (string, int) {
-    let s = str(if (f < 0.0) { 0.0 - f } else { f });
+    let a0 = if (f < 0.0) { 0.0 - f } else { f };
+    let (qd, qp) = shortDigitsSmall(a0);
+    if (qd != "") {
+        return (qd, qp);
+    }
+    let s = str(a0);
     let dot = s.index_of(".");
     var intPart = s;
     var frac = "";
@@ -184,10 +239,16 @@ pub func intText(n: int): string {
     return str(n);
 }
 
+## The digits of |n| in base (2 to 36), without a sign.
 pub func intDigits(n: int, base: int, upper: bool): string {
     let alphabet = if (upper) { "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" } else { "0123456789abcdefghijklmnopqrstuvwxyz" };
     if (n == 0) {
         return "0";
+    }
+    if (base == 10) {
+        let text = str(n);
+        let digits = if (n < 0) { text.slice(1) } else { text };
+        return digits;
     }
     var out: list[string] = [];
     var v = n;
@@ -328,7 +389,8 @@ pub func lowerAt(cs: list[string], i: int): string {
 
 ## str.split() with no separator: runs of whitespace separate, ends ignored.
 pub func splitWhitespace(s: string, maxsplit: int): list[string] {
-    if (maxsplit < 0 and !s.contains("\t") and !s.contains("\n") and !s.contains("\r") and asciiOnly(s)) {
+    # (asciiOnly rules out tab, LF, CR and the other whitespace below " ".)
+    if (maxsplit < 0 and asciiOnly(s)) {
         var out: list[string] = [];
         for (part in s.split(" ")) {
             if (part.len() > 0) {
@@ -343,10 +405,16 @@ pub func splitWhitespace(s: string, maxsplit: int): list[string] {
 ## True when every character of s is printable ASCII or a plain space (so
 ## " " is its only whitespace character besides tab, LF and CR).
 pub func asciiOnly(s: string): bool {
-    for (c in s.chars()) {
-        if (c < " " or c > "~") {
+    # (By bytes: chars() makes a str of each character. A character past
+    # ASCII has every byte of its UTF-8 above "~".)
+    let n = s.byteLength();
+    var k = 0;
+    while (k < n) {
+        let b = s.byteAt(k);
+        if (b < 32 or b > 126) {
             return false;
         }
+        k += 1;
     }
     return true;
 }
@@ -561,6 +629,88 @@ pub func floatSyntax(text: string, ascii: bool): string {
         return "";
     }
     return body;
+}
+
+## True when text is a float in ASCII and nothing else: an optional sign,
+## digits with at most one point, an optional exponent; no space,
+## underscore, other digit, inf or nan. floatSyntax leaves such text as it
+## is, so it can go to parseFloat without it.
+pub func plainFloatText(text: string): bool {
+    let n = text.byteLength();
+    if (n == 0 or n > 64) {
+        return false;
+    }
+    var i = 0;
+    let c0 = text.byteAt(0);
+    if (c0 == 45 or c0 == 43) {
+        i = 1;
+    }
+    var digits = 0;
+    while (i < n and text.byteAt(i) >= 48 and text.byteAt(i) <= 57) {
+        i += 1;
+        digits += 1;
+    }
+    if (i < n and text.byteAt(i) == 46) {
+        i += 1;
+        while (i < n and text.byteAt(i) >= 48 and text.byteAt(i) <= 57) {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if (digits == 0) {
+        return false;
+    }
+    if (i < n and (text.byteAt(i) == 101 or text.byteAt(i) == 69)) {
+        i += 1;
+        if (i < n and (text.byteAt(i) == 45 or text.byteAt(i) == 43)) {
+            i += 1;
+        }
+        var expDigits = 0;
+        while (i < n and text.byteAt(i) >= 48 and text.byteAt(i) <= 57) {
+            i += 1;
+            expDigits += 1;
+        }
+        if (expDigits == 0) {
+            return false;
+        }
+    }
+    let plain = i == n;
+    return plain;
+}
+
+## What smallDecimal gives for text it leaves to the full parse.
+pub const NOT_SMALL_DECIMAL: int = -9223372036854775807;
+
+## The value of text when it is an optional sign and 1 to 18 ASCII digits,
+## nothing else (no space, underscore or other digit, nothing that can
+## overflow): int(text) in base 10. NOT_SMALL_DECIMAL, which no such text
+## gives, for anything else.
+pub func smallDecimal(text: string): int {
+    let n = text.byteLength();
+    if (n == 0 or n > 19) {
+        return NOT_SMALL_DECIMAL;
+    }
+    var i = 0;
+    var neg = false;
+    let c0 = text.byteAt(0);
+    if (c0 == 45 or c0 == 43) {
+        neg = c0 == 45;
+        i = 1;
+    }
+    if (i == n or n - i > 18) {
+        return NOT_SMALL_DECIMAL;
+    }
+    var value = 0;
+    while (i < n) {
+        let c = text.byteAt(i);
+        if (c < 48 or c > 57) {
+            return NOT_SMALL_DECIMAL;
+        }
+        value = value * 10 + (c - 48);
+        i += 1;
+    }
+    let result = if (neg) { 0 - value } else { value };
+    return result;
 }
 
 ## text with its Unicode decimal digits as ASCII digits and its Unicode
@@ -841,6 +991,24 @@ pub func findSub(s: string, sub: string): int {
     return s.index_of(sub);
 }
 
+## Position of the first sub in s[st:en], counted from st (-1 when there
+## is none), for str.find and str.index: searched in windows that grow
+## from st, so a match near st costs no copy of the rest (reading a long
+## text line by line would be quadratic). sub is not empty.
+pub func findWindowed(s: string, sub: string, st: int, en: int): int {
+    var k = -1;
+    var width = 256 + sub.len();
+    while (k < 0) {
+        let stop = if (st + width < en) { st + width } else { en };
+        k = findSub(s.slice(st, stop), sub);
+        if (stop == en) {
+            break;
+        }
+        width = width * 8;
+    }
+    return k;
+}
+
 ## Position (in code points) of the first occurrence of sub at or after start.
 pub func findFrom(s: string, sub: string, start: int): int {
     if (start == 0) {
@@ -1062,7 +1230,24 @@ func checkSecondGrouping(cs: list[string], i: int, first: string): void {
     throw FormatError("Cannot specify both ',' and '_'.");
 }
 
+## The specs parseSpec has read, by their text: a spec is most often a
+## constant read again and again (f"{x:.2f}"). Up to 256 kept.
+let SPEC_CACHE: dict[string, FmtSpec] = {};
+
+## The format spec `spec` (format(), str.format, f-strings) as its parts;
+## FormatError for one CPython refuses. Kept for the next time (SPEC_CACHE).
 pub func parseSpec(spec: string): FmtSpec {
+    if (SPEC_CACHE.contains_key(spec)) {
+        return SPEC_CACHE[spec];
+    }
+    let made = parseSpecText(spec);
+    if (SPEC_CACHE.len() < 256) {
+        SPEC_CACHE[spec] = made;
+    }
+    return made;
+}
+
+func parseSpecText(spec: string): FmtSpec {
     let cs = spec.chars();
     let n = cs.len();
     var i = 0;
@@ -1421,11 +1606,60 @@ pub func roundDigits(digits: string, point: int, fracKeep: int): (string, int) {
     return (out.join(""), newPoint);
 }
 
+## fixedAbs in ints, for 0 < a < 1e15 and at most 3 decimals: a is
+## m * 2^e (floatParts: m < 2^53, and e < 0 here), so a * 10^prec is
+## m * 10^prec, which stays below 2^63, shifted right by -e bits, rounded
+## half-even from the bits shifted out as from the exact value. "" when it
+## does not apply (a shift of 63 bits, a larger a or precision, inf, nan).
+pub func fixedAbsSmall(a: float, prec: int): string {
+    if (prec < 0 or prec > 3 or !(a < 1000000000000000.0)) {
+        return "";
+    }
+    let (m, e) = floatParts(a);
+    if (e >= 0) {
+        return "";
+    }
+    var p10 = 1;
+    var k = 0;
+    while (k < prec) {
+        p10 = p10 * 10;
+        k += 1;
+    }
+    let scaled = m * p10;
+    let s = 0 - e;
+    var q = 0;
+    if (s <= 62) {
+        q = scaled >> s;
+        let r = scaled - (q << s);
+        let half = 1 << (s - 1);
+        if (r > half or (r == half and q % 2 == 1)) {
+            q += 1;
+        }
+    } else if (s == 63) {
+        return "";
+    }
+    # (A shift of 64 bits or more leaves less than a half: q is 0.)
+    var digits = str(q);
+    if (prec == 0) {
+        return digits;
+    }
+    if (digits.len() <= prec) {
+        digits = "0".repeat(prec + 1 - digits.len()) + digits;
+    }
+    let cut = digits.len() - prec;
+    let made = digits.slice(0, cut) + "." + digits.slice(cut);
+    return made;
+}
+
 ## Fixed-point text for |a| with `prec` decimals (no sign), correctly rounded
 ## (half-even) from the exact binary value, as CPython does.
 pub func fixedAbs(a: float, prec: int): string {
     if (a == 0.0) {
         return if (prec == 0) { "0" } else { "0." + "0".repeat(prec) };
+    }
+    let quick = fixedAbsSmall(a, prec);
+    if (quick != "") {
+        return quick;
     }
     let (d0, p0) = exactDigits(a);
     let (digits, point) = roundDigits(d0, p0, prec);
@@ -1493,7 +1727,8 @@ pub func stripTrailingZeros(s: string): string {
 pub func formatFloatSpec(f: float, spec: FmtSpec): string {
     var t = spec.ftype;
     let neg = f < 0.0 or (f == 0.0 and str(f).startsWith("-"));
-    let a = if (f < 0.0) { 0.0 - f } else { f };
+    # |f|, -0.0 included: its sign is in neg.
+    let a = if (neg) { 0.0 - f } else { f };
     var body = "";
     if (isNanF(f) or isInfF(f)) {
         body = if (isNanF(f)) { "nan" } else { "inf" };

@@ -255,3 +255,77 @@ def outer(a):
 
 
 print(list(gen(5)), outer(3)(4), outer("x")("y"))
+
+print("--- chains of int operations")
+
+
+class MyInt(int):
+    def __add__(self, other):
+        return "MyInt.__add__"
+
+
+def chain(a, b, c):
+    r1 = a * 2 % 7
+    r2 = a + b - c + 1
+    r3 = a * b * c
+    r4 = a // 3 * 3 + a % 3
+    r5 = (a + b) * c
+    pushed = [a * 2 + 1, b - a - c]
+    return r1, r2, r3, r4, r5, pushed
+
+
+for args in ((5, 3, 2), (0, 0, 0), (1023, 1, 1), (-5, 3, 2), (2 ** 31, 3, 2), (2 ** 62, 2 ** 62, 1), (9223372036854775807, 1, 0),
+             (-9223372036854775807, -1, 5), (True, 2, 3), (MyInt(4), 1, 2), (4, MyInt(1), 2), (2.5, 1, 2), (4, 1.5, 2), (3, 4, 10 ** 20)):
+    try:
+        print(args, chain(*args))
+    except Exception as e:
+        print(args, type(e).__name__, e)
+
+
+def chain_consts(n):
+    a = n * 3 - 1 + 2
+    b = n % 5 * 2.5
+    c = n // 2 // 0
+    return a, b, c
+
+
+for n in (4, -4, 2 ** 40):
+    try:
+        print(n, chain_consts(n))
+    except ZeroDivisionError as e:
+        print(n, "ZeroDivisionError", e)
+
+
+def long_chain(i):
+    total = 0
+    k = 0
+    while k < i:
+        total += k * 2 % 7
+        k += 1
+    return total, k * k * k * k * k
+
+
+print(long_chain(1000), long_chain(0))
+
+
+def multiline(a, b):
+    r = (a
+         * 2
+         + b)
+    return r
+
+
+calls = []
+
+
+def call_tracer(frame, event, arg):
+    if frame.f_code.co_name == "multiline":
+        calls.append(event)
+    return call_tracer
+
+
+print(multiline(3, 4))
+sys.settrace(call_tracer)
+print(multiline(3, 4), multiline(10, -3), long_chain(5))
+sys.settrace(None)
+print(calls[0], calls[-1], calls.count("call"), calls.count("return"))

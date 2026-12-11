@@ -216,61 +216,228 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 144 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 121 that need no C library (no `# lanes:
+All 153 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 130 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
 ## Performance
 
-Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-08.
+Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-10.
 Times are the best of three runs (five for startup); execution rows time
 the workload inside the script.
 
 | Workload | CPython 3.12 | CPython 3.15 | loup-python | vs 3.12 |
 |---|---|---|---|---|
-| `fib(20)`, recursive | 0.58 ms | 0.44 ms | 2.4 ms | ~4x |
-| 100k-iteration arithmetic loop | 9.9 ms | 7.3 ms | 24 ms | ~2.5x |
-| The same loop inside a function | 4.8 ms | 3.6 ms | 13 ms | ~2.5x |
-| Counting 18k words in a dict | 0.90 ms | 0.72 ms | 4.2 ms | ~4.5x |
-| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.6 ms | 25 ms | ~6x |
-| Coroutines: 100k `await`s of an `async def` call | 7.1 ms | 6.8 ms | 49 ms | ~7x |
-| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.13 ms | 1.1 ms | ~8x |
+| `fib(20)`, recursive | 0.58 ms | 0.42 ms | 2.4 ms | ~4x |
+| 100k-iteration arithmetic loop | 9.4 ms | 7.0 ms | 23 ms | ~2.5x |
+| The same loop inside a function | 4.8 ms | 3.5 ms | 10 ms | ~2x |
+| Counting 18k words in a dict | 0.87 ms | 0.65 ms | 3.8 ms | ~4.5x |
+| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.4 ms | 23 ms | ~5x |
+| Coroutines: 100k `await`s of an `async def` call | 7.3 ms | 6.4 ms | 47 ms | ~6.5x |
+| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.12 ms | 0.82 ms | ~6x |
 | Startup: `print(1)` | 15 ms | 12 ms | 4.4 ms | faster |
-| Startup with `import typing, dataclasses, enum, collections` | 27 ms | 18 ms | 57 ms, with the module cache written | ~2x |
+| Startup with `import typing, dataclasses, enum, collections` | 26 ms | 18 ms | 48 ms, with the module cache written | ~2x |
 
 Yes, these numbers are bad.. That is the first priority to investigate the implementation
 to see why the performance is not comparable.
 
-One operation, with the loop around it subtracted (2026-12-08). The
-middle column is loup-python a day earlier, before calls with defaults
-and keywords, method calls, constructors, property reads and `len` ran
-as frames of the calling loop:
+One operation, with the loop around it subtracted (2026-12-08; the
+`*args`, keyword-only, `f(*t)` and `C(1)` rows 2026-12-10). The middle column is
+loup-python on 2026-12-07, before calls with defaults and keywords,
+method calls, constructors, property reads and `len` ran as frames of
+the calling loop; the keyword-only row's is 2026-12-09:
 
 | Operation | CPython 3.15 | loup-python, 2026-12-07 | loup-python |
 |---|---|---|---|
 | `f(1)`, a plain call and return | 11 ns | 93 ns | 93 ns |
 | `f(1)` with a default left out | 13 ns | 1352 ns | 106 ns |
 | `f(n=1)` | 17 ns | 1543 ns | 160 ns |
-| `f(1)` into `*args` | 20 ns | 1296 ns | 410 ns |
-| `f(*t)` | 18 ns | 1061 ns | 1061 ns |
+| `f(1)` into `*args` | 18 ns | 1296 ns | 285 ns |
+| `f(1)` with a keyword-only default | 16 ns | 301 ns | 187 ns |
+| `f(*t)` | 16 ns | 1061 ns | 285 ns |
 | `o.m(1)`, a method call | 12 ns | 606 ns | 145 ns |
 | `C.s(1)`, a staticmethod | 21 ns | 385 ns | 118 ns |
 | `o.v`, an instance attribute | 3 ns | 204 ns | 43 ns |
 | `o.p`, a property | 11 ns | 656 ns | 191 ns |
 | `C()` with no `__init__` | 44 ns | 370 ns | 115 ns |
-| `C(1)` with an `__init__` | 52 ns | 830 ns | 370 ns |
-| `len(s)` | 6 ns | 175 ns | 65 ns |
+| `C(1)` with an `__init__` | 52 ns | 830 ns | 302 ns |
+| `len(s)` | 6 ns | 175 ns | 61 ns |
 
 The workloads in the first table use few of these (plain calls, loops,
 dict and generator steps), which is why they have not moved with them.
-Still on the general call path: `f(*t)`, `*args` and keyword-only
-parameters.
+A function with `*args`, keyword-only parameters or `**kwargs` binds its
+arguments on the VM's stack and runs as a frame of the calling loop, and
+so does `f(*t)` when the call has no keyword arguments.
 
 Every int result is a block the Loup runtime allocates and frees, about
 11 ns for the pair. The VM takes the ints 0 to 1023 from a table
-(`fib(20)` 2.8 ms to 2.4 ms; `x = n - 1` 27 ns to 16 ns); larger ones
+(`fib(20)` 2.8 ms to 2.3 ms; `x = n - 1` 27 ns to 16 ns); larger ones
 still allocate, which is most of what the loop rows above have left.
+
+Builtin functions and methods were the slowest common operations, 10 to
+30 times CPython's. Two changes cut them (2026-12-09). The dict that a
+builtin call passes for "no keyword arguments", and some lookups of
+names, no longer allocate on every call ([usersguide/loup-notes.md](usersguide/loup-notes.md) #43).
+The commonest ones are now found by number and read their arguments where
+they are on the VM's stack, with no argument list: `len`, `abs`,
+`isinstance`, `min`, `max`, `ord`, `repr`, `getattr`, `next`, and the
+everyday methods of str, list and dict
+([usersguide/architecture.md](usersguide/architecture.md), "The bytecode
+VM"). The rest are still found by name and take their arguments in a list.
+The middle column is before both changes:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `abs(n)` | 9 ns | 307 ns | 105 ns |
+| `isinstance(s, str)` | 9 ns | 440 ns | 187 ns |
+| `min(n, 3)` | 19 ns | 490 ns | 112 ns |
+| `s.startswith('ab')` | 13 ns | 560 ns | 71 ns |
+| `s.upper()` | 17 ns | 348 ns | 139 ns |
+| `s.strip()` | 21 ns | 580 ns | 332 ns |
+| `s.split()` | 43 ns | 1001 ns | 404 ns |
+| `s.find('c')` | 14 ns | 489 ns | 155 ns |
+| `s.replace('a', 'b')` | 36 ns | 462 ns | 171 ns |
+| `','.join(l)` | 33 ns | 511 ns | 242 ns |
+| `l.pop()` | 9 ns | 271 ns | 59 ns |
+| `l.extend(m)` | 14 ns | 394 ns | 75 ns |
+| `d.items()` | 23 ns | 421 ns | 136 ns |
+| `d.setdefault('a', 1)` | 14 ns | 331 ns | 100 ns |
+| `d.pop('a', None)` | 11 ns | 335 ns | 81 ns |
+| `d['a']` | 8 ns | 62 ns | 58 ns |
+| `str(n)` | 39 ns | 472 ns | 179 ns |
+| `int(s)` | 24 ns | 1491 ns | 124 ns |
+| `'%s=%d' % (s, 3)` | 83 ns | 1600 ns | 804 ns |
+
+What is left of the fast ones is mostly the result: a new str, list or
+view object, or an int past 1023, is an allocation, about 40 ns each.
+`s.strip()` and `s.split()` spend most of their time in the string code
+itself. `int`, `str`, `float`, `list`, `tuple` and `type` called with one
+argument, `hash` and `sum` are found by number too (2026-12-10), and
+`int(s)` of a few ASCII digits no longer copies the string and words its
+error message before reading it. `%` is an operator, not a call; see
+formatting below.
+
+Attribute stores, `__slots__` and float arithmetic (2026-12-10). A store
+to an instance attribute went through the class's `__setattr__` lookup
+and its descriptors on every call, and a `__slots__` attribute through
+its member descriptor's builtin setter or getter; the VM now does both
+itself when the class has neither its own `__setattr__` nor a descriptor
+of that name in front. A class attribute that is no descriptor is read
+from the class directly when the class's metaclass is `type`. Floats are added, subtracted, multiplied and
+divided in the VM, as ints were. The middle column is loup-python the
+day before:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-09 | loup-python |
+|---|---|---|---|
+| `o.a = v`, an instance attribute | 3 ns | 140 ns | 70 ns |
+| `C.a`, a class attribute | 2 ns | 120 ns | 46 ns |
+| `s.a`, a `__slots__` attribute | 2 ns | 602 ns | 48 ns |
+| `s.a = v` | 4 ns | 608 ns | 73 ns |
+| `S(i)`, `__slots__` and two stores in `__init__` | 45 ns | 1530 ns | 410 ns |
+| `P(i, i)`, a `dataclass(slots=True)` | 47 ns | 1602 ns | 467 ns |
+| `x * y`, floats | 9 ns | 89 ns | 64 ns |
+| `type(x)` | 4 ns | 232 ns | 126 ns |
+| `sum(l)`, three ints | 29 ns | 503 ns | 135 ns |
+| `list(t)` | 40 ns | 345 ns | 188 ns |
+
+A small simulation using these (50 objects with `__slots__` vectors,
+400 steps of method calls, attribute updates and float arithmetic) went
+from 216 ms to 53 ms; CPython 3.12 takes 6.8 ms and 3.15 4.6 ms.
+
+Formatting (2026-12-10). A float's fixed-point text was worked out from
+its exact decimal expansion in big ints, and its shortest `repr` by the
+Loup runtime trying every precision up to 17 with `snprintf` and
+`strtod`; both are now done in ints where the result fits, and the
+others still take those ways. `%` and `str.format` keep the formats they
+take apart, a format spec is read once, and the f-string ops for a
+field with no spec run in the VM:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-09 | loup-python |
+|---|---|---|---|
+| `f'{x:.2f}'` | 99 ns | 7274 ns | 718 ns |
+| `'%.3f' % x` | 101 ns | 6365 ns | 1098 ns |
+| `repr(x)`, `x = 3.14159` | 122 ns | 2750 ns | 547 ns |
+| `str(x)`, `x = 0.1` | 95 ns | 1067 ns | 464 ns |
+| `float('1.25')` | 33 ns | 1864 ns | 702 ns |
+| `f'{n:5d}'` | 95 ns | 1535 ns | 595 ns |
+| `'{}={}'.format(s, n)` | 91 ns | 1243 ns | 651 ns |
+| `f'{s}={n}'` | 59 ns | 614 ns | 253 ns |
+
+A float `repr` that needs 17 digits (`0.1 + 0.2`) still goes to the
+runtime, as do fixed-point texts past three decimals or 10^15.
+
+Indexes, slices, pairs and sorting (2026-12-10). Each index conversion
+worded its error message, with the value's type name, before it looked at
+the value; a slice copied itself before it was cut; `for i, x in
+enumerate(l)` made a tuple for each item and took it apart again; and
+`sorted` called the general comparison for each pair of ints:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-09 | loup-python |
+|---|---|---|---|
+| `l[1:3]` | 31 ns | 1558 ns | 359 ns |
+| `s[1:3]` | 25 ns | 618 ns | 275 ns |
+| `l[3] = i` | 3 ns | 192 ns | 53 ns |
+| `a, b = t` | 3 ns | 87 ns | 41 ns |
+| `for j, x in enumerate(l)`, 10 items | 166 ns | 3605 ns | 1479 ns |
+| `for a, b in zip(l, l)`, 10 items | 241 ns | 5884 ns | 1870 ns |
+| `for k, v in d.items()`, 3 items | 81 ns | 1649 ns | 808 ns |
+| `sorted(l)`, 10 ints in order | 86 ns | 1686 ns | 681 ns |
+| `sorted(l)`, 1000 ints reversed | 3.4 µs | 179 µs | 67 µs |
+
+A sort with a key function still calls it through the general call path
+(`l.sort(key=len)` of three strs: 2.2 µs against CPython's 75 ns).
+
+Characters and sets (2026-12-10). Each character a str gave, by
+iteration, an index or `chr()`, was a new value and string, and `iter()`
+of a str listed all its characters first; `set.add` went through the
+general method call. The one-character strs of Latin-1 are now kept, as
+CPython keeps them, and a str of ASCII characters is iterated where it
+is:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-09 | loup-python |
+|---|---|---|---|
+| `s[3]` | 11 ns | 251 ns | 77 ns |
+| `chr(97)` | 16 ns | 399 ns | 77 ns |
+| `for ch in s`, 8 characters | 62 ns | 1565 ns | 722 ns |
+| `list(s)`, 8 characters | 80 ns | 1760 ns | 885 ns |
+| `st.add(3)` | 19 ns | 430 ns | 120 ns |
+| `st.discard(3)` | 17 ns | 448 ns | 115 ns |
+
+Lists and tuples (2026-12-10). A list or tuple that `+`, a slice, a
+display, `sorted`, `zip` or `str.split` made was built in a local list
+and then copied into the new object, and `list(l)` copied its items one
+by one; a tuple of constants was built each time it was evaluated, and
+its dict key with it; and a tuple's dict key and `hash()` were made from
+a list of its items' parts. The items now go into the new object's own
+list, the compiler makes a tuple of constants once, `list(range())`
+takes its ints from the small-int table, and `min` and `max` of one list
+or tuple of ints are answered in the VM loop:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-09 | loup-python |
+|---|---|---|---|
+| `l + l`, 10 items | 38 ns | 971 ns | 595 ns |
+| `l[::2]`, 10 items | 31 ns | 1466 ns | 717 ns |
+| `list(l)`, 10 items | 46 ns | 485 ns | 194 ns |
+| `list(range(10))` | 86 ns | 1192 ns | 796 ns |
+| `[x, x, x]` | 28 ns | 223 ns | 186 ns |
+| `max(l)`, 10 ints | 82 ns | 561 ns | 147 ns |
+| `s.split()`, 5 words | 47 ns | 1172 ns | 580 ns |
+| `(x, y)` | 12 ns | 186 ns | 147 ns |
+| `t + t`, 5 items | 26 ns | 607 ns | 368 ns |
+| `c in ('a', 'b', 'c')` | 21 ns | 426 ns | 98 ns |
+| `dt[(1, 2)]` | 9 ns | 869 ns | 88 ns |
+| `dt[(i, j)]` | 32 ns | 848 ns | 614 ns |
+| `hash((i, j))` | 32 ns | 586 ns | 273 ns |
+| `list(d.items())`, 10 items | 143 ns | 3466 ns | 2804 ns |
+| `list(zip(l, l))`, 10 items | 316 ns | 5296 ns | 3241 ns |
+
+A tuple is still four allocations (the object, its list, the list's
+growth and the value) against CPython's one, which is most of what is
+left in `(x, y)`, `zip` and `dict.items()`. Moving a list built in a
+local into the new object, instead of building it there, would need
+Loup's `takes`, which is not safe in native builds
+([usersguide/loup-notes.md](usersguide/loup-notes.md) #44 and #46).
 
 Imported modules are cached as parsed trees with their bytecode in
 `__pycache__`, as CPython caches bytecode, so only the first run of a

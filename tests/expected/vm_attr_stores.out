@@ -1,0 +1,64 @@
+plain 4 6 9 [('a', 4), ('b', 6), ('c', 9)]
+  Logged.__setattr__ x 1
+logged 1
+before hook 2
+  hook v 4
+after hook 40
+hook deleted 5
+  hook w 6
+on the child 60
+child's deleted 7
+  setter 5
+property 5 5
+read-only property -> AttributeError: property 'ro' of 'WithProp' object has no setter
+  __set__ 1
+descriptors got 2 3 4 5 10 [('c', 3), ('k', 5), ('n', 2), ('s', 4)]
+__class__ store Other Other
+__dict__ store 1 {'z': 1}
+after __dict__ {'z': 1, 'y': 2} True
+dict asked first {'a': 100, 'b': 2, 'new': 'n'} 100 n
+dict written -1
+exception ('changed',) 7 1 ['n']
+slots 2 bee
+unset slot -> AttributeError: 'S' object has no attribute 'b'
+no __dict__ -> AttributeError: 'S' object has no attribute 'zz' and no __dict__ for setting new attributes
+slots vars -> TypeError: vars() argument must have __dict__ attribute
+slots and __dict__ 1 2 {'other': 2}
+after __dict__ use 4 3 ['more', 'other']
+__getattr__ for an unset slot missing a
+set slot 1
+subclass of slotted 5
+  prop over slot 6
+  prop over slot 7
+property over a slot prop
+member under another name 42 42
+member on an unrelated class -> TypeError: descriptor 'a' for 'S' objects doesn't apply to a 'Unrelated' object
+member read on an unrelated class -> TypeError: descriptor 'a' for 'S' objects doesn't apply to a 'Unrelated' object
+cached slot 2
+  prop set 5
+after property prop now
+member back 6
+w holds v's member 8 8
+subclass of the owner 1
+another class's member -> TypeError: descriptor 'x' for 'SB' objects doesn't apply to a 'SC' object
+before __bases__ 1
+after __bases__ Base2.x
+store after __bases__ -> AttributeError: property 'x' of 'Moving' object has no setter
+dataclasses DC(x=1, y=2) DS(x=3, y=4)
+frozen -> FrozenInstanceError: cannot assign to field 'x'
+slotted dataclass extra -> AttributeError: 'DS' object has no attribute 'z' and no __dict__ for setting new attributes
+list subclass [1] t
+function attribute 1
+traced 2 8 9 True
+loop (999, 1000)
+--- class attribute reads
+1 1.5 str b'bytes' (1, 2) [1] {'k': 1} None True 1180591620717411303424 <built-in function len> Base shadows type.mro from Base
+True meth st cm of K property ('Desc.__get__', None, 'K') DataDesc.__get__ K's doc K
+mappingproxy __main__ K ['K', 'Base', 'object'] Base
+2 added later
+True gone
+AttributeError: type object 'K' has no attribute 'missing'
+own from the metaclass metaclass property of M Meta.__getattr__ anything
+7 intsub intsub
+str from Base
+--- exit 0

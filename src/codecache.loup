@@ -10,7 +10,7 @@
 ## makes) is written whole where it is referred to.
 
 from ast import (Stmt, Expr, Pattern, FuncDef, ClassDef);
-from values import (Value, CodeObj, PyTuple);
+from values import (Value, CodeObj, PyTuple, constTupleId);
 from astcodec import (AstWriter, AstReader);
 
 ## A module read from the cache: its statements, and its code when it was
@@ -397,7 +397,7 @@ safe func readConst(r0: AstReader): Value {
             items.push(readConst(r));
             k += 1;
         }
-        return Value.VTuple(o_ = PyTuple(0, items));
+        return Value.VTuple(o_ = PyTuple(constTupleId(), items));
     }
     r.bad = true;
     return Value.VNone;

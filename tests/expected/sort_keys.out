@@ -1,0 +1,36 @@
+['', 'Z', 'a', 'ab', 'apple', 'date', 'fig', 'fig', 'kiwi', 'lime', 'pear', 'plum', 'ß', 'é', '😀'] ['😀', 'é', 'ß', 'plum', 'pear', 'lime', 'kiwi', 'fig', 'fig', 'date', 'apple', 'ab', 'a', 'Z', ''] ['', 'é', 'Z', 'a', '😀', 'ß', 'ab', 'fig', 'fig', 'pear', 'kiwi', 'plum', 'date', 'lime', 'apple'] ['apple', 'pear', 'kiwi', 'plum', 'date', 'lime', 'fig', 'fig', 'ab', 'é', 'Z', 'a', '😀', 'ß', '']
+['', 'Z', 'a', 'ab', 'apple', 'lime', 'date', 'fig', 'fig', 'kiwi', 'plum', 'pear', 'ß', 'é', '😀'] ['', 'a', 'ab', 'apple', 'date', 'fig', 'fig', 'kiwi', 'lime', 'pear', 'plum', 'Z', 'ß', 'é', '😀']
+[-49, -49, -45, -42, -42, -34, -31, -31, -30, -26, -21, -21, -20, -17, -12, -3, -1, 0, 10, 10, 10, 10, 16, 19, 19, 20, 20, 24, 25, 25, 27, 27, 30, 31, 31, 35, 41, 44, 47, 49] [49, 47, 44, 41, 35, 31, 31, 30, 27, 27, 25, 25, 24, 20, 20, 19, 19, 16, 10, 10, 10, 10, 0, -1, -3, -12, -17, -20, -21, -21, -26, -30, -31, -31, -34, -42, -42, -45, -49, -49] [0, -1, -3, 10, 10, 10, 10, -12, 16, -17, 19, 19, -20, 20, 20, -21, -21, 24, 25, 25, -26, 27, 27, 30, -30, 31, -31, 31, -31, -34, 35, 41, -42, -42, 44, -45, 47, -49, -49, 49] [-49, -49, 49, 47, -45, 44, -42, -42, 41, 35, -34, 31, -31, 31, -31, 30, -30, 27, 27, -26, 25, 25, 24, -21, -21, -20, 20, 20, 19, 19, -17, 16, -12, 10, 10, 10, 10, -3, -1, 0]
+[-42, -49, -21, 0, -21, -49, 35, 49, -42, -20, -34, 30, -26, 16, 44, -12, 10, 24, 10, 10, 10, 31, 31, 25, -3, -17, -31, -31, 25, -45, 19, 19, -30, 47, 27, 27, 20, 41, 20, -1] [49, 47, 44, 41, 35, 31, 31, 30, 27, 27, 25, 25, 24, 20, 20, 19, 19, 16, 10, 10, 10, 10, 0, -1, -3, -12, -17, -20, -21, -21, -26, -30, -31, -31, -34, -42, -42, -45, -49, -49] [3, 2, 1]
+[0a, 0j, 0k, 1h, 1l, 1n, 2b, 2i, 2o, 3c, 3d, 3e, 3f, 3g, 3m, 3p] [3c, 3d, 3e, 3f, 3g, 3m, 3p, 2b, 2i, 2o, 1h, 1l, 1n, 0a, 0j, 0k] [0a, 0j, 0k, 1h, 1l, 1n, 2b, 2i, 2o, 3c, 3d, 3e, 3f, 3g, 3m, 3p]
+[3p, 3m, 3g, 3f, 3e, 3d, 3c, 2o, 2i, 2b, 1n, 1l, 1h, 0k, 0j, 0a]
+0 True True True True [] []
+1 True True True True [1] ['1']
+2 True True True True [1, 2] ['1', '2']
+3 True True True True [2, 3, 3] ['2', '3', '3']
+7 True True True True [0, 1, 2, 3, 4] ['0', '1', '2']
+8 True True True True [1, 1, 1, 3, 4] ['1', '1', '1']
+9 True True True True [0, 1, 1, 2, 4] ['0', '1', '1']
+16 True True True True [0, 1, 1, 1, 1] ['0', '1', '1']
+17 True True True True [1, 3, 4, 4, 8] ['1', '10', '10']
+100 True True True True [1, 2, 2, 2, 3] ['1', '10', '100']
+257 True True True True [0, 1, 2, 2, 3] ['0', '1', '10']
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [9, 8, 7, 6, 5, 4, 3, 2, 1, 0] [5, 5, 5] [2, 1] ['a', 'b', 'c']
+[False, True, 1, 2] [0.5, 1, True, 1.5] [-1180591620717411303424, 1, 1180591620717411303424] [3, 2, 1]
+[1.0, 2, 3] [(1, 'z'), (2, 'a'), (2, 'b')] [[1, 5], [2]] [1, 3]
+nan 3
+[4] [4] [] [1]
+    TypeError: '<' not supported between instances of 'str' and 'int'
+    TypeError: '<' not supported between instances of 'int' and 'str'
+    TypeError: '<' not supported between instances of 'NoneType' and 'int'
+    TypeError: '<' not supported between instances of 'int' and 'str'
+    ZeroDivisionError: division by zero
+    TypeError: 'int' object is not callable
+    TypeError: sort() got an unexpected keyword argument 'bad'
+    TypeError: sorted expected 1 argument, got 0
+    TypeError: sorted expected 1 argument, got 2
+[1, 2, 3] ['b', 'a'] [0y, 1x, 1z]
+    ValueError: list modified during sort
+[1, 2, 3]
+[1, 2, 3] [2000, 1999, 1998] True [2000, 1990, 1980, 1970, 1960, 1950, 1940, 1930, 1920, 1910, 1900, 1890]
+--- exit 0

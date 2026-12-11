@@ -1,0 +1,43 @@
+(1, 2, ()) (1, 2, ()) (0, 1, (2, 3))  3 ab 7 11
+(1, 3) ((1, 2), {}) ((1, 2), {}) ((1, 2), {'k': 1}) ((), {'x': 2}) (1, 2, (1, 2)) (0, 1, (2,)) (0, 9, ())
+1-2
+
+2 1 2 3 True 3 None None
+[1, 2] [1, 3] 5 7 (1, 2) {'a': 1}
+(1, 2) (1, 2) (1, 2) ('C', (1, 2)) ('C', (1, 2)) (1, 0) (1, 2) (1, 2) 2
+[1] 5 {'k': 1} 8 [2]
+coroutine (1, 2)
+[1, 2] x
+6 (5, 4, 3, 2, 1) [3, 7] {2}
+TypeError: g() takes 2 positional arguments but 4 were given
+TypeError: Value after * must be an iterable, not int
+TypeError: g() missing 1 required positional argument: 'b'
+TypeError: 'int' object is not callable
+TypeError: f() got an unexpected keyword argument 'c'
+TypeError: g() got multiple values for argument 'b'
+TypeError: kwonly() takes 1 positional argument but 2 were given
+TypeError: C.m() missing 1 required positional argument: 'self'
+TypeError: Plain.__init__() missing 1 required positional argument: 'x'
+TypeError: len() takes exactly one argument (0 given)
+TypeError: Value after * must be an iterable, not NoneType
+TypeError: bad operand type for abs(): 'str'
+3 (1, 2) 2
+line 97 g() missing 1 required positional argument: 'b'
+--- functions with *args, keyword-only parameters or **kwargs, run as frames of the caller
+(1, ()) (1, (2, 3)) (1, 1) (1, {'seen': True}) (2, {'seen': True}) (1, 2, (), 3, {}) (1, 9, (8, 7), 3, {}) [('a', (1, 2)), ('k', {})] (4, 5) 50
+[(0, ()), (1, ())] [(1, ()), (2, ())] (7, 1) (3, {'seen': True})
+(1, 99)
+TypeError: kwo() missing 1 required keyword-only argument: 'm'
+TypeError: kwo2() missing 1 required keyword-only argument: 'k'
+TypeError: star() missing 1 required positional argument: 'a'
+TypeError: dkw() takes 1 positional argument but 2 were given
+TypeError: mixed() missing 1 required positional argument: 'a'
+TypeError: kwo2() takes 1 positional argument but 2 were given
+raised (1, 2) [152, 142]
+((1, 2), {}) ((), {}) 2 ((5,), {'key': 0}) ((5,), {'key': 1})
+TypeError: Init.__init__() missing 1 required positional argument: 'self'
+TypeError: Sub.__init__() got an unexpected keyword argument 'k'
+RecursionError maximum recursion depth exceeded
+0
+--- exit 0
+  errors(lambda: g(*t, *t), lambda: g(*5), lambda: g(*[1]), lambda: (5)(*t), lambda: f(*t, c=1), lambda: g(*t, b=1),

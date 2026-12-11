@@ -39,7 +39,7 @@
 
 from ast import (Expr, Stmt, Arg, DictItem, FuncDef, ClassDef, Param, Handler, WithItem, MatchCase, CompFor, Pattern,
     ImportName, PARAM_NORMAL, UOP_NEG, UOP_NOT, UOP_POS, UOP_INVERT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN, exprPos);
-from values import (Value, CodeObj, PyTuple);
+from values import (Value, CodeObj, PyTuple, constTupleId);
 from parser import (compIsAsync, compIter0, NameUses, sortStrings, docOf);
 
 # Opcodes. The VM matches the frequent ones first, in its own order.
@@ -2220,10 +2220,15 @@ pub class Compiler {
                     this.cStarredList(elts, true);
                     this.emit(OPC_LIST_TO, 1);
                 } else {
-                    for (x in elts) {
-                        this.cExpr(x);
+                    match constTupleOf(elts) {
+                        Some(tv) => { this.constant(tv); },
+                        None => {
+                            for (x in elts) {
+                                this.cExpr(x);
+                            }
+                            this.emit(OPC_BUILD_TUPLE, elts.len());
+                        },
                     }
-                    this.emit(OPC_BUILD_TUPLE, elts.len());
                 }
             },
             Expr.SetLit(elts) => {
@@ -2413,7 +2418,21 @@ pub class Compiler {
     ## the function.
     pub safe modifier func cArgsEx(args: list[Arg], meth: int): void {
         this.emit(OPC_BUILD_LIST, 0);
-        this.emit(OPC_BUILD_MAP, 0);
+        # A call with no keyword arguments has None for its keyword dict:
+        # no dict is made, and CALL_EX can run as a CALL (Interp.vmExArrange).
+        var anyKw = false;
+        for (a in args) {
+            match a {
+                Arg.Kw(_, _) => { anyKw = true; },
+                Arg.DStar(_) => { anyKw = true; },
+                _ => {},
+            }
+        }
+        if (anyKw) {
+            this.emit(OPC_BUILD_MAP, 0);
+        } else {
+            this.constant(Value.VNone);
+        }
         for (a in args) {
             match a {
                 Arg.Pos(x) => {
@@ -2991,6 +3010,36 @@ func hasStarred(elts: list[Expr]): bool {
         }
     }
     return false;
+}
+
+## The tuple a display of literals (and of such displays) makes, as one
+## constant, as CPython folds it: it is made once, and a dict key made of
+## it is kept with it (PyTuple.keyCache). None for any other display.
+func constTupleOf(elts: list[Expr]): Option[Value] {
+    if (elts.len() == 0) {
+        return None;
+    }
+    var items: list[Value] = [];
+    for (x in elts) {
+        match x {
+            Expr.IntLit(v) => { items.push(Value.VInt(i_ = v)); },
+            Expr.FloatLit(f) => { items.push(Value.VFloat(f_ = f)); },
+            Expr.StrLit(s) => { items.push(Value.VStr(s_ = s)); },
+            Expr.BytesLit(s) => { items.push(Value.VBytes(b_ = s)); },
+            Expr.NoneLit => { items.push(Value.VNone); },
+            Expr.TrueLit => { items.push(Value.VBool(b_ = true)); },
+            Expr.FalseLit => { items.push(Value.VBool(b_ = false)); },
+            Expr.TupleLit(inner) => {
+                match constTupleOf(inner) {
+                    Some(tv) => { items.push(tv); },
+                    None => { return None; },
+                }
+            },
+            _ => { return None; },
+        }
+    }
+    let folded = Value.VTuple(o_ = PyTuple(constTupleId(), items));
+    return Some(folded);
 }
 
 ## A tuple object of constants (CALL_KW's keyword names).

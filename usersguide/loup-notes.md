@@ -45,6 +45,11 @@ column was checked on 2026-11-27.
 | 32 | Native: `Thread.spawn` threads have a 512 KiB stack, and a reachable `Thread.spawn` makes every count atomic | n/a | n/a | limit, cost (avoided) |
 | 41 | Native: an enum element dropped by its list (`xs.pop();` with the result unused, a list that dies) is released through a lookup of the enum's name | n/a | n/a | cost (avoided for pops) |
 | 42 | Native: a `match` used as a statement keeps a result slot and frees it as a string in every arm | n/a | n/a | cost (avoided in the VM's loop) |
+| 43 | Native: a dict that is a field is copied when passed; `get(k) ?? n` allocates | n/a | n/a | cost (avoided on the call paths) |
+| 44 | Native: a list field or a borrowed list parameter passed to a `takes` parameter is shared, not copied (fixed natively on Loup main for 1.36.2; `loup run` loup#2689) | n/a | n/a | bug (`takes` not used) |
+| 45 | `loup run`: `core.math.pow` of a negative exponent is not correctly rounded (loup#2690) | n/a | n/a | bug (tests avoid it) |
+| 46 | Native: a list given to a `takes` parameter can be freed twice (fixed on Loup main for 1.36.2) | n/a | n/a | bug (`takes` not used) |
+| 47 | Native: an interpolated string is a concatenation per piece | n/a | n/a | cost (measured where it matters) |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -413,6 +418,15 @@ loup#1287 (fix on a branch, not in 1.35.0) covers the `scopedBuiltin` site
 The VM's value stack is already in a field (`VmStack`), so #18 will not
 apply once `Value` is released.
 
+Measured on 2026-12-09 (peak footprint, native): an empty `for _ in
+range(n)` keeps about 33 bytes per iteration, a call of a class's
+`__next__` through `next()` about 280, through `zip` about 600, and a
+raised and caught exception about 3.2 KB. CPython's `test_itertools`
+peaks near 90 GB in `test_tee_del_backward` (20 million items through a
+`tee`, about 4 KB each), so whether that module finishes or is killed
+(exit -9, "crash" in specs/cpython-tests.md) depends on the machine's
+free memory, not on the change being tested.
+
 ## 25. Native: the C runtime lacks io.fs's handle calls and io.proc.pid
 
 `io.fs.directory()` (with `DirHandle.stat`, `list` and `FileHandle.info`,
@@ -522,6 +536,16 @@ indexes the list through the field path (`chars.cs[i]`,
 `this.toks.items[this.p]`). Comparing a list element's field through the
 path (`this.toks.items[this.p].kind`) also avoids copying the element,
 which `let t = this.toks[this.p]` does.
+
+The same holds for a `for` loop over a list field whose body makes such a
+call: the list is copied before the loop starts. It was copied in
+`map`'s and `zip`'s steps (`for (s in it.subs)`, around `iterNext`), in a
+tuple's hash (`for (x in t.items)`, around `hashInt`), in `x in t` and
+`except (A, B)` (around `pyEq` and `excMatches`): `list(map(abs, l))` of
+ten items took 3.9 us and takes 2.9 us with the loops indexing the field
+in place (`while (k < n) { ... t.items[k] ... }`, 2026-12-10). A loop
+whose body calls nothing that may write, such as `classLookup`'s over
+`c.mro`, copies nothing.
 
 ## 29. A Loup stack overflow is a segmentation fault (loup#2367)
 
@@ -806,3 +830,181 @@ A loop of a 5-arm `match` on an int, per iteration:
 empty instruction (`pass`) from 4.1 ns to 2.9 ns. The matches inside its
 arms, and every other statement `match` of the interpreter, still make
 the call. Reported to Loup as ask `ak_5023WGM62JYS` (2026-12-08).
+
+## 43. Native: a dict that is a field is copied when passed; `get(k) ?? n` allocates
+
+On 1.35.0 native, measured with breakpoint counts on the runtime's
+functions around one Python builtin call (`abs(n)`):
+
+- **A dict field passed as an argument is copied.** `this.callValue(f,
+  args, this.noKwargs)` compiled to `__loup_runtime_value_copy` of the
+  field (`dict_copy`, an allocation) and a release after the call, about
+  50 ns of a 300 ns call, although the dict is empty and never written.
+  The same happens for a field of another object (`box.d`), for a `let`
+  field, and for a module-level `let`. A local or a parameter is lent (a
+  retain). A callee the compiler can see does not write the field gets a
+  retain too, so a small test does not show it. The VM's loop therefore
+  takes its empty dict as a parameter (architecture.md, "no keyword
+  arguments").
+- **`d.get(k) ?? n` on a `dict[string, int]` allocates** the Option it
+  returns (`__loup_runtime_dict_get_str_opt` calls `val_alloc`).
+  `if (d.contains_key(k)) { d[k] } else { n }` hashes twice and is about
+  20 ns faster. The dispatch tables of the builtins are read that way.
+- **A local `{}` is made each time its function is entered** (43 ns
+  measured on `vmExec`), and a list literal `[x]` costs about 40 ns.
+
+Reported to Loup as ask `ak_CDCSQ15P3Y1R` (2026-12-08); the cost of the
+allocations themselves is ask `ak_JD1JXSVH7ADS`.
+
+## 44. Native: a list passed to `takes` from a field or a parameter is shared
+
+Storing a list parameter in a field copies the list (`mkList` hands its
+items to `PyList`'s constructor: `__loup_runtime_list_copy`, about 33 ns
+of the 194 ns a ten-item list took in a test program). With the
+parameter declared `takes` the list moves instead, and the same program
+took 162 ns. The compiler accepts `takes` only of a value the caller can
+give up: a local used again afterwards is `E_USE_AFTER_TAKE`. But a field
+(`mk2(takes: h.xs)`) and the function's own borrowed parameter
+(`mk2(takes: xs)`) are accepted, and on 1.35.0 native they are not
+copied, as the spec says a copyable value is (core §1-8.11, MOVEB-1):
+the callee's list is the caller's.
+
+```loup
+class Box2 {
+    pub let id: int;
+    pub var items: list[int] = [];
+
+    new(id: int, takes items: list[int]) {
+        this.id = id;
+        this.items = items;
+    }
+}
+
+class Holder {
+    pub var xs: list[int] = [1, 2];
+    new() {}
+}
+
+func mk2(takes xs: list[int]): Box2 {
+    return Box2(1, takes: xs);
+}
+
+func main(): void {
+    let h = Holder();
+    var c = mk2(takes: h.xs);
+    c.items.push(9);
+    println(i"box {$ c.items.len() $} field {$ h.xs.len() $} (expected 3 and 2)");
+}
+```
+
+prints `box 3 field 3` and stops with SIGTRAP (exit 133) when the two
+owners are released. Through a borrowed parameter (`func viaParam(xs:
+list[int]): Box2 { return mk2(takes: xs); }`, called with a local) the
+caller's local grows with the box's list too. `xs.clone()` passed instead
+is a correct copy but costs more than the constructor's own copy (290 ns
+against 194), and moving the items into a list made empty first
+(`takeItems(takes: xs)`) saves nothing (206 ns). loup-python therefore
+uses no `takes`, and `mkList` keeps the constructor's copy. A local
+moved this way is not safe either (46). Found and reported 2026-12-10:
+fixed natively on Loup main for 1.36.2 (the repro prints 3 and 2);
+`loup run` still shares the list (loup#2689).
+
+## 45. `loup run`: `pow` of a negative exponent is not correctly rounded
+
+A Python `10 ** -9` (an int to a negative int power) is
+`Value.VFloat(f_ = pow(10.0, -9.0))`, with `pow` from `core.math`. Native
+builds give `1e-09`, as CPython does, which uses the same C library's
+`pow`. Under `loup run` the same expression gives
+`1.0000000000000009e-09`, and `10 ** -5` gives `1.0000000000000006e-05`;
+`2.0 ** -30`, a power of two, is exact on both. A small Loup program
+calling `pow` printed nothing at all under `loup run` (not even a line
+before the call), so the repro is loup-python itself:
+`PYTHONHOME=$PWD/build loup run src/main.loup script.py` with
+`print(repr(10 ** -9))`. loup-python keeps the C library's `pow`, which
+native builds need to match CPython digit for digit; the golden tests
+that run on the `loup run` lane divide by a power of ten instead
+(`fast_format`). Found and reported 2026-12-10: loup#2690 (`loup run`
+only).
+
+(The small program printed nothing because `loup run` does not call
+`main` itself: see 46.)
+
+## 46. Native: a list given to a `takes` parameter can be freed twice
+
+A list given to a `takes` parameter and stored in an object (a
+constructor's `this.items = xs`, or a function's `o.items = xs`) can
+reach the object already freed, or be freed again later. Natively the
+program below traps (exit 133) in the first few iterations, also with
+`MallocScribble=1`; `loup run` prints `sum 500000`. The list is a local
+made by a call; one given straight from a call's result arrives with a
+garbage length and aborts (exit 134) on the first use. Some shapes ran
+correctly (a local copied from a field and pushed to, 2 million times),
+which is why a timing loop did not show it: loup-python ran its golden
+tests intermittently with heap corruption (`pdb_stdin`, a libmalloc
+assertion in `list_alloc_hdr` under `vmPopN`) when `BUILD_LIST`, list
+slices, `sorted`, `list()`, `str.split` and `l + l` moved their new list
+into the `PyList` this way.
+
+```loup
+class Elt {
+    pub let n: int;
+    new(n: int) {
+        this.n = n;
+    }
+}
+
+class BoxT {
+    pub var items: list[Elt];
+    new(takes xs: list[Elt]) {
+        this.items = xs;
+    }
+}
+
+func fresh(n: int): list[Elt] {
+    var xs: list[Elt] = [];
+    var i = 0;
+    while (i < n) {
+        xs.push(Elt(i));
+        i += 1;
+    }
+    return xs;
+}
+
+func main(): void {
+    var sum = 0;
+    var i = 0;
+    while (i < 100000) {
+        var a = fresh(5);
+        let b = BoxT(takes: a);
+        sum += b.items.len();
+        i += 1;
+    }
+    println(i"sum {$ sum $}");
+}
+```
+
+(`loup run` needs `main();` at the end: it runs a script's top-level
+statements and does not call `main` itself, while a native build refuses
+top-level statements, E_TOPLEVEL_CONTROL_AOT.)
+
+loup-python uses no `takes` of a list. Moving would save a copy and the
+drop of the local: storing a new 10-int list in an object took 139 ns
+copied and 101 ns moved when it worked, and Python's `l + l` of 10 items
+1040 ns to 414 ns. Found and reported 2026-12-10: fixed on Loup main for
+1.36.2, where `takes` is a borrow and the callee keeps its own copy, so
+once loup-python is on 1.36.2 a list given to `takes` is safe natively
+but is no longer a move that saves the copy.
+
+## 47. Native: an interpolated string is a concatenation per piece
+
+`i"t3({$ a $}{$ b $}{$ c $})"` of three string parameters compiles to six
+calls of `__loup_runtime_str_concat`, five of `str_free` and three of
+`any_payload`; `"t3(" + a + b + c + ")"` to four concatenations and three
+frees (`loup-llvm src/main.loup out.ll`, 1.35.0). Neither makes the result
+in one allocation, as `list.join` does. Measured in a small program, an
+int's dict key `i"n{$ t $};"` took 99 ns against 111 for `"n" + t +
+";"`, a str's `i"s{$ n $}:{$ s $}"` 169 ns against 147, and a two-item
+tuple key the same either way (343 and 338 ns); building a list of the
+parts and joining it took 394 ns. loup-python uses whichever measured
+faster (`Interp.hashKey`, `PyRuntime.hashKeySlow`). Found 2026-12-10;
+a cost, not reported.
