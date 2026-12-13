@@ -1,0 +1,29 @@
+frozenset() frozenset({'area'})
+0 0 0
+1 4 1
+4 16 4
+('TypeError', "Can't instantiate abstract class Shape without an implementation for abstract method 'area'")
+('TypeError', "Can't instantiate abstract class Shape without an implementation for abstract method 'area'")
+frozenset({'area'}) ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'area'") ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'area'")
+frozenset() Square Square
+('x',) ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'x'") ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'x'")
+() Square Square
+['y'] ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'y'") ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'y'")
+[] Square Square
+{'z'} ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'z'") ('TypeError', "Can't instantiate abstract class Square without an implementation for abstract method 'z'")
+16
+('TypeError', "Can't instantiate abstract class Mid without an implementation for abstract method 'area'") 1 frozenset()
+1 2
+Meta.__call__ Thing (3,) {}
+Meta.__call__ Thing () {'v': 4}
+3 4
+5 6
+1
+mixin call
+3
+[2, 3, 4] 6 4
+WithNew.__new__ 7
+7
+('TypeError', "__init__() should return None, not 'int'") ('TypeError', "Square.__init__() missing 1 required positional argument: 'side'") ('TypeError', 'Square.__init__() takes from 2 to 3 positional arguments but 4 were given')
+True True
+--- exit 0

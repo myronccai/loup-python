@@ -21,7 +21,7 @@ from values import (Value, vget, DK_DEAD, DK_STR, DK_INT, DK_GEN, DK_USER, OK_PY
     IT_COUNT, IT_DONE, IT_SENTINEL, IT_LONGRANGE, WR_STATIC, WR_CLASS, WR_PROPERTY,
     BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP, GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, BK_COMPLEX,
     BK_BYTES, BK_BYTEARRAY, PyByteArray, BK_FROZENDICT, BK_MEMVIEW, VmStack, PyFrame, PyCell, PyMappingProxy);
-from values import (BK_TRACEBACK, BK_SENTINEL, isFuncSpecialAttr, sliceIsWhole, fastFuncId, FN_OBJSETATTR, fastClassId, classVer);
+from values import (BK_TRACEBACK, BK_SENTINEL, isFuncSpecialAttr, sliceIsWhole, fastFuncId, FN_OBJSETATTR, fastClassId, classVer, callVer);
 from suggest import (closestName);
 from bytesutil import (bytesRepr, latin1FromInts, intsFromLatin1, byteHex, escapeCodePoint);
 from unicodedb import (hasSurrogate);
@@ -12451,6 +12451,26 @@ pub class PyRuntime {
         return false;
     }
 
+    ## Whether class c has an __abstractmethods__ of its own that may not
+    ## be empty: anything but an empty frozenset or tuple, as ABCMeta sets
+    ## on a class with no abstract methods.
+    pub safe modifier func abstractNonEmpty(c: PyClass): bool {
+        if (!c.abstractSet) {
+            return false;
+        }
+        match vget(c.attrs, "__abstractmethods__") {
+            Some(am) => {
+                match am {
+                    VSet(st) => { return !st.frozen or st.d.size > 0; },
+                    VTuple(t) => { return t.items.len() > 0; },
+                    _ => { return true; },
+                }
+            },
+            None => {},
+        }
+        return false;
+    }
+
     ## object.__new__ refuses a class whose __abstractmethods__ is not empty.
     pub safe modifier func checkAbstract(c: PyClass): void {
         if (!c.abstractSet) {
@@ -14923,16 +14943,29 @@ pub class PyRuntime {
     ## something it depends on changes.
     pub safe modifier func ctorIsPlain(c: PyClass): bool {
         let known = c.ctorPlain[0];
-        if (known != 0) {
+        if (known != 0 and (c.meta.is_none() or c.ctorCallVer[0] == callVer())) {
             return known == 1;
         }
-        var plain = c.kind == BK_USER and !c.isMeta and !c.isExc and !c.abstractSet and c.meta.is_none();
+        var plain = c.kind == BK_USER and !c.isMeta and !c.isExc and !this.abstractNonEmpty(c);
+        match c.meta {
+            Some(mc) => {
+                # type.__call__ is what calls the class when the metaclass
+                # has no __call__ of its own (ABCMeta).
+                if (this.metaLookup(mc, "__call__").is_some()) {
+                    plain = false;
+                }
+                c.setCtorCallVer(callVer());
+            },
+            None => {},
+        }
         if (plain) {
             for (k in c.mro) {
                 if (k.kind != BK_USER and k.kind != BK_OBJECT) {
                     plain = false;
                 }
-                if (k.abstractSet or k.isExc) {
+                # (Only the class's own __abstractmethods__ counts, as
+                # object.__new__ reads only the class's: checkAbstract.)
+                if (k.isExc) {
                     plain = false;
                 }
             }

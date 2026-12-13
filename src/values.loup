@@ -741,6 +741,16 @@ pub func classVer(): int {
     return CLASS_VER[0];
 }
 
+## Counts the stores and deletes of __call__ in any class: a class whose
+## metaclass is not type keeps ctorPlain only while this has not moved
+## (PyClass.ctorCallVer), as a metaclass, or a base of one, given a
+## __call__ calls it instead.
+let CALL_VER: list[int] = [1];
+
+pub func callVer(): int {
+    return CALL_VER[0];
+}
+
 ## Numbers the tuples made as constants (a tuple display of literals the
 ## compiler folds, a tuple the code cache reads): their ids count down
 ## from -3.5 * 2^60, a range no other identity uses (PyRuntime.identity),
@@ -1364,8 +1374,8 @@ pub class PyClass {
     ## an instance that may be a descriptor), and the names of those
     ## attributes: Interp.getAttrOpt answers such a name through the full
     ## lookup, the others from the instance. `shadowOwn` has the class's
-    ## own, `shadow` the bases' too; a name is never taken out (a deleted
-    ## property only costs the full lookup).
+    ## own, `shadow` the bases' too; a name leaves both when no class of
+    ## the MRO has such an attribute of the name any more (unmarkProp).
     pub var hasProp: bool = false;
     pub var shadow: set[string] = {};
     pub var shadowOwn: set[string] = {};
@@ -1376,6 +1386,9 @@ pub class PyClass {
     ## __init__ (PyRuntime.ctorIsPlain): [0] not known, [1] yes, [2] no.
     ## In a list so that delAttr, which is not a modifier, can forget it.
     pub var ctorPlain: list[int] = [0];
+    ## callVer() when ctorPlain was worked out for a class with a
+    ## metaclass (PyRuntime.ctorIsPlain).
+    pub var ctorCallVer: list[int] = [0];
     ## The FN_* number of a builtin type the VM calls itself
     ## (fastClassId), else 0.
     pub var fid: int = 0;
@@ -1496,6 +1509,10 @@ pub class PyClass {
         this.ctorPlain[0] = v;
     }
 
+    pub func setCtorCallVer(v: int): void {
+        this.ctorCallVer[0] = v;
+    }
+
     pub func setSetPlain(v: int): void {
         this.setPlain[0] = v;
     }
@@ -1605,7 +1622,12 @@ pub class PyClass {
                     this.shadowOwn.add(n);
                     this.markProp(n);
                 },
-                _ => {},
+                _ => {
+                    if (this.shadowOwn.contains(n)) {
+                        this.shadowOwn.remove(n);
+                        this.unmarkProp(n);
+                    }
+                },
             }
         }
         if (n == "__abstractmethods__") {
@@ -1614,6 +1636,9 @@ pub class PyClass {
         }
         if (n == "__new__" or n == "__setattr__") {
             this.resetCtor();
+        }
+        if (n == "__call__") {
+            CALL_VER[0] += 1;
         }
         if (n == "__module__") {
             match v {
@@ -1651,6 +1676,32 @@ pub class PyClass {
         }
     }
 
+    ## Takes a name out of `shadow` here and in the subclasses where no
+    ## class of the MRO has it in `shadowOwn` any more (its descriptor, or
+    ## the instance that might have been one, deleted or replaced by what
+    ## is neither). A dataclass's field with a default_factory is a Field
+    ## object in the class body, which the decorator deletes: kept in
+    ## `shadow`, every read and store of the field took the full lookup.
+    ## (hasProp stays: it only says that `shadow` may have names.)
+    pub safe modifier func unmarkProp(n: string): void {
+        if (!this.shadow.contains(n)) {
+            return;
+        }
+        var held = this.shadowOwn.contains(n);
+        for (k in this.mro) {
+            if (k.shadowOwn.contains(n)) {
+                held = true;
+            }
+        }
+        if (held) {
+            return;
+        }
+        this.shadow.remove(n);
+        for (sc in this.subclassList) {
+            sc.unmarkProp(n);
+        }
+    }
+
     pub modifier func addSubclass(c: PyClass): void {
         this.subclassList.push(c);
     }
@@ -1678,6 +1729,13 @@ pub class PyClass {
         CLASS_VER[0] += 1;
         if (n == "__new__" or n == "__setattr__") {
             this.resetCtor();
+        }
+        if (n == "__call__") {
+            CALL_VER[0] += 1;
+        }
+        if (this.shadowOwn.contains(n)) {
+            this.shadowOwn.remove(n);
+            this.unmarkProp(n);
         }
     }
 }

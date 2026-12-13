@@ -1,0 +1,41 @@
+prop ('AttributeError', "property 'x' of 'A' object has no setter")
+2
+prop again ('AttributeError', "property '<lambda>' of 'A' object has no setter")
+2
+4 10
+descr get
+Data set 5
+4
+4
+4
+descr get
+hidden
+Own own prop
+NoOwn descr get
+Diamond descr get
+Own own prop ('AttributeError', "property '<lambda>' of 'Own' object has no setter") own prop
+NoOwn inst NoOwn None 6
+Data set 6
+Diamond descr get None descr get
+Own own prop ('AttributeError', "property '<lambda>' of 'Own' object has no setter") own prop
+NoOwn 6 None 7
+Diamond inst Diamond None 7
+Own own prop
+NoOwn descr get
+Diamond descr get
+Own inst Own
+NoOwn 7
+Diamond 7
+1 ('AttributeError', "'S' object has no attribute 'z' and no __dict__ for setting new attributes")
+T(x=1, tags=['a'], names={'k': 1}) ['a'] {'k': 1}
+[0]
+[1]
+[2]
+class property ('AttributeError', "property '<lambda>' of 'T' object has no setter")
+[2] T(x=2, tags=[], names={})
+cm
+sm
+inst
+inst
+inst
+--- exit 0

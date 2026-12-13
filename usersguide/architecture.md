@@ -987,14 +987,21 @@ other call shapes run as frames of the same loop:
   (`Interp.vmWithArrange`); anything else goes through
   `callSpecialMethod`. Such a `with` went from 943 ns to 263 ns.
 - `CALL` of a class whose call only makes an instance and runs `__init__`
-  (`PyRuntime.ctorIsPlain`: type as the metaclass, object's `__new__`, no
-  builtin, module, exception or abstract base) puts `__init__` in the
+  (`PyRuntime.ctorIsPlain`: a metaclass with no `__call__` of its own,
+  object's `__new__`, no builtin, module or exception base, and no
+  abstract methods of its own, an empty frozenset or tuple counting as
+  none, `abstractNonEmpty`) puts `__init__` in the
   class's place and the new instance under the arguments. The caller's
   saved frame keeps the instance (`VmFrame.setCtor`), and `RETURN_VALUE`
   leaves it as the call's value after checking that `__init__` returned
   None. The answer of `ctorIsPlain` is kept on the class
   (`PyClass.ctorPlain`) and forgotten, for the subclasses too, when
   `__new__`, `__abstractmethods__`, the MRO or the metaclass changes.
+  For a class with a metaclass the answer is good only while no class's
+  `__call__` has been set or deleted since (`PyClass.ctorCallVer`,
+  `CALL_VER`), as a metaclass or a base of one given a `__call__` would
+  call the class instead. A subclass of an `abc.ABC` went from 1057 ns
+  to 422 ns.
   The `__init__` found is kept on the class too (`PyClass.initVal`,
   `Interp.vmClassInit`) with the `classVer()` of its lookup, as
   `CALL_METHOD` keeps a method, and looked up again once any class
@@ -1212,6 +1219,17 @@ attribute (`vmPropGetter`). The answer is kept per class and name
 an unrelated class still goes through its descriptor. Through
 `setAttr`'s lookups a store took 140 ns, a slot read or store through
 the member's builtin about 600 ns.
+
+`PyClass.shadow` names the attributes that can come before an
+instance's own: a property, a classmethod or staticmethod, an instance that
+may be a descriptor (`shadowOwn` for the class's own). Reads and stores of
+those names take the full lookup. A name leaves `shadowOwn` when its
+attribute is deleted or replaced by a value that is none of those, and
+leaves `shadow`, here and in the subclasses, when no class of the MRO
+still has it (`unmarkProp`). Before, a name never left, so every
+dataclass field with a `default_factory` (a `Field` object in the class
+body, which the decorator deletes) was read the full way: 246 ns, now
+43 ns.
 
 `setattr(o, name, v)` and `object.__setattr__(o, name, v)` reach the same
 store (`vmSetattrCall`): both have numbers (`FN_SETATTR`,

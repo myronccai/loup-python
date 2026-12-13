@@ -1333,3 +1333,11 @@ give the details.
 88. An attribute name given as a str subclass (`setattr(o, Name("x"), 1)`)
     is stored as a plain `str` in `o.__dict__` (CPython keeps the object
     given).
+89. Deleting a `__slots__` member from its class (`del C.x`) leaves the
+    value an instance had in it readable as `o.x` (CPython: the member's
+    value is unreachable, and `o.x` raises AttributeError).
+90. A list changed while `list.sort` sorts it is reported ("list modified
+    during sort") only when it is not empty at the end: comparisons that
+    append to it and pop it empty again go unreported (CPython raises
+    ValueError for any change). CPython's `test_sort.test_bug453523`,
+    whose comparisons do so at random, fails in about one run of four.

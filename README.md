@@ -216,8 +216,8 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 201 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 178 that need no C library (no `# lanes:
+All 203 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 180 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
@@ -908,6 +908,27 @@ loop around each is subtracted:
 | `setattr(o, "x", i)` | 22 ns | 296 ns | 106 ns |
 | `object.__setattr__(o, "x", i)` | 47 ns | 615 ns | 162 ns |
 | `F(i, i)`, a frozen dataclass of two fields | 147 ns | 1611 ns | 691 ns |
+
+Names that once had a descriptor, and classes with a metaclass
+(2026-12-13). A class keeps the names whose class attribute could come
+before an instance's own (a property, another descriptor, an instance);
+such a name is read and stored the full way. A name stayed there after
+its attribute was deleted, which every dataclass field with a
+`default_factory` is: the class body holds a `Field` object there, which
+the decorator deletes. The name now leaves when no class has such an
+attribute of it. A class whose metaclass has no `__call__` of its own,
+which `ABCMeta` has not, and a class whose `__abstractmethods__` is empty,
+as `ABCMeta` sets on every class with no abstract methods, are now called
+as a plain class is. The loop around each is subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `t.tags`, a dataclass field with a `default_factory` | 4 ns | 246 ns | 43 ns |
+| `t.tags = v` | 4 ns | 190 ns | 72 ns |
+| `T(i, i)`, a dataclass with such a field | 95 ns | 859 ns | 730 ns |
+| `Impl(i, i)`, a subclass of an `abc.ABC` | 89 ns | 1057 ns | 422 ns |
+| `C(i, i)`, a class whose metaclass is a plain `type` subclass | 86 ns | 730 ns | 413 ns |
+| `S(i, i)`, a class with `__slots__` | 48 ns | 470 ns | 445 ns |
 
 Running a `for` loop's generator in the loop itself, as CPython 3.12
 does, was tried and measured: saving and restoring the loop's frame

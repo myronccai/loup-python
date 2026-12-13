@@ -16,7 +16,7 @@ from values import (Value, vget, OK_PYWRAP, OK_SCOPED, OK_EXT, VmStack, VmFrame,
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
     BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
     GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE, BK_FRAME);
-from values import (classVer, PyTb, KwMemo, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner, IT_ENUM, IT_ZIP, IT_DONE, IT_DICT, IT_DICTREV, DI_ITEMS);
+from values import (classVer, callVer, PyTb, KwMemo, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner, IT_ENUM, IT_ZIP, IT_DONE, IT_DICT, IT_DICTREV, DI_ITEMS);
 from values import (fastMethodId, FN_LEN, FN_ABS, FN_ISINSTANCE, FN_MIN, FN_MAX, FN_ORD, FN_REPR, FN_GETATTR, FN_HASATTR, FN_NEXT,
     FN_HASH, FN_SUM, FN_INT, FN_STR, FN_FLOAT, FN_LIST, FN_TUPLE, FN_TYPE, FN_CHR,
     FN_RANGE, FN_ENUMERATE, FN_ZIP, FN_REVERSED, FN_BOOL, FN_DICT, FN_SET, FN_OBJECT, FN_ITER, FN_SORTED,
@@ -13964,7 +13964,8 @@ pub class Interp : Builtins implements GilClient {
                                 match vs.s[fpos] {
                                     Value.VFunc(p0) => { callee0 = Some(p0); },
                                     Value.VClass(kc) => {
-                                        isCtor = kc.ctorPlain[0] == 1 and this.vmInline;
+                                        isCtor = kc.ctorPlain[0] == 1 and this.vmInline
+                                            and (kc.meta.is_none() or kc.ctorCallVer[0] == callVer());
                                         excNew = kc.isExc and this.vmInline;
                                         fid = kc.fid;
                                     },
@@ -14876,6 +14877,14 @@ pub class Interp : Builtins implements GilClient {
                 if (sp == 2 or (sp == 0 and !this.storesArePlain(o.cls))) {
                     if (!viaObject or o.cls.isExc or o.cls.kind == BK_TRACEBACK) {
                         return false;
+                    }
+                }
+                if (o.cls.hasProp) {
+                    # A member slotMemberFor has found, while its answers
+                    # are current, with no call (PyClass.slotYes).
+                    if (o.cls.slotVer[0] == classVer() and o.cls.slotYes.contains(name)) {
+                        o.setAttr(name, v);
+                        return true;
                     }
                 }
                 if (o.cls.hasProp and o.cls.shadow.contains(name)) {
