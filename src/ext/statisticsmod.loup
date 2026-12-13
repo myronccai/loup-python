@@ -74,13 +74,13 @@ pub safe func register(m: ExtModule): void {
         if (r.toList(c.extraKwargs()).len() > 0) {
             r.typeError("_normal_dist_inv_cdf() takes no keyword arguments");
         }
-        let n = c.extra.len();
+        let n = c.extraLen();
         if (n != 3) {
             r.typeError(i"_normal_dist_inv_cdf expected 3 arguments, got {$ n $}");
         }
-        let p = c.toFloat(c.extra[0]);
-        let mu = c.toFloat(c.extra[1]);
-        let sigma = c.toFloat(c.extra[2]);
+        let p = c.toFloat(c.extraAt(0));
+        let mu = c.toFloat(c.extraAt(1));
+        let sigma = c.toFloat(c.extraAt(2));
         if (p <= 0.0 or p >= 1.0) {
             r.raiseErr("ValueError", "inv_cdf undefined for these parameters");
         }

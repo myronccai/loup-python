@@ -263,7 +263,7 @@ safe func runModule(edits it: Interp, mod: string, alterArgv: bool): int {
         try {
             it.callValue(runner, [Value.VStr(s_ = mod), Value.VBool(b_ = alterArgv)], {});
         } catch (StackOverflowError as so) {
-            throw PyExc(it.makeExc("RecursionError", "maximum recursion depth exceeded"), []);
+            throw PyExc(it.makeExc("RecursionError", "maximum recursion depth exceeded"));
         }
     } catch (PyExc as e) {
         return it.uncaughtStatus(e);

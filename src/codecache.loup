@@ -9,7 +9,8 @@
 ## tree does not hold (a generator expression's function, which the compiler
 ## makes) is written whole where it is referred to.
 
-from ast import (Stmt, Expr, Pattern, FuncDef, ClassDef);
+from ast import (Stmt, Expr, Pattern, FuncDef, ClassDef, BodySource);
+from compiler import (CK_FUNC);
 from values import (Value, CodeObj, PyTuple, constTupleId);
 from astcodec import (AstWriter, AstReader);
 
@@ -51,7 +52,13 @@ pub safe func encodeModuleCode(body: list[Stmt], code: Option[CodeObj], key: str
 ## What a cache file holds, when its key is the given one and it decodes
 ## cleanly.
 pub safe func decodeModuleCode(data: bytes, key: string): Option[CachedModule] {
-    let r = AstReader(data);
+    return decodeModuleReader(AstReader(data), key);
+}
+
+## decodeModuleCode of the data a reader holds: a reader made from the
+## bytes as read keeps them with no copy (Interp.parseCached).
+pub safe func decodeModuleReader(r0: AstReader, key: string): Option[CachedModule] {
+    let r = r0;
     match r.start() {
         Some(k) => {
             if (k != key) {
@@ -265,7 +272,17 @@ safe func writeCode(w0: AstWriter, c: CodeObj): void {
     writeInts(w, c.classCode);
     w.u(c.subcodes.len());
     for (sc in c.subcodes) {
-        writeCode(w, sc);
+        # The code of a function that makes no function or class: 1 and its
+        # length first, so the reader may leave it undecoded until the
+        # function is first called (readSubcodes); 0 for any other.
+        if (sc.kind == CK_FUNC and sc.subcodes.len() == 0 and sc.funcs.len() == 0 and sc.classes.len() == 0) {
+            let start = w.out.len();
+            writeCode(w, sc);
+            w.lengthFirst(start);
+        } else {
+            w.u(0);
+            writeCode(w, sc);
+        }
     }
 }
 
@@ -397,7 +414,9 @@ safe func readConst(r0: AstReader): Value {
             items.push(readConst(r));
             k += 1;
         }
-        return Value.VTuple(o_ = PyTuple(constTupleId(), items));
+        var t = PyTuple(constTupleId());
+        t.items = items;
+        return Value.VTuple(o_ = t);
     }
     r.bad = true;
     return Value.VNone;
@@ -431,122 +450,217 @@ safe func readClassRef(r0: AstReader): Option[ClassDef] {
 
 safe func readCode(r0: AstReader): CodeObj {
     let r = r0;
-    let name = r.s();
-    let qualname = r.s();
-    let filename = r.s();
-    let kind = r.u();
-    let isGen = r.flag();
-    let ops = readInts(r);
-    var consts: list[Value] = [];
-    let nc = r.u();
-    var k = 0;
-    while (k < nc and !r.bad) {
-        consts.push(readConst(r));
-        k += 1;
-    }
-    let names = readStrs(r);
-    let varnames = readStrs(r);
-    let nlocals = r.u();
-    let nparams = r.u();
-    let cellvars = readStrs(r);
-    let cellArgs = readInts(r);
-    var stmts: list[Stmt] = [];
-    let ns = r.u();
-    k = 0;
-    while (k < ns and !r.bad) {
-        stmts.push(r.stmt());
-        k += 1;
-    }
-    var exprs: list[Expr] = [];
-    let ne = r.u();
-    k = 0;
-    while (k < ne and !r.bad) {
-        exprs.push(r.expr());
-        k += 1;
-    }
-    var pats: list[Pattern] = [];
-    let np = r.u();
-    k = 0;
-    while (k < np and !r.bad) {
-        pats.push(r.pattern());
-        k += 1;
-    }
-    var patNames: list[list[string]] = [];
-    let npn = r.u();
-    k = 0;
-    while (k < npn and !r.bad) {
-        patNames.push(readStrs(r));
-        k += 1;
-    }
-    let lines = readRuns(r);
-    let poss = readPoss(r);
-    let altPoss = readAltPoss(r);
-    let eh = readRuns(r);
-    let ehTarget = readInts(r);
-    let ehDepth = readInts(r);
-    let ehExcDepth = readInts(r);
-    var funcs: list[FuncDef] = [];
-    let nf = r.u();
-    k = 0;
-    while (k < nf and !r.bad) {
-        match readFuncRef(r) {
-            Some(fd) => { funcs.push(fd); },
-            None => {},
-        }
-        k += 1;
-    }
-    let funcQual = readStrs(r);
-    let funcCode = readInts(r);
-    var classes: list[ClassDef] = [];
-    let ncl = r.u();
-    k = 0;
-    while (k < ncl and !r.bad) {
-        match readClassRef(r) {
-            Some(cd) => { classes.push(cd); },
-            None => {},
-        }
-        k += 1;
-    }
-    let classQual = readStrs(r);
-    let classCode = readInts(r);
-    var subcodes: list[CodeObj] = [];
-    let nsub = r.u();
-    k = 0;
-    while (k < nsub and !r.bad) {
-        subcodes.push(readCode(r));
-        k += 1;
-    }
+    # Each list is read inside the constructor, in the order the fields
+    # are written: a list made in a local is copied into the field, one
+    # returned by a call is moved (about 6% of an import).
     return CodeObj(
-        name = name,
-        qualname = qualname,
-        filename = filename,
-        kind = kind,
-        isGen = isGen,
-        ops = ops,
-        consts = consts,
-        names = names,
-        varnames = varnames,
-        nlocals = nlocals,
-        nparams = nparams,
-        cellvars = cellvars,
-        cellArgs = cellArgs,
-        stmts = stmts,
-        exprs = exprs,
-        pats = pats,
-        patNames = patNames,
-        lines = lines,
-        poss = poss,
-        altPoss = altPoss,
-        eh = eh,
-        ehTarget = ehTarget,
-        ehDepth = ehDepth,
-        ehExcDepth = ehExcDepth,
-        funcs = funcs,
-        funcQual = funcQual,
-        funcCode = funcCode,
-        classes = classes,
-        classQual = classQual,
-        classCode = classCode,
-        subcodes = subcodes
+        name = r.s(),
+        qualname = r.s(),
+        filename = r.s(),
+        kind = r.u(),
+        isGen = r.flag(),
+        ops = readInts(r),
+        consts = readConsts(r),
+        names = readStrs(r),
+        varnames = readStrs(r),
+        nlocals = r.u(),
+        nparams = r.u(),
+        cellvars = readStrs(r),
+        cellArgs = readInts(r),
+        stmts = readStmtList(r),
+        exprs = readExprList(r),
+        pats = readPatList(r),
+        patNames = readStrsList(r),
+        lines = readRuns(r),
+        poss = readPoss(r),
+        altPoss = readAltPoss(r),
+        eh = readRuns(r),
+        ehTarget = readInts(r),
+        ehDepth = readInts(r),
+        ehExcDepth = readInts(r),
+        funcs = readFuncRefs(r),
+        funcQual = readStrs(r),
+        funcCode = readInts(r),
+        classes = readClassRefs(r),
+        classQual = readStrs(r),
+        classCode = readInts(r),
+        subcodes = readSubcodes(r)
     );
+}
+
+## readCode's lists: a count, then the items.
+safe func readConsts(r0: AstReader): list[Value] {
+    let r = r0;
+    var out: list[Value] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(readConst(r));
+        k += 1;
+    }
+    return out;
+}
+
+safe func readStmtList(r0: AstReader): list[Stmt] {
+    let r = r0;
+    var out: list[Stmt] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(r.stmt());
+        k += 1;
+    }
+    return out;
+}
+
+safe func readExprList(r0: AstReader): list[Expr] {
+    let r = r0;
+    var out: list[Expr] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(r.expr());
+        k += 1;
+    }
+    return out;
+}
+
+safe func readPatList(r0: AstReader): list[Pattern] {
+    let r = r0;
+    var out: list[Pattern] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(r.pattern());
+        k += 1;
+    }
+    return out;
+}
+
+safe func readStrsList(r0: AstReader): list[list[string]] {
+    let r = r0;
+    var out: list[list[string]] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        out.push(readStrs(r));
+        k += 1;
+    }
+    return out;
+}
+
+safe func readFuncRefs(r0: AstReader): list[FuncDef] {
+    let r = r0;
+    var out: list[FuncDef] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        match readFuncRef(r) {
+            Some(fd) => { out.push(fd); },
+            None => {},
+        }
+        k += 1;
+    }
+    return out;
+}
+
+safe func readClassRefs(r0: AstReader): list[ClassDef] {
+    let r = r0;
+    var out: list[ClassDef] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        match readClassRef(r) {
+            Some(cd) => { out.push(cd); },
+            None => {},
+        }
+        k += 1;
+    }
+    return out;
+}
+
+safe func readSubcodes(r0: AstReader): list[CodeObj] {
+    let r = r0;
+    var out: list[CodeObj] = [];
+    let n = r.u();
+    var k = 0;
+    while (k < n and !r.bad) {
+        let mode = r.u();
+        if (mode == 1) {
+            let len = r.u();
+            let at = r.posNow();
+            if (r.lazyOn()) {
+                # Left undecoded: a placeholder that says where it is.
+                if (r.skip(len)) {
+                    out.push(lazyCodeObj(r, at));
+                }
+            } else {
+                out.push(readCode(r));
+                if (r.posNow() != at + len) {
+                    r.bad = true;
+                }
+            }
+        } else if (mode == 0) {
+            out.push(readCode(r));
+        } else {
+            r.bad = true;
+        }
+        k += 1;
+    }
+    return out;
+}
+
+## readSubcodes's placeholder for a function's code left undecoded.
+safe func lazyCodeObj(r: AstReader, at: int): CodeObj {
+    let c = CodeObj(
+        name = "",
+        qualname = "",
+        filename = "",
+        kind = CK_FUNC,
+        isGen = false,
+        ops = [],
+        consts = [],
+        names = [],
+        varnames = [],
+        nlocals = 0,
+        nparams = 0,
+        cellvars = [],
+        cellArgs = [],
+        stmts = [],
+        exprs = [],
+        pats = [],
+        patNames = [],
+        lines = [],
+        poss = [],
+        altPoss = {},
+        eh = [],
+        ehTarget = [],
+        ehDepth = [],
+        ehExcDepth = [],
+        funcs = [],
+        funcQual = [],
+        funcCode = [],
+        classes = [],
+        classQual = [],
+        classCode = [],
+        subcodes = []
+    );
+    c.setLazy(r, at);
+    return c;
+}
+
+## The code readSubcodes left undecoded at at, or None when the reader
+## cannot read it (the caller compiles the function's body).
+pub safe func readCodeAt(src: BodySource, at: int): Option[CodeObj] {
+    if (!(src is AstReader)) {
+        return None;
+    }
+    let r = src as AstReader;
+    let was = r.seek(at);
+    let c = readCode(r);
+    let failed = r.resume(was);
+    if (failed) {
+        return None;
+    }
+    return Some(c);
 }

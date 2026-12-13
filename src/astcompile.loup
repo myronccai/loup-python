@@ -126,7 +126,7 @@ pub safe func sourceFromBytes(rt: Builtins, b: string, filename: Value): string 
         if (r.excIs(v, "LookupError") or r.excIs(v, "UnicodeDecodeError")) {
             r.raiseValue(sourceError(r, r.pyStr(v), filename, 0, -1, Value.VNone, Value.VNone, Value.VNone));
         }
-        throw PyExc(v, e.tb);
+        throw PyExc(v);
     }
     return result;
 }

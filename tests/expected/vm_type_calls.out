@@ -1,0 +1,148 @@
+-- range
+range(5) [0, 1, 2, 3, 4]
+range(2, 5) [2, 3, 4]
+range(10, 0, -3) [10, 7, 4, 1]
+range(0) []
+range(5, 2) []
+range(1, 2, 0) ValueError range() arg 3 must not be zero
+range() TypeError range expected at least 1 argument, got 0
+range(1, 2, 3, 4) TypeError range expected at most 3 arguments, got 4
+range(1.5) TypeError 'float' object cannot be interpreted as an integer
+range('3') TypeError 'str' object cannot be interpreted as an integer
+range(True) [0]
+range(Idx(3)) [0, 1, 2]
+range(2**62) len 4611686018427387904
+range(2**70) len OverflowError Python int too large to convert to C ssize_t
+range(-2**62, 0) len 4611686018427387904
+range(-2**62, 2**62) len OverflowError Python int too large to convert to C ssize_t
+range(-2**60, 2**60, 3)[-1] 1152921504606846974
+repr range(1, 9, 2)
+eq True
+type range
+nested same range [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2)]
+big bounds loop 3
+long range item 100000000000000000000
+long range item 100000000000000000001
+for-else ran, last 2
+down 3
+down 2
+down 1
+comprehension [0, 0, 2]
+set comp [0, 1, 2]
+dict comp {0: 0, 1: 1, 2: 4, 3: 9}
+genexp 45
+loop step 0 range() arg 3 must not be zero
+loop float 'float' object cannot be interpreted as an integer
+unpack [0, 1, 2, 3]
+assign 0 1
+in True False
+-- enumerate, zip, reversed, iter
+enumerate(L) [(0, 'a'), (1, 'b'), (2, 'c')]
+enumerate(L, 5) [(5, 'a'), (6, 'b'), (7, 'c')]
+enumerate(L, -2) [(-2, 'a'), (-1, 'b'), (0, 'c')]
+enumerate(L, start=2) [(2, 'a'), (3, 'b'), (4, 'c')]
+enumerate(L, True) [(1, 'a'), (2, 'b'), (3, 'c')]
+enumerate(L, 2**70) (1180591620717411303424, 'a')
+enumerate(L, 1.5) TypeError 'float' object cannot be interpreted as an integer
+enumerate(5) TypeError 'int' object is not iterable
+enumerate() TypeError enumerate() missing required argument 'iterable'
+enumerate(L, 1, 2) TypeError enumerate() takes at most 2 arguments (3 given)
+enumerate type enumerate
+  enum pair 1 a
+  enum pair 2 b
+  enum pair 3 c
+zip() []
+zip(L) [('a',), ('b',), ('c',)]
+zip(L, range(2)) [('a', 0), ('b', 1)]
+zip(L, L, L) [('a', 'x', 1), ('b', 'y', 2)]
+zip(L, 5) TypeError 'int' object is not iterable
+zip strict ValueError zip() argument 2 is shorter than argument 1
+zip type zip
+  zip pair a 0
+  zip pair b 1
+  zip pair c 2
+reversed(L) ['c', 'b', 'a']
+reversed(tuple) [3, 2, 1]
+reversed(range) [3, 2, 1, 0]
+reversed(str) ['c', 'b', 'a']
+reversed(dict) ['y', 'x']
+reversed(Rev()) ['r2', 'r1']
+reversed(Seq()) [20, 10, 0]
+reversed(RevClass) ['m2', 'm1']
+reversed(5) TypeError 'int' object is not reversible
+reversed({1}) TypeError 'set' object is not reversible
+reversed() TypeError reversed expected 1 argument, got 0
+reversed(L, L) TypeError reversed expected 1 argument, got 2
+iter(L) a
+iter(it) is it True
+iter(5) TypeError 'int' object is not iterable
+iter(callable, sentinel) [0, 1]
+iter type list_iterator
+-- bool, set, dict, list, tuple, str, int, float, object
+bool() False
+bool(0) False
+bool(7) True
+bool([]) False
+bool('x') True
+bool(None) False
+  __bool__ True
+bool(Truth(True)) True
+  __bool__ False
+bool(Truth(False)) False
+bool(BadBool()) TypeError BadBool.__bool__() must return a bool, not int
+bool(Sized()) False
+bool(1) is True True
+bool(1, 2) TypeError bool expected at most 1 argument, got 2
+set() set()
+set([3, 1, 3]) [1, 3]
+set('abca') ['a', 'b', 'c']
+set(range(3)) [0, 1, 2]
+set(5) TypeError 'int' object is not iterable
+set([[1]]) TypeError cannot use 'list' as a set element (unhashable type: 'list')
+set() fresh set()
+dict() {}
+dict() fresh {}
+dict(a=1) {'a': 1}
+dict([(1, 2)]) {1: 2}
+list() []
+tuple() ()
+str() ''
+int() 0
+float() 0.0
+types ['list', 'tuple', 'dict', 'set', 'str', 'int', 'float', 'bool']
+object() (True, False, False, True)
+object(1) TypeError object() takes no arguments
+-- sorted, any, all
+sorted [1, 2, 3] new list True original [3, 1, 2]
+sorted('bca') ['a', 'b', 'c']
+sorted(gen) [0, 1, 1, 4, 4]
+sorted(5) TypeError 'int' object is not iterable
+sorted([1, 'a']) TypeError '<' not supported between instances of 'str' and 'int'
+sorted key ['a', 'bb', 'ccc']
+sorted() TypeError sorted expected 1 argument, got 0
+any([]) False
+all([]) True
+any([0, '', 3]) True
+all([1, 0]) False
+any(5) TypeError 'int' object is not iterable
+all(5) TypeError 'int' object is not iterable
+  yield 0
+  yield 1
+any stops True
+  yield 1
+  yield 0
+all stops False
+  __bool__ False
+  __bool__ True
+any Truth True
+any BadBool TypeError BadBool.__bool__() must return a bool, not int
+any is True True
+all is False True
+-- shadowed and patched builtins
+shadowed range ['shadow', 3]
+shadowed enumerate [('a', 'c'), ('b', 'd')]
+patched sorted patched
+restored sorted [1, 2]
+patched range loop ['patched', 2]
+restored range loop 3
+--- exit 0

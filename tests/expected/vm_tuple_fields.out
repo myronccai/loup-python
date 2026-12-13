@@ -1,0 +1,17 @@
+18 1 2 3
+180
+0 
+4 15 {'x': 99}
+over class value 9 (7, 8, 9)
+first first
+replaced
+AttributeError 'Q' object has no attribute 'a'
+IndexError tuple index out of range
+5
+Alias for field number 0 20 True
+TypeError descriptor for index '0' for tuple subclasses doesn't apply to 'object' object
+set AttributeError can't set attribute
+delete AttributeError can't delete attribute
+matched 1 2 3
+P(x=1, y=50, z=3) {'x': 1, 'y': 2, 'z': 3} ('x', 'y', 'z')
+--- exit 0

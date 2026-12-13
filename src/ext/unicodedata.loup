@@ -72,18 +72,18 @@ safe func noKeywords(c: ExtCall, qual: string): void {
 safe func oneArg(c: ExtCall, qual: string): Value {
     let r = c.rt;
     noKeywords(c, qual);
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n != 1) {
         r.typeError(i"{$ qual $}() takes exactly one argument ({$ n $} given)");
     }
-    return c.extra[0];
+    return c.extraAt(0);
 }
 
 ## Checks the number of positional arguments (_PyArg_CheckPositional).
 safe func argCount(c: ExtCall, qual: string, short: string, lo: int, hi: int): void {
     let r = c.rt;
     noKeywords(c, qual);
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n < lo) {
         let atLeast = if (lo == hi) { "" } else { "at least " };
         let s = if (lo == 1) { "" } else { "s" };
@@ -214,7 +214,7 @@ func moduleProperty(name: string, cp: int): Value {
 safe func valueWithDefault(c: ExtCall, name: string, qual: string, old: bool): Value {
     let r = c.rt;
     argCount(c, qual, name, 1, 2);
-    let cp = charArg(c, c.extra[0], name, " 1");
+    let cp = charArg(c, c.extraAt(0), name, " 1");
     var found = Value.VNone;
     var ok = true;
     if (name == "decimal") {
@@ -237,8 +237,8 @@ safe func valueWithDefault(c: ExtCall, name: string, qual: string, old: bool): V
     if (ok) {
         return found;
     }
-    if (c.extra.len() > 1) {
-        return c.extra[1];
+    if (c.extraLen() > 1) {
+        return c.extraAt(1);
     }
     let msg = if (name == "decimal") { "not a decimal" } else if (name == "digit") { "not a digit" } else if (name == "numeric") { "not a numeric character" } else { "no such name" };
     return r.raiseErr("ValueError", msg);
@@ -307,8 +307,8 @@ func shownName(name: string, isBytes: bool): string {
 safe func normalizeCall(c: ExtCall, name: string, qual: string, old: bool): Value {
     let r = c.rt;
     argCount(c, qual, name, 2, 2);
-    let form = strArg(c, c.extra[0], name, 1);
-    let s = strArg(c, c.extra[1], name, 2);
+    let form = strArg(c, c.extraAt(0), name, 1);
+    let s = strArg(c, c.extraAt(1), name, 2);
     let isNorm = name == "is_normalized";
     if (s == "") {
         if (isNorm) {
@@ -345,14 +345,14 @@ safe func dispatch(c: ExtCall, name: string, method: bool): Value {
 ## iter_graphemes(unistr, start=0, end=sys.maxsize, /).
 safe func iterGraphemes(c: ExtCall): Value {
     argCount(c, "unicodedata.iter_graphemes", "iter_graphemes", 1, 3);
-    let s = strArg(c, c.extra[0], "iter_graphemes", 1);
+    let s = strArg(c, c.extraAt(0), "iter_graphemes", 1);
     var start = 0;
     var end = 9223372036854775807;
-    if (c.extra.len() > 1) {
-        start = ssizeArg(c, c.extra[1]);
+    if (c.extraLen() > 1) {
+        start = ssizeArg(c, c.extraAt(1));
     }
-    if (c.extra.len() > 2) {
-        end = ssizeArg(c, c.extra[2]);
+    if (c.extraLen() > 2) {
+        end = ssizeArg(c, c.extraAt(2));
     }
     let codes = udb.codesOf(s);
     let len = codes.len();

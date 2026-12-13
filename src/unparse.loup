@@ -256,6 +256,8 @@ func lambdaText(fd: FuncDef, level: int): string {
     }
     out.push(": ");
     var body = "";
+    let fdl = fd;
+    safe { fdl.ensureBody(); }
     if (fd.body.len() > 0) {
         match fd.body[0] {
             Stmt.Return(v, _) => {

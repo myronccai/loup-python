@@ -1,0 +1,106 @@
+--- defaults
+(0, 1, 2, 3) (0, 9, 2, 3) (0, 9, 8, 3) (0, 9, 8, 7)
+(0, 1, 2, 5) (0, 1, 6, 3) (0, 1, 2, 4)
+(0, 1, 10, 20) (0, 1, 2, 20) (0, 1, 5, 20)
+TypeError: f() missing 1 required positional argument: 'b'
+TypeError: f() missing 1 required positional argument: 'b'
+(0, 4, 5, 6) (0, 4, 5, 1)
+TypeError: f() missing 1 required positional argument: 'd'
+(0, 1, 2, 3)
+(7, 8, 9, 10) (7, 8, 0, 10)
+TypeError: f() missing 3 required positional arguments: 'b', 'c', and 'd'
+[1, 2] [1, 2] [3]
+(1, 0, None) (1, 2, None) (1, 0, 3) (5, 'q') (5, 6)
+(1, 'Y', 'Z') (1, 'Y', 0)
+(1, 2, 3)
+(1, 2, 9) (1, 0, 9)
+TypeError: kwo() missing 1 required keyword-only argument: 'b'
+[0, 1, 2] [0, 2, 4] [0, 2]
+[0, 1]
+--- modules
+1 f mod
+AttributeError: module 'mod' has no attribute 'f'
+2 dyn-missing
+prop
+prop
+True True list
+module 3
+--- isinstance
+check str
+check str
+True True False
+True False True True True
+True True True False
+True True Fake
+--- __dict__ and __weakref__
+ok None
+AttributeError: attribute '__weakref__' of 'object' objects is not writable
+True
+True ['__weakref__', 'a']
+2 False
+AttributeError: 'S' object has no attribute '__weakref__' and no __dict__ for setting new attributes
+AttributeError: 'S' object has no attribute 'b' and no __dict__ for setting new attributes
+mine 1 {'fake': True}
+AttributeError: property '__weakref__' of 'W' object has no setter
+--- regex
+inner 42 (3, 5)
+inner 42 (3, 5)
+(2, 3) <re.Match object; span=(2, 3), match='7'>
+99 123 ['1', '2', '3'] a#b#
+[(0, 1), (2, 4), (5, 8)] ['a', '1', 'b', '2', 'c'] ('x<1>y2', 1)
+[(0, 10, 'b0'), (1, 10, 'b0'), (2, 10, 'b0')]
+OverflowError: Python int too large to convert to C ssize_t
+TypeError: 'str' object cannot be interpreted as an integer
+--- generators and coroutines
+([5, 6], [0, 1])
+30 3 6
+{'a': 1, 'b': 2} co
+{'a': 1, 'b': 2} 1 232
+[3, 4]
+--- regex results made natively, and what is not
+match ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 4, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+  ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?') None None None
+  ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'S', '(\\w)(\\d)?') ('Match', (1, 2), '1', ('1', None), 1, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 9, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+OverflowError: Python int too large to convert to C ssize_t
+TypeError: 'str' object cannot be interpreted as an integer
+TypeError: cannot use a string pattern on a bytes-like object
+TypeError: 'float' object cannot be interpreted as an integer
+search ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 4, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+  ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?') None None None
+  ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'S', '(\\w)(\\d)?') ('Match', (1, 2), '1', ('1', None), 1, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 9, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+OverflowError: Python int too large to convert to C ssize_t
+TypeError: 'str' object cannot be interpreted as an integer
+TypeError: cannot use a string pattern on a bytes-like object
+TypeError: 'float' object cannot be interpreted as an integer
+fullmatch None None ('Match', (3, 4), 'b', ('b', None), 3, 4, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+  None None None None
+  None None None ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+OverflowError: Python int too large to convert to C ssize_t
+TypeError: 'str' object cannot be interpreted as an integer
+TypeError: cannot use a string pattern on a bytes-like object
+TypeError: 'float' object cannot be interpreted as an integer
+prefixmatch ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 4, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+  ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?') None None None
+  ('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'S', '(\\w)(\\d)?') ('Match', (1, 2), '1', ('1', None), 1, 9, 'str', '(\\w)(\\d)?') ('Match', (3, 4), 'b', ('b', None), 3, 9, 'str', '(\\w)(\\d)?') ('Match', (0, 2), 'a1', ('a', '1'), 0, 2, 'str', '(\\w)(\\d)?')
+OverflowError: Python int too large to convert to C ssize_t
+TypeError: 'str' object cannot be interpreted as an integer
+TypeError: cannot use a string pattern on a bytes-like object
+TypeError: 'float' object cannot be interpreted as an integer
+('Match', (0, 2), b'a1', (b'a', b'1'), 0, 4, 'bytes', b'(\\w)(\\d)?') ('Match', (2, 4), b'c3', (b'c', b'3'), 0, 4, 'bytearray', b'(\\w)(\\d)?') ('Match', (0, 1), b'd', (b'd', None), 0, 1, 'memoryview', b'(\\w)(\\d)?')
+('Match', (1, 2), 'x', ('x', None), 1, 8, 'str', '(\\w)(\\d)?') -1 2 x ((1, 2), (1, 2), (-1, -1)) 1 <x>
+[('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'str', '(\\w)(\\d)?'), ('Match', (3, 4), 'b', ('b', None), 0, 9, 'str', '(\\w)(\\d)?'), ('Match', (5, 7), 'c3', ('c', '3'), 0, 9, 'str', '(\\w)(\\d)?'), ('Match', (8, 9), 'd', ('d', None), 0, 9, 'str', '(\\w)(\\d)?')] [('Match', (3, 4), 'b', ('b', None), 2, 7, 'str', '(\\w)(\\d)?'), ('Match', (5, 7), 'c3', ('c', '3'), 2, 7, 'str', '(\\w)(\\d)?')] [('Match', (0, 2), 'a1', ('a', '1'), 0, 9, 'S', '(\\w)(\\d)?'), ('Match', (3, 4), 'b', ('b', None), 0, 9, 'S', '(\\w)(\\d)?'), ('Match', (5, 7), 'c3', ('c', '3'), 0, 9, 'S', '(\\w)(\\d)?'), ('Match', (8, 9), 'd', ('d', None), 0, 9, 'S', '(\\w)(\\d)?')]
+findall [('a', '1'), ('b', ''), ('c', '3'), ('d', '')] ['a', '1', 'b', 'c', '3', 'd'] ['a', '1', 'b', 'c', '3', 'd'] [('a', '1', ''), ('c', '3', '')]
+  [('b', ''), ('c', '3'), ('d', '')] [('b', '')] [] [('a', '1'), ('b', ''), ('c', '3'), ('d', '')] ['', '', ''] ['', '', '', '']
+  [('a', '1'), ('b', ''), ('c', '3'), ('d', '')] [('c', '3'), ('d', '')] [(b'q', b'7'), (b'r', b'')] [('é', '1'), ('é', '')] ['', 'xx', '', '']
+OverflowError: Python int too large to convert to C ssize_t
+TypeError: expected string or bytes-like object, got 'int'
+TypeError: cannot use a string pattern on a bytes-like object
+sub _ _ _ _     [1a] [b] [3c] [d] 
+ a- b- c3 d ('# b c3 d', 1)
+  -b---c- a\b aé	b b'! !' _ _ _ _
+PatternError: bad escape \q at position 0
+PatternError: invalid group reference 3 at position 1
+TypeError: decoding to str: need a bytes-like object, int found
+['', 'a', '1', ' ', 'b', None, ' ', 'c', '3', ' ', 'd', None, ''] ['', 'a', '1', ' b c3 d'] ['a1', 'b', 'c3', 'd']
+['str', 'str', 'str', 'str']
+--- exit 0

@@ -10,7 +10,7 @@
 ## an enum variant whose payload field shares its name with a local binding
 ## overwrites that local (see usersguide/loup-notes.md), so locals never end in `_`.
 
-from ast import (FuncDef, ClassDef, Stmt, Expr, Pattern);
+from ast import (FuncDef, ClassDef, Stmt, Expr, Pattern, Param, BodySource);
 
 pub enum Value {
     VNone,
@@ -179,11 +179,12 @@ pub const WR_PROPERTY: int = 3;
 
 pub class PyList {
     pub let id: int;
-    pub var items: list[Value];
+    ## Filled in place by whoever makes the list (a list given to a
+    ## constructor would be copied in).
+    pub var items: list[Value] = [];
 
-    new(id: int, items: list[Value]) {
+    new(id: int) {
         this.id = id;
-        this.items = items;
     }
 
     pub func push(v: Value): void {
@@ -239,16 +240,15 @@ pub class PyTuple {
     ## Changed only while the tuple is made (Interp.vmPopTuple pushes its
     ## items here, as a list made first would be copied in and dropped): a
     ## tuple's items never change once it is seen.
-    pub var items: list[Value];
+    pub var items: list[Value] = [];
     ## Its dict key and hash once computed ("" and false before): CPython
     ## 3.15 caches a tuple's hash, so its items are hashed once.
     pub var keyCache: string = "";
     pub var hashCache: int = 0;
     pub var hashKnown: bool = false;
 
-    new(id: int, items: list[Value]) {
+    new(id: int) {
         this.id = id;
-        this.items = items;
     }
 
     pub modifier func setKeyCache(k: string): void {
@@ -278,6 +278,38 @@ pub const DK_STR: int = 1;
 pub const DK_INT: int = 2;
 pub const DK_GEN: int = 3;
 pub const DK_USER: int = 4;
+
+## A dict of at most this many slots (live or dead) has no PyDictIdx:
+## its str and int keys are found by going over the slots.
+pub const DICT_SMALL: int = 4;
+
+## A PyDict's indexes of DK_STR keys (text to slot) and DK_INT keys (value
+## to slot), made when its slots pass DICT_SMALL: most dicts are smaller,
+## and each index is an allocation when it is made.
+pub class PyDictIdx {
+    pub var strIdx: dict[string, int] = {};
+    pub var intIdx: dict[int, int] = {};
+
+    new() {}
+
+    ## Indexes slot, a key of kind DK_STR (text hk) or DK_INT (value n).
+    pub modifier func put(kind: int, hk: string, n: int, slot: int): void {
+        if (kind == DK_STR) {
+            this.strIdx[hk] = slot;
+        } else if (kind == DK_INT) {
+            this.intIdx[n] = slot;
+        }
+    }
+
+    ## Takes the key of kind DK_STR (text hk) or DK_INT (value n) out.
+    pub modifier func drop(kind: int, hk: string, n: int): void {
+        if (kind == DK_STR) {
+            this.strIdx.remove(hk);
+        } else if (kind == DK_INT) {
+            this.intIdx.remove(n);
+        }
+    }
+}
 
 ## A Python dict (and the table behind a set): keys and values in insertion
 ## order, slot by slot, with removed slots left dead until a compaction.
@@ -335,8 +367,8 @@ pub class PyDict {
     pub var kinds: list[int] = [];
     pub var hks: list[string] = [];
     pub var ints: list[int] = [];
-    pub var strIdx: dict[string, int] = {};
-    pub var intIdx: dict[int, int] = {};
+    ## The str and int indexes, past DICT_SMALL slots.
+    pub var idx: Option[PyDictIdx] = None;
     ## The indexes of DK_GEN and DK_USER keys, made with the first such key:
     ## most dicts have none, and each empty index is an allocation when a
     ## dict is made.
@@ -366,18 +398,71 @@ pub class PyDict {
     }
 
     pub func findStr(s: string): int {
-        if (this.strIdx.contains_key(s)) {
-            return this.strIdx[s];
+        match this.idx {
+            Some(x) => {
+                if (x.strIdx.contains_key(s)) {
+                    return x.strIdx[s];
+                }
+                return -1;
+            },
+            None => {},
+        }
+        let n = this.kinds.len();
+        var i = 0;
+        while (i < n) {
+            if (this.kinds[i] == DK_STR and this.hks[i] == s) {
+                return i;
+            }
+            i += 1;
         }
         return -1;
     }
 
     ## Slot of the int-like key with value `n`, or -1.
     pub func findInt(n: int): int {
-        if (this.intIdx.contains_key(n)) {
-            return this.intIdx[n];
+        match this.idx {
+            Some(x) => {
+                if (x.intIdx.contains_key(n)) {
+                    return x.intIdx[n];
+                }
+                return -1;
+            },
+            None => {},
+        }
+        let count = this.kinds.len();
+        var i = 0;
+        while (i < count) {
+            if (this.kinds[i] == DK_INT and this.ints[i] == n) {
+                return i;
+            }
+            i += 1;
         }
         return -1;
+    }
+
+    ## Whether a live slot holds a key of kind k (DK_STR, DK_INT).
+    pub func hasKind(k: int): bool {
+        let n = this.kinds.len();
+        var i = 0;
+        while (i < n) {
+            if (this.kinds[i] == k) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    ## Makes the str and int indexes of the slots there are.
+    safe modifier func buildIdx(): void {
+        var x = PyDictIdx();
+        let n = this.kinds.len();
+        var i = 0;
+        while (i < n) {
+            x.put(this.kinds[i], this.hks[i], this.ints[i], i);
+            i += 1;
+        }
+        this.idx = Some(x);
     }
 
     ## Slot of the key with hash key `hk` (not a user hash), or -1.
@@ -434,17 +519,30 @@ pub class PyDict {
         this.hks.push(hk);
         this.ints.push(n);
         this.size = this.size + 1;
+        match this.idx {
+            Some(x) => {
+                var xi = x;
+                safe {
+                    xi.put(kind, hk, n, slot);
+                }
+            },
+            None => {
+                if (slot >= DICT_SMALL) {
+                    safe {
+                        this.buildIdx();
+                    }
+                }
+            },
+        }
         return slot;
     }
 
     pub modifier func addStr(s: string, k: Value, v: Value): void {
-        let slot = this.pushSlot(DK_STR, s, 0, k, v);
-        this.strIdx[s] = slot;
+        let _ = this.pushSlot(DK_STR, s, 0, k, v);
     }
 
     pub modifier func addInt(n: int, k: Value, v: Value): void {
-        let slot = this.pushSlot(DK_INT, "", n, k, v);
-        this.intIdx[n] = slot;
+        let _ = this.pushSlot(DK_INT, "", n, k, v);
     }
 
     pub safe modifier func addGen(hk: string, k: Value, v: Value): void {
@@ -466,10 +564,14 @@ pub class PyDict {
     ## Takes slot out of its index (the slot itself is left as it is).
     safe modifier func unindex(slot: int): void {
         let kind = this.kinds[slot];
-        if (kind == DK_STR) {
-            this.strIdx.remove(this.hks[slot]);
-        } else if (kind == DK_INT) {
-            this.intIdx.remove(this.ints[slot]);
+        if (kind == DK_STR or kind == DK_INT) {
+            match this.idx {
+                Some(x) => {
+                    var xi = x;
+                    xi.drop(kind, this.hks[slot], this.ints[slot]);
+                },
+                None => {},
+            }
         } else if (kind == DK_GEN or kind == DK_USER) {
             var r = this.rareIdx();
             r.unindexSlot(kind == DK_USER, this.hks[slot], slot);
@@ -479,10 +581,14 @@ pub class PyDict {
     ## Puts slot (now at index `slot`) back into its index.
     safe modifier func reindex(slot: int): void {
         let kind = this.kinds[slot];
-        if (kind == DK_STR) {
-            this.strIdx[this.hks[slot]] = slot;
-        } else if (kind == DK_INT) {
-            this.intIdx[this.ints[slot]] = slot;
+        if (kind == DK_STR or kind == DK_INT) {
+            match this.idx {
+                Some(x) => {
+                    var xi = x;
+                    xi.put(kind, this.hks[slot], this.ints[slot], slot);
+                },
+                None => {},
+            }
         } else if (kind == DK_GEN) {
             var r = this.rareIdx();
             r.setGen(this.hks[slot], slot);
@@ -529,8 +635,10 @@ pub class PyDict {
         this.kinds = nkind;
         this.hks = nh;
         this.ints = ni;
-        this.strIdx = {};
-        this.intIdx = {};
+        this.idx = None;
+        if (this.keys.len() > DICT_SMALL) {
+            this.idx = Some(PyDictIdx());
+        }
         this.rare = None;
         var j = 0;
         while (j < this.keys.len()) {
@@ -547,8 +655,7 @@ pub class PyDict {
         this.kinds = [];
         this.hks = [];
         this.ints = [];
-        this.strIdx = {};
-        this.intIdx = {};
+        this.idx = None;
         this.rare = None;
         this.size = 0;
         this.dead = 0;
@@ -629,6 +736,11 @@ let SCOPE_VER: list[int] = [0];
 ## kinds (slotYes, slotNo) is good while this has not moved.
 let CLASS_VER: list[int] = [1];
 
+## CLASS_VER's count (CodeObj.mcVer).
+pub func classVer(): int {
+    return CLASS_VER[0];
+}
+
 ## Numbers the tuples made as constants (a tuple display of literals the
 ## compiler folds, a tuple the code cache reads): their ids count down
 ## from -3.5 * 2^60, a range no other identity uses (PyRuntime.identity),
@@ -649,6 +761,14 @@ pub class Scope {
     ## replaces: the cached builtin is good while the stamp is the scope's,
     ## since no global of its name can have appeared.
     pub var ver: list[int] = [];
+    ## Empty until the VM keeps a global read from code with these globals
+    ## (CodeObj.gcStamp and gcB), then a count of the stores and deletes of
+    ## names here and a key, below 0, that is this scope's alone: a kept
+    ## value is good while both are what they were when it was kept. (Only
+    ## these methods change vars, and a store or delete through the scope's
+    ## dict reaches them: Scope.dict. The count is the scope's own, so a
+    ## store touches nothing shared.)
+    pub var sver: list[int] = [];
     ## A class body run in a metaclass's __prepare__ namespace: names are
     ## stored and read through the mapping (Interp.store, lookupMiss).
     pub var nsMap: Value = Value.VNone;
@@ -757,11 +877,32 @@ pub class Scope {
         }
     }
 
+    ## The count and key of the names' values (sver), given on first use.
+    pub func sstamp(): void {
+        if (this.sver.len() == 0) {
+            SCOPE_VER[0] += 1;
+            this.sver.push(0);
+            this.sver.push(0 - SCOPE_VER[0]);
+        }
+    }
+
+    ## A name was stored or deleted: a global that code keeps may be
+    ## another value now.
+    pub func sbump(): void {
+        if (this.sver.len() > 0) {
+            this.sver[0] += 1;
+        }
+    }
+
     pub func setVar(name: string, v: Value): void {
         let before = this.vars.len();
         this.vars[name] = v;
         if (this.vars.len() != before) {
             this.bump();
+        }
+        # (sbump, written out: every store of a global comes here.)
+        if (this.sver.len() > 0) {
+            this.sver[0] += 1;
         }
         match this.dict {
             Some(d) => { mirrorSet(d, name, v); },
@@ -771,6 +912,7 @@ pub class Scope {
 
     pub func delVar(name: string): void {
         this.vars.remove(name);
+        this.sbump();
         match this.dict {
             Some(d) => { mirrorDel(d, name); },
             None => {},
@@ -784,11 +926,15 @@ pub class Scope {
         if (this.vars.len() != before) {
             this.bump();
         }
+        if (this.sver.len() > 0) {
+            this.sver[0] += 1;
+        }
     }
 
     pub func delVarRaw(name: string): void {
         if (this.vars.contains_key(name)) {
             this.vars.remove(name);
+            this.sbump();
         }
     }
 }
@@ -836,6 +982,46 @@ pub safe func funcOwner(f: PyFunction): Option[PyClass] {
     }
 }
 
+## A keyword call's parameter order, kept by the function it was worked
+## out for (Interp.vmKwPlace): for a call site's tuple of keyword names
+## (`tid`, the tuple constant's id) with `before` arguments ahead of the
+## keywords, where each parameter from the before-th on takes its value:
+## the keyword at that index, or -1 for its default.
+pub class KwMemo {
+    pub let tid: int;
+    pub let before: int;
+    pub let idx: list[int];
+    ## Whether the keywords come in their parameters' order (idx's
+    ## keyword numbers increase), and the first entry given by a default
+    ## (idx's length when none is).
+    pub let mono: bool;
+    pub let firstDef: int;
+
+    new(tid: int, before: int, idx: list[int]) {
+        this.tid = tid;
+        this.before = before;
+        this.idx = idx;
+        var inOrder = true;
+        var last = -1;
+        var first = idx.len();
+        var k = 0;
+        while (k < idx.len()) {
+            let q = idx[k];
+            if (q >= 0) {
+                if (q <= last) {
+                    inOrder = false;
+                }
+                last = q;
+            } else if (first == idx.len()) {
+                first = k;
+            }
+            k += 1;
+        }
+        this.mono = inOrder;
+        this.firstDef = first;
+    }
+}
+
 pub class PyFunction {
     pub let id: int;
     pub let fd: FuncDef;
@@ -860,6 +1046,15 @@ pub class PyFunction {
     ## instance assigned to it.
     pub var dictObj: Option[PyDict] = None;
     pub var dictShown: Value = Value.VNone;
+    ## The parameter order of its last keyword call (Interp.vmKwPlace).
+    pub var kwMemo: Option[KwMemo] = None;
+    ## The defaults of the run of parameters with one that ends the list,
+    ## in parameter order from parameter pdefFrom on: CALL fills a simple
+    ## function's left-out parameters from them, and Interp.vmKwPlace
+    ## its unnamed ones, with no lookup by name. pdefFrom is -1 until
+    ## readyPdefs makes them, and again when the defaults change.
+    pub var pdefFrom: int = -1;
+    pub var pdefs: list[Value] = [];
 
     new(id: int, fd: FuncDef, closure: Scope, globals: Scope, defaults: dict[string, Value], filename: string, qualname: string) {
         this.id = id;
@@ -876,10 +1071,49 @@ pub class PyFunction {
     ## __kwdefaults__).
     pub modifier func setDefaults(d: dict[string, Value]): void {
         this.defaults = d;
+        this.pdefFrom = -1;
+        while (this.pdefs.len() > 0) {
+            let _ = this.pdefs.pop();
+        }
+    }
+
+    ## Makes pdefs and pdefFrom from the defaults.
+    pub modifier func readyPdefs(): void {
+        while (this.pdefs.len() > 0) {
+            let _ = this.pdefs.pop();
+        }
+        let np = this.fd.params.len();
+        var first = np;
+        var more = true;
+        while (more and first > 0) {
+            match this.fd.params[first - 1] {
+                Param.P(pn, _, _) => { more = this.defaults.contains_key(pn); },
+            }
+            if (more) {
+                first -= 1;
+            }
+        }
+        var k = first;
+        while (k < np) {
+            match this.fd.params[k] {
+                Param.P(pn, _, _) => {
+                    match this.defaults.get(pn) {
+                        Some(d) => { this.pdefs.push(d); },
+                        None => {},
+                    }
+                },
+            }
+            k += 1;
+        }
+        this.pdefFrom = first;
     }
 
     pub modifier func setSimple(b: bool): void {
         this.simple = b;
+    }
+
+    pub modifier func setKwMemo(m: KwMemo): void {
+        this.kwMemo = Some(m);
     }
 
     pub modifier func setCodeOverride(code: Value, iterCoro: bool): void {
@@ -943,6 +1177,24 @@ pub const FN_LIST: int = 15;
 pub const FN_TUPLE: int = 16;
 pub const FN_TYPE: int = 17;
 pub const FN_CHR: int = 18;
+pub const FN_HASATTR: int = 19;
+## The builtin types and functions the VM makes or calls itself with
+## their arguments read where they are (Interp.vmCallTypeFast): range,
+## enumerate, zip, reversed, bool, set, iter, sorted, any and all, and
+## dict() and object() with no arguments (list(), tuple(), str(), int()
+## and float() too, by their numbers above).
+pub const FN_RANGE: int = 20;
+pub const FN_ENUMERATE: int = 21;
+pub const FN_ZIP: int = 22;
+pub const FN_REVERSED: int = 23;
+pub const FN_BOOL: int = 24;
+pub const FN_DICT: int = 25;
+pub const FN_SET: int = 26;
+pub const FN_OBJECT: int = 27;
+pub const FN_ITER: int = 28;
+pub const FN_SORTED: int = 29;
+pub const FN_ANY: int = 30;
+pub const FN_ALL: int = 31;
 
 ## The FN_* number of a builtin function's name, 0 when the VM does not
 ## call it itself.
@@ -956,9 +1208,14 @@ pub func fastFuncId(name: string): int {
     if (name == "chr") { return FN_CHR; }
     if (name == "repr") { return FN_REPR; }
     if (name == "getattr") { return FN_GETATTR; }
+    if (name == "hasattr") { return FN_HASATTR; }
     if (name == "next") { return FN_NEXT; }
     if (name == "hash") { return FN_HASH; }
     if (name == "sum") { return FN_SUM; }
+    if (name == "iter") { return FN_ITER; }
+    if (name == "sorted") { return FN_SORTED; }
+    if (name == "any") { return FN_ANY; }
+    if (name == "all") { return FN_ALL; }
     return 0;
 }
 
@@ -971,6 +1228,14 @@ pub func fastClassId(name: string, kind: int): int {
     if (kind == BK_LIST and name == "list") { return FN_LIST; }
     if (kind == BK_TUPLE and name == "tuple") { return FN_TUPLE; }
     if (kind == BK_TYPE and name == "type") { return FN_TYPE; }
+    if (kind == BK_RANGE and name == "range") { return FN_RANGE; }
+    if (kind == BK_ENUMERATE and name == "enumerate") { return FN_ENUMERATE; }
+    if (kind == BK_ZIP and name == "zip") { return FN_ZIP; }
+    if (kind == BK_REVERSED and name == "reversed") { return FN_REVERSED; }
+    if (kind == BK_BOOL and name == "bool") { return FN_BOOL; }
+    if (kind == BK_DICT and name == "dict") { return FN_DICT; }
+    if (kind == BK_SET and name == "set") { return FN_SET; }
+    if (kind == BK_OBJECT and name == "object") { return FN_OBJECT; }
     return 0;
 }
 
@@ -1000,11 +1265,22 @@ pub const FM_FIND: int = 30;
 pub const FM_STRPRED: int = 31;
 pub const FM_ADD: int = 32;
 pub const FM_DISCARD: int = 33;
+## str.format with up to two arguments and no keywords.
+pub const FM_FORMAT: int = 34;
+## str.count(sub), list.reverse() and list.sort() with no arguments.
+pub const FM_COUNT: int = 35;
+pub const FM_REVERSE: int = 36;
+pub const FM_SORT: int = 37;
+## send(v), close() and throw(e) of a generator or coroutine.
+pub const FM_SEND: int = 38;
+pub const FM_CLOSE: int = 39;
+pub const FM_THROW: int = 40;
 
 ## The FM_* number of a method name, 0 when the VM does not call the
 ## method itself.
 pub func fastMethodId(name: string): int {
     if (name == "get") { return FM_GET; }
+    if (name == "format") { return FM_FORMAT; }
     if (name == "append") { return FM_APPEND; }
     if (name == "pop") { return FM_POP; }
     if (name == "extend") { return FM_EXTEND; }
@@ -1025,6 +1301,12 @@ pub func fastMethodId(name: string): int {
     if (name == "find") { return FM_FIND; }
     if (name == "add") { return FM_ADD; }
     if (name == "discard") { return FM_DISCARD; }
+    if (name == "count") { return FM_COUNT; }
+    if (name == "reverse") { return FM_REVERSE; }
+    if (name == "sort") { return FM_SORT; }
+    if (name == "send") { return FM_SEND; }
+    if (name == "close") { return FM_CLOSE; }
+    if (name == "throw") { return FM_THROW; }
     if (name == "isdigit" or name == "isnumeric" or name == "isdecimal" or name == "isalpha"
         or name == "isalnum" or name == "isspace" or name == "isascii" or name == "isprintable") {
         return FM_STRPRED;
@@ -1098,6 +1380,10 @@ pub class PyClass {
     ## known, [1] yes, [2] no. Forgotten with ctorPlain (resetCtor), which a
     ## change of __setattr__ also calls.
     pub var setPlain: list[int] = [0];
+    ## The exception families of the class and whether its constructor is
+    ## plain (PyRuntime.excFamily): 0 not yet known, else EXF_KNOWN and the
+    ## EXF_* bits. Forgotten with ctorPlain (resetCtor).
+    pub var excFam: list[int] = [0];
     ## The names whose class attribute is a __slots__ member that the VM
     ## reads and writes itself, and the names whose is not
     ## (PyRuntime.slotMemberFor), as of CLASS_VER slotVer[0].
@@ -1117,6 +1403,34 @@ pub class PyClass {
     ## The module a class statement or type() made the class in, which a
     ## later __module__ assignment does not change.
     pub var origModule: string = "";
+    ## The class's key as a dict key (PyRuntime.hashKeySlow), once made.
+    pub var keyStr: string = "";
+    ## The __init__ classLookup found for the class, as of classVer()
+    ## initVer[0] (-1: not looked up): Interp.vmClassInit. In lists so
+    ## that a function that is not a modifier can keep them.
+    pub var initVal: list[Value] = [Value.VNone];
+    pub var initVer: list[int] = [-1];
+    ## Whether classLookup finds __getattr__ for the class: [0] the
+    ## classVer() it was asked at (-1: not asked), [1] 1 yes, 0 no
+    ## (Interp.vmClassHasGetattr).
+    pub var gaKnown: list[int] = [-1, 0];
+    ## The __call__ userMethod found for the class (VNone for none), as of
+    ## classVer() callVer[0] (-1: not looked up): Interp.vmClassCall.
+    pub var callVal: list[Value] = [Value.VNone];
+    pub var callVer: list[int] = [-1];
+    ## The classVer() at which no class of the MRO but object was found to
+    ## define `__class__` (-1: not asked, or one does), so that an
+    ## instance's `__class__` is its class (Interp.vmInstClassAttr).
+    pub var clsPlainVer: list[int] = [-1];
+    ## The class as a Value, made the first time it is asked for
+    ## (classValue): `x.__class__` and `type(x)` give it rather than a new
+    ## one each time.
+    pub var selfVal: list[Value] = [Value.VNone];
+    ## The classVer() at which the class was found to key its instances by
+    ## identity in dicts and sets: no __hash__ or __eq__ of its own or a
+    ## base's, no builtin base (PyRuntime.hashKeySlow); -1 not asked, or
+    ## it does not.
+    pub var idHashVer: list[int] = [-1];
 
     new(id: int, name: string, kind: int) {
         this.id = id;
@@ -1127,6 +1441,10 @@ pub class PyClass {
     pub modifier func setSlotSet(names: set[string]): void {
         this.slotSet = names;
         this.slotKind = if (names.len() == 0) { 1 } else { 2 };
+    }
+
+    pub modifier func setKeyStr(k: string): void {
+        this.keyStr = k;
     }
 
     pub modifier func setOrigModule(m: string): void {
@@ -1164,6 +1482,7 @@ pub class PyClass {
         # while its base is not.)
         this.ctorPlain[0] = 0;
         this.setPlain[0] = 0;
+        this.excFam[0] = 0;
         for (sc in this.subclassList) {
             sc.resetCtor();
         }
@@ -1175,6 +1494,43 @@ pub class PyClass {
 
     pub func setSetPlain(v: int): void {
         this.setPlain[0] = v;
+    }
+
+    pub func keepClsPlain(ver: int): void {
+        this.clsPlainVer[0] = ver;
+    }
+
+    pub func keepIdHash(ver: int): void {
+        this.idHashVer[0] = ver;
+    }
+
+    ## The class as a Value (selfVal), made the first time.
+    pub func classValue(): Value {
+        match this.selfVal[0] {
+            Value.VNone => { this.selfVal[0] = Value.VClass(o_ = this); },
+            _ => {},
+        }
+        let v = this.selfVal[0];
+        return v;
+    }
+
+    pub func keepCall(v: Value, ver: int): void {
+        this.callVal[0] = v;
+        this.callVer[0] = ver;
+    }
+
+    pub func keepInit(v: Value, ver: int): void {
+        this.initVal[0] = v;
+        this.initVer[0] = ver;
+    }
+
+    pub func keepGa(ver: int, has: int): void {
+        this.gaKnown[0] = ver;
+        this.gaKnown[1] = has;
+    }
+
+    pub func setExcFam(v: int): void {
+        this.excFam[0] = v;
     }
 
     pub modifier func setFid(f: int): void {
@@ -1211,6 +1567,7 @@ pub class PyClass {
     pub modifier func setMeta(m: Option[PyClass], isMeta: bool): void {
         this.meta = m;
         this.isMeta = isMeta;
+        CLASS_VER[0] += 1;
         this.resetCtor();
     }
 
@@ -1230,16 +1587,22 @@ pub class PyClass {
         if (n == "__getattribute__" and this.kind != BK_OBJECT) {
             this.markGA();
         }
-        match v {
-            VWrap(_) => {
-                this.shadowOwn.add(n);
-                this.markProp(n);
-            },
-            VInst(_) => {
-                this.shadowOwn.add(n);
-                this.markProp(n);
-            },
-            _ => {},
+        # (Not __dict__ or __weakref__, which every class has: an
+        # instance's own attributes never hold those names, as their stores
+        # take the full way (Interp.vmSetAttrFast), so they take nothing
+        # first, and flagging them would flag every class.)
+        if (n != "__dict__" and n != "__weakref__") {
+            match v {
+                VWrap(_) => {
+                    this.shadowOwn.add(n);
+                    this.markProp(n);
+                },
+                VInst(_) => {
+                    this.shadowOwn.add(n);
+                    this.markProp(n);
+                },
+                _ => {},
+            }
         }
         if (n == "__abstractmethods__") {
             this.abstractSet = true;
@@ -1315,6 +1678,11 @@ pub class PyClass {
     }
 }
 
+## What a VmStack's kept for loop (forCur, forList) holds when it keeps
+## none: made once, so that a new stack makes none.
+let NO_CURSOR: PyRange = PyRange(0, 0, 0, 1);
+let NO_LIST: PyList = PyList(0);
+
 ## The bytecode VM's value stack (Interp.vmExec). It is a field of an object
 ## rather than a local list because storing into an element of a local
 ## `list[Value]` never releases the value it replaces, while a store through
@@ -1323,10 +1691,8 @@ pub class PyClass {
 pub class VmStack {
     pub var s: list[Value] = [];
     ## The Loup exceptions behind the exception values that except and
-    ## finally blocks hold (RERAISE raises them again), and their
-    ## tracebacks (sys.exception()'s).
+    ## finally blocks hold (RERAISE raises them again).
     pub var excs: list[Exception] = [];
-    pub var tbs: list[list[string]] = [];
     ## The registers of the callers of the frame running (calls the loop
     ## runs inline): frames[0 .. nf - 1]; the frames past nf are kept to be
     ## used again.
@@ -1340,9 +1706,56 @@ pub class VmStack {
     pub var startFrame: int = 0;
     pub var topBase: int = 1;
     pub var topFs: Option[Scope] = None;
+    ## The for loop whose FOR_ITER stepped last on this stack, kept so that
+    ## its next step reads none of the stack (Interp.vmExec): forN is the
+    ## stack's length at that FOR_ITER (-1: none kept) and forIp the ip
+    ## after it; forCur is the loop's cursor, and forStop and forStep are
+    ## its range's (forKind 1), forList is its list (forKind 2) or forStr
+    ## its str, of ASCII characters read by byte (forKind 3). A
+    ## FOR_ITER is reached only from its loop's GET_ITER or from inside the
+    ## loop, and the loops of the frames run above it (called inline, or by
+    ## another vmExec on this stack) are higher on the stack, so a
+    ## GET_ITER, which clears it, is the only way to the same ip and length
+    ## with another loop. Only a generator's own frames run on its stack,
+    ## so it keeps its loop between resumes.
+    pub var forN: int = -1;
+    pub var forIp: int = 0;
+    pub var forKind: int = 0;
+    pub var forCur: PyRange = NO_CURSOR;
+    pub var forStop: int = 0;
+    pub var forStep: int = 0;
+    pub var forList: PyList = NO_LIST;
+    pub var forStr: string = "";
+    ## The frame Interp.vmRunCall starts vmExec with, kept for the stack's
+    ## next call (entryAt).
+    pub var entry: Option[VmFrame] = None;
 
     pub modifier func setStart(i: int): void {
         this.startFrame = i;
+    }
+
+    ## The entry frame of a call of code at base 1, with scopes fs and g
+    ## and handler base hb: the kept one, set again, or a new one.
+    pub safe modifier func entryAt(code: CodeObj, fs: Scope, g: Scope, hb: int): VmFrame {
+        match this.entry {
+            Some(f) => {
+                var fm = f;
+                fm.setRegs(code, 0, 1, fs, g, hb, 0);
+                return f;
+            },
+            None => {},
+        }
+        let nf = VmFrame(code, 0, 1, fs, g, Value.VNone, hb, 0);
+        this.entry = Some(nf);
+        return nf;
+    }
+
+    ## Lets go of the kept loop (a stack going back to the pool).
+    pub modifier func clearFor(): void {
+        this.forN = -1;
+        this.forCur = NO_CURSOR;
+        this.forList = NO_LIST;
+        this.forStr = "";
     }
 }
 
@@ -1733,7 +2146,6 @@ pub class PyTb : ExtObject {
     pub var runs: Value = Value.VNone;
     pub var scope: Option[Scope] = None;
     pub var globals: Option[Scope] = None;
-    pub var fastNames: list[string] = [];
     pub var fastVals: list[Value] = [];
     ## Where a compiled frame's cell and free variables live (its scope).
     pub var cells: Option[Scope] = None;
@@ -1794,12 +2206,18 @@ pub class PyTb : ExtObject {
         this.pos = pos;
     }
 
-    ## Records a compiled frame's code, instruction and fast locals.
-    pub modifier func setCompiled(code: CodeObj, lasti: int, names: list[string], vals: list[Value], cells: Option[Scope]): void {
+    ## Records a compiled frame's code, instruction and fast locals (their
+    ## names are the code's varnames), read from its value stack vs at base
+    ## into this entry's own list.
+    pub modifier func setCompiled(code: CodeObj, lasti: int, vs: VmStack, base: int, cells: Option[Scope]): void {
         this.code = Some(code);
         this.lasti = lasti;
-        this.fastNames = names;
-        this.fastVals = vals;
+        let n = code.varnames.len();
+        var k = 0;
+        while (k < n and base + k < vs.s.len()) {
+            this.fastVals.push(vs.s[base + k]);
+            k += 1;
+        }
         this.cells = cells;
     }
 }
@@ -1819,10 +2237,18 @@ pub class PyInstance {
     ## The Loup object of an instance of a Loup extension type (extapi.loup),
     ## set by the type's constructor.
     pub var ext: Option[ExtBox] = None;
+    ## The instance's key in dicts and sets ("o<id>;") once made, for a
+    ## class that keys its instances by identity (PyRuntime.hashKeySlow,
+    ## PyClass.idHashVer).
+    pub var keyStr: string = "";
 
     new(id: int, cls: PyClass) {
         this.id = id;
         this.cls = cls;
+    }
+
+    pub modifier func setKeyStr(k: string): void {
+        this.keyStr = k;
     }
 
     pub modifier func setExt(o: ExtObject): void {
@@ -1831,6 +2257,9 @@ pub class PyInstance {
 
     pub modifier func setCls(c: PyClass): void {
         this.cls = c;
+        # (What is kept about class attributes that are instances depends
+        # on their class: CodeObj.caVal.)
+        CLASS_VER[0] += 1;
     }
 
     pub modifier func setPyd(d: PyDict): void {
@@ -1963,6 +2392,9 @@ pub class PyIter {
     ## RuntimeError as in CPython (-1 once it has).
     pub var srcDict: Option[PyDict] = None;
     pub var srcSize: int = 0;
+    ## An IT_SEQ iterator over a tuple: the tuple, whose items it reads
+    ## where they are (items stays empty until ensureItems).
+    pub var tup: Option[PyTuple] = None;
 
     new(id: int, kind: int) {
         this.id = id;
@@ -1971,6 +2403,26 @@ pub class PyIter {
 
     pub modifier func setItems(xs: list[Value]): void {
         this.items = xs;
+    }
+
+    pub modifier func setTuple(t: PyTuple): void {
+        this.tup = Some(t);
+    }
+
+    pub modifier func dropTuple(): void {
+        this.tup = None;
+    }
+
+    ## An iterator over a tuple (tup) takes a copy of the tuple's items, for
+    ## the code that reads the items list; any other is left as it is.
+    pub modifier func ensureItems(): void {
+        match this.tup {
+            Some(t) => {
+                this.items = t.items;
+                this.tup = None;
+            },
+            None => {},
+        }
     }
 
     pub modifier func setList(l: PyList): void {
@@ -2193,6 +2645,11 @@ pub class CodeObj {
     pub let classQual: list[string];
     pub let classCode: list[int];
     pub let subcodes: list[CodeObj];
+    ## A placeholder for a function's code the module cache left undecoded
+    ## (codecache.readSubcodes): where to read it. MAKE_FUNCTION hands it
+    ## to the FuncDef (FuncDef.codeSrc).
+    pub var lazySrc: Option[BodySource] = None;
+    pub var lazyAt: int = 0;
     ## sys.monitoring (PEP 669, Interp.mon*): the Python code object of a
     ## module or class body (a function's is its __code__); the original
     ## opcodes while some are OPC_MON (empty when none are); the monitoring
@@ -2203,13 +2660,31 @@ pub class CodeObj {
     ## bits, monitor.loup); whether the code fires no events (a module
     ## standing in for a C module, Interp.monHidden).
     pub var pyCode: Value = Value.VNone;
-    ## LOAD_GLOBAL's cache of builtins, by name index (filled as they are
-    ## read): the builtin, the stamp of the globals that did not have the
+    ## LOAD_GLOBAL's cache, by name index (filled as names are read): for a
+    ## builtin, the builtin, the stamp of the globals that did not have the
     ## name (Scope.ver) and the builtins' version then
-    ## (PyRuntime.builtinsVer).
+    ## (PyRuntime.builtinsVer); for a global that a function's code read,
+    ## the global and the count and key (below 0) of the globals' values
+    ## then (Scope.sver).
     pub var gcVal: list[Value] = [];
     pub var gcStamp: list[int] = [];
     pub var gcB: list[int] = [];
+    ## CALL_METHOD's cache, by name index (filled as methods are called on
+    ## instances): the class attribute found, the id of the instance's
+    ## class it was found for (-1: none) and classVer() then. It is good
+    ## while both are the same: a class's attributes and MRO change only
+    ## through PyClass.setAttr, delAttr, setMro and setBases, which move
+    ## CLASS_VER, and a class's id is never another's.
+    pub var mcVal: list[Value] = [];
+    pub var mcCls: list[int] = [];
+    pub var mcVer: list[int] = [];
+    ## LOAD_ATTR's cache of a class's own attribute read on the class
+    ## (Interp.vmClassAttrCached), kept as mcVal is: by name index, the
+    ## value vmClassAttrFast gave, the class's id and classVer() then (a
+    ## metaclass or an instance's class assigned moves CLASS_VER too).
+    pub var caVal: list[Value] = [];
+    pub var caCls: list[int] = [];
+    pub var caVer: list[int] = [];
     pub var monOrig: list[int] = [];
     pub var monVer: int = 0;
     pub var monLoc: list[int] = [];
@@ -2222,6 +2697,11 @@ pub class CodeObj {
 
     pub modifier func setOp(i: int, op: int): void {
         this.ops[i] = op;
+    }
+
+    pub modifier func setLazy(src: BodySource, at: int): void {
+        this.lazySrc = Some(src);
+        this.lazyAt = at;
     }
 
     pub modifier func setPyCode(v: Value): void {
@@ -2274,11 +2754,9 @@ pub class CodeObj {
 ## frame owns (PyGen.saved).
 pub class SavedHandling {
     pub let hs: list[Value];
-    pub let hts: list[list[string]];
 
-    new(hs: list[Value], hts: list[list[string]]) {
+    new(hs: list[Value]) {
         this.hs = hs;
-        this.hts = hts;
     }
 }
 

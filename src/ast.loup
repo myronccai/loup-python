@@ -229,10 +229,20 @@ pub enum Stmt {
 ## A `def` or `lambda`. The scope sets come from the parser's analysis pass:
 ## `locals` holds every name the body binds (minus global/nonlocal ones) plus
 ## the parameters.
+## Where the module cache left a FuncDef's body undecoded: astcodec.loup's
+## AstReader, which decodes it from its place in the file.
+pub class BodySource {
+    pub safe modifier func bodyAt(at: int): list[Stmt] {
+        return [];
+    }
+}
+
 pub class FuncDef {
     pub let name: string;
     pub let params: list[Param];
-    pub let body: list[Stmt];
+    ## (Read it after ensureBody: a body the module cache left undecoded is
+    ## empty until then.)
+    pub var body: list[Stmt];
     pub let isLambda: bool;
     pub let isGen: bool;
     pub let locals: set[string];
@@ -254,6 +264,11 @@ pub class FuncDef {
     pub var isAsync: bool = false;
     ## How many leading parameters are positional-only (before `/`).
     pub var posOnly: int = 0;
+    ## The VM's reading of the parameters (Interp.vmStarOnly): -2 not read
+    ## yet; 4k + s + 2d for k plain parameters, then *args (s 1) or not
+    ## (0), then **kwargs (d 1) or not (0), one of them at least, and
+    ## nothing else; -1 any other shape.
+    pub var starOnly: int = -2;
     ## A PEP 695 annotation scope (the implicit function the parser makes
     ## for `def f[T]`, `class C[T]` and `type X = ...`): the functions and
     ## classes defined in it take their qualified name from the scope that
@@ -267,9 +282,71 @@ pub class FuncDef {
     ## Compiled under `from __future__ import annotations` (PEP 563): the
     ## annotations are strings.
     pub var futureAnn: bool = false;
+    ## A body the module cache left undecoded (AstReader.funcDef, for the
+    ## VM, which runs the function from its code object): until ensureBody
+    ## decodes it from bodySrc at lazyAt, body is empty and lazyDoc is its
+    ## docstring.
+    pub var bodySrc: Option[BodySource] = None;
+    pub var lazyAt: int = 0;
+    pub var lazyDoc: Option[string] = None;
+    ## A code object the module cache left undecoded (MAKE_FUNCTION, from
+    ## codecache.readSubcodes's placeholder): Interp.vmLazyCode decodes it
+    ## from codeSrc at codeAt when the function is first called.
+    pub var codeSrc: Option[BodySource] = None;
+    pub var codeAt: int = 0;
 
     pub modifier func setFutureAnn(b: bool): void {
         this.futureAnn = b;
+    }
+
+    pub modifier func setLazyBody(src: BodySource, at: int, doc: Option[string]): void {
+        this.bodySrc = Some(src);
+        this.lazyAt = at;
+        this.lazyDoc = doc;
+    }
+
+    pub modifier func setLazyCode(src: BodySource, at: int): void {
+        this.codeSrc = Some(src);
+        this.codeAt = at;
+    }
+
+    pub modifier func clearLazyCode(): void {
+        this.codeSrc = None;
+    }
+
+    ## Decodes a body the module cache left undecoded. Whatever reads body
+    ## calls this first.
+    pub safe modifier func ensureBody(): void {
+        match this.bodySrc {
+            Some(src) => {
+                let s = src;
+                this.body = s.bodyAt(this.lazyAt);
+                this.bodySrc = None;
+            },
+            None => {},
+        }
+    }
+
+    ## The docstring, decoded or not: the body's first statement when it is
+    ## a string literal (parser.loup's docOf).
+    pub func docString(): Option[string] {
+        match this.bodySrc {
+            Some(_) => { return this.lazyDoc; },
+            None => {},
+        }
+        if (this.body.len() == 0) {
+            return None;
+        }
+        match this.body[0] {
+            Stmt.ExprS(e, _) => {
+                match e {
+                    Expr.StrLit(doc) => { return Some(doc); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return None;
     }
 
     pub modifier func setBindName(n: string): void {
@@ -284,6 +361,10 @@ pub class FuncDef {
     pub modifier func setAnnotations(names: list[string], exprs: list[Expr]): void {
         this.annNames = names;
         this.annExprs = exprs;
+    }
+
+    pub modifier func setStarOnly(k: int): void {
+        this.starOnly = k;
     }
 
     pub modifier func setVmIdx(k: int): void {
@@ -325,14 +406,40 @@ pub class ClassDef {
     pub var staticDone: bool = false;
     ## Its number in the module cache file (as FuncDef.cacheIdx).
     pub var cacheIdx: int = -1;
+    ## What each run of the statement takes from its body, worked out on
+    ## the first (Interp.classFromParts): the names the body declares
+    ## global, its annotations (names, expressions, and the line of a
+    ## conditional one, else -1) and the __annotate__ function made of them.
+    pub var partsDone: bool = false;
+    pub var globalNames: list[string] = [];
+    pub var annNames: list[string] = [];
+    pub var annExprs: list[Expr] = [];
+    pub var annLines: list[int] = [];
+    pub var annotateDef: Option[FuncDef] = None;
+    ## 1 + the index of its body's code object in Interp.classCodes, made
+    ## on the first run (0 until then), as FuncDef.codeIdx.
+    pub var codeIdx: int = 0;
 
     pub modifier func setStaticAttrs(names: list[string]): void {
         this.staticAttrs = names;
         this.staticDone = true;
     }
 
+    pub modifier func setParts(globalNames: list[string], annNames: list[string], annExprs: list[Expr], annLines: list[int], annotateDef: Option[FuncDef]): void {
+        this.globalNames = globalNames;
+        this.annNames = annNames;
+        this.annExprs = annExprs;
+        this.annLines = annLines;
+        this.annotateDef = annotateDef;
+        this.partsDone = true;
+    }
+
     pub modifier func setCacheIdx(k: int): void {
         this.cacheIdx = k;
+    }
+
+    pub modifier func setCodeIdx(k: int): void {
+        this.codeIdx = k;
     }
 }
 

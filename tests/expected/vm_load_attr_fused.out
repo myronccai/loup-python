@@ -1,0 +1,21 @@
+1 y class K [1, 2] 2 ['y', 'class K'] m m Plain
+own K own m class K changed K 11
+m True {'x': 1, 'y': 'y'}
+class K m Plain getset_descriptor class K
+10 from property 11
+AttributeError broken getter
+getattr broken getattr missing 10
+desc get own nd {'d': 'set 1', 'nd': 'own nd'}
+own v sub own v property v desc get own n property v property v property v
+own v sub own v
+AttributeError 'Slotted' object has no attribute 'b'
+slot a 3 4 7
+getattribute x
+1 1 fallback y TEXT 5 True
+AttributeError 'Plain' object has no attribute 'nothere' [3]
+UnboundLocalError cannot access local variable 'later' where it is not associated with a value
+AttributeError 'NoneType' object has no attribute 'x'
+3 [1, 2, 3] ['class K', 'class K', 'class K'] [1, 'no x', 'no x', 'no x', 1]
+['class K', 'first change', 'now a property'] class K
+[1, 2, 3, 4, 5] (10, 5, 'class K')
+--- exit 0

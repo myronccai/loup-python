@@ -129,12 +129,109 @@ pub func expSuffix(e: int, upper: bool): string {
     return letter + sign + es;
 }
 
+## The number of decimal digits of n > 0.
+pub func decimalWidth(n: int): int {
+    var w = 1;
+    var m = n;
+    while (m >= 10) {
+        m = m / 10;
+        w += 1;
+    }
+    return w;
+}
+
+## repr() of a > 0 when it is a short decimal (shortDigitsSmall's case,
+## found / 10^k with k <= 18) whose repr is fixed-point (exponent -4 to
+## 15): sign, the integer digits, ".", the fraction digits, made by
+## integer arithmetic. "" otherwise (floatRepr then works it out from
+## floatDigits).
+pub func shortFixedRepr(a: float, sign: string): string {
+    let two53 = 9007199254740992.0;
+    let two52 = 4503599627370496.0;
+    var k = 0;
+    var p10 = 1.0;
+    var pow10 = 1;
+    while (k <= 18) {
+        let y = a * p10;
+        if (!(y < two53 - 1.0)) {
+            return "";
+        }
+        var n = 0;
+        if (y < two52) {
+            n = (y + 0.5) as int;
+        } else {
+            n = y as int;
+        }
+        var found = 0;
+        var hits = 0;
+        var m = n - 1;
+        while (m <= n + 1) {
+            if (m > 0 and (m as float) / p10 == a) {
+                found = m;
+                hits += 1;
+            }
+            m += 1;
+        }
+        if (hits > 1) {
+            return "";
+        }
+        if (hits == 1) {
+            let exp = decimalWidth(found) - k - 1;
+            if (exp < -4 or exp >= 16) {
+                return "";
+            }
+            let ip = found / pow10;
+            var fp = found % pow10;
+            var places = k;
+            while (places > 0 and fp % 10 == 0) {
+                fp = fp / 10;
+                places -= 1;
+            }
+            # (`+`, not an interpolation, which compiles to more
+            # concatenations; a positive float's text has no sign part.)
+            if (places == 0) {
+                if (sign == "") {
+                    return str(ip) + ".0";
+                }
+                return sign + str(ip) + ".0";
+            }
+            let pad = places - decimalWidth(fp);
+            if (pad == 0) {
+                if (sign == "") {
+                    return str(ip) + "." + str(fp);
+                }
+                return sign + str(ip) + "." + str(fp);
+            }
+            let zeros = "0".repeat(pad);
+            return sign + str(ip) + "." + zeros + str(fp);
+        }
+        k += 1;
+        if (k > 18) {
+            return "";
+        }
+        p10 = p10 * 10.0;
+        pow10 = pow10 * 10;
+    }
+    return "";
+}
+
 pub func floatRepr(f: float): string {
     if (isNanF(f)) {
         return "nan";
     }
     if (isInfF(f)) {
         return if (f > 0.0) { "inf" } else { "-inf" };
+    }
+    if (f > 0.0) {
+        let fast = shortFixedRepr(f, "");
+        if (fast != "") {
+            return fast;
+        }
+    } else if (f < 0.0) {
+        let fast = shortFixedRepr(0.0 - f, "-");
+        if (fast != "") {
+            return fast;
+        }
     }
     let neg = f < 0.0 or (f == 0.0 and str(f).startsWith("-"));
     if (f == 0.0) {
@@ -173,6 +270,32 @@ pub func hex2(n: int): string {
 }
 
 pub func strRepr(s: string): string {
+    # Printable ASCII with no backslash, and quotes of one kind at most, is
+    # its text between quotes: found by bytes, without chars() (a str of
+    # each character). A character past ASCII has every byte above "~".
+    let nb = s.byteLength();
+    var plain = true;
+    var single = false;
+    var double = false;
+    var k = 0;
+    while (k < nb) {
+        let b = s.byteAt(k);
+        if (b < 32 or b > 126 or b == 92) {
+            plain = false;
+            break;
+        }
+        if (b == 39) {
+            single = true;
+        } else if (b == 34) {
+            double = true;
+        }
+        k += 1;
+    }
+    if (plain and !(single and double)) {
+        let pq = if (single) { "\"" } else { "'" };
+        let quoted = pq + s + pq;
+        return quoted;
+    }
     let q = if (s.contains("'") and !s.contains("\"")) { "\"" } else { "'" };
     var out: list[string] = [q];
     for (c in s.chars()) {
@@ -765,12 +888,47 @@ pub func isAsciiSpaceChar(c: string): bool {
     return c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\u{b}" or c == "\u{c}";
 }
 
+## Whether byte b is an ASCII whitespace character as str.isspace()
+## reads it (tab to carriage return, the separators 28 to 31, space).
+pub func isAsciiSpaceByte(b: int): bool {
+    return (b >= 9 and b <= 13) or (b >= 28 and b <= 32);
+}
+
 ## Whether c is an ASCII digit.
 pub func isAsciiDigitChar(c: string): bool {
     return c >= "0" and c <= "9" and c.len() == 1;
 }
 
 pub func stripChars(s: string, chars: string, left: bool, right: bool, whitespace: bool): string {
+    if (whitespace) {
+        # ASCII whitespace at the ends is found by bytes, without chars();
+        # an end at a character past ASCII (every byte of it above "~"),
+        # which may be whitespace, is read by characters below.
+        let nb = s.byteLength();
+        var a = 0;
+        if (left) {
+            while (a < nb and isAsciiSpaceByte(s.byteAt(a))) {
+                a += 1;
+            }
+        }
+        var b = nb;
+        if (right) {
+            while (b > a and isAsciiSpaceByte(s.byteAt(b - 1))) {
+                b -= 1;
+            }
+        }
+        let wideLeft = left and a < b and s.byteAt(a) > 127;
+        let wideRight = right and b > a and s.byteAt(b - 1) > 127;
+        if (!wideLeft and !wideRight) {
+            if (a == 0 and b == nb) {
+                return s;
+            }
+            # (What was dropped is ASCII: a is a character index, and
+            # nb - b characters go at the end.)
+            let kept = s.slice(a, s.len() - (nb - b));
+            return kept;
+        }
+    }
     let cs = s.chars();
     var a = 0;
     var b = cs.len();
@@ -891,7 +1049,31 @@ pub func countSub(s: string, sub: string): int {
     if (wantsLinear(s, sub)) {
         return kmpOffsets(s, sub, true, false).len();
     }
-    return s.split(sub).len() - 1;
+    # By UTF-8 bytes, a match skipped past (non-overlapping): a match
+    # starts at a character, since sub's first byte is never a
+    # continuation byte. (Splitting made a str of each piece.)
+    let n = s.byteLength();
+    let m = sub.byteLength();
+    let first = sub.byteAt(0);
+    var count = 0;
+    var k = 0;
+    while (k + m <= n) {
+        var hit = false;
+        if (s.byteAt(k) == first) {
+            var j = 1;
+            while (j < m and s.byteAt(k + j) == sub.byteAt(j)) {
+                j += 1;
+            }
+            hit = j == m;
+        }
+        if (hit) {
+            count += 1;
+            k += m;
+        } else {
+            k += 1;
+        }
+    }
+    return count;
 }
 
 ## Whether sub is searched for in s in linear time: a long needle in a long
@@ -1639,16 +1821,18 @@ pub func fixedAbsSmall(a: float, prec: int): string {
         return "";
     }
     # (A shift of 64 bits or more leaves less than a half: q is 0.)
-    var digits = str(q);
     if (prec == 0) {
-        return digits;
+        return str(q);
     }
-    if (digits.len() <= prec) {
-        digits = "0".repeat(prec + 1 - digits.len()) + digits;
+    # The integer and fraction digits by arithmetic (no slices of str(q)).
+    let ip = q / p10;
+    let fp = q % p10;
+    let pad = prec - decimalWidth(fp);
+    if (pad == 0) {
+        return str(ip) + "." + str(fp);
     }
-    let cut = digits.len() - prec;
-    let made = digits.slice(0, cut) + "." + digits.slice(cut);
-    return made;
+    let zeros = "0".repeat(pad);
+    return str(ip) + "." + zeros + str(fp);
 }
 
 ## Fixed-point text for |a| with `prec` decimals (no sign), correctly rounded

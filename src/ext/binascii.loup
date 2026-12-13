@@ -302,7 +302,7 @@ safe func checkPositional(c: ExtCall, name: string, lo: int, hi: int): void {
     if (c.kwCount > 0) {
         r.typeError(i"binascii.{$ name $}() takes no keyword arguments");
     }
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n < lo) {
         if (lo == hi) {
             r.typeError(i"{$ name $} expected {$ lo $} argument{$ if (lo == 1) { "" } else { "s" } $}, got {$ n $}");
@@ -1016,13 +1016,13 @@ safe func b2aBase85(c: ExtCall, st: BaState): Value {
 safe func crc32(c: ExtCall, st: BaState): Value {
     checkPositional(c, "crc32", 1, 2);
     let r = c.rt;
-    let v = c.extra[0];
+    let v = c.extraAt(0);
     var data = "";
     match bufferOf(c, v) {
         Some(s) => { data = s; },
         None => { r.typeError(i"a bytes-like object is required, not '{$ r.typeName(v) $}'"); },
     }
-    var crc = if (c.extra.len() > 1) { crcArg(c, c.extra[1]) } else { 0 };
+    var crc = if (c.extraLen() > 1) { crcArg(c, c.extraAt(1)) } else { 0 };
     crc = crc ^ 0xffffffff;
     for (b in codesOf(data)) {
         crc = st.crc32Tab[(crc ^ b) & 0xff] ^ (crc >> 8);
@@ -1033,13 +1033,13 @@ safe func crc32(c: ExtCall, st: BaState): Value {
 safe func crcHqx(c: ExtCall, st: BaState): Value {
     checkPositional(c, "crc_hqx", 2, 2);
     let r = c.rt;
-    let v = c.extra[0];
+    let v = c.extraAt(0);
     var data = "";
     match bufferOf(c, v) {
         Some(s) => { data = s; },
         None => { r.typeError(i"a bytes-like object is required, not '{$ r.typeName(v) $}'"); },
     }
-    var crc = crcArg(c, c.extra[1]) & 0xffff;
+    var crc = crcArg(c, c.extraAt(1)) & 0xffff;
     for (b in codesOf(data)) {
         crc = ((crc << 8) & 0xff00) ^ st.crcHqxTab[(crc >> 8) ^ b];
     }

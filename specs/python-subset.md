@@ -961,8 +961,9 @@ give the details.
 38. Ints, floats, complex numbers, strs and bytes are values, not
     objects: two equal ones are the same object (`"".join(["a", "b"]) is
     "ab"`, `int("100000") is int("100000")` and `float("nan") is
-    float("nan")` are true; CPython: false). Tuples and frozensets keep
-    their identity.
+    float("nan")` are true; CPython: false), so `(float("nan"),) ==
+    (float("nan"),)` is true too. Tuples and frozensets keep their
+    identity.
 39. `mmap`, `memoryview` and `readline`. A `memoryview` (or another
     buffer) of an `mmap` holds a copy of its bytes: writing through it does
     not change the mapping. Because loup-python frees no object (deviation
@@ -1321,3 +1322,11 @@ give the details.
     `io.StringIO` take about 50 times CPython's time to read and 60
     times to write (about 1.1 s and 1.5 s), and 20,000 rows with quoted
     fields about 200 times (about 2.5 s each way).
+85. Assigning `C.__eq__` after the class statement makes `C`'s instances
+    unhashable (CPython: only a class body that defines `__eq__` sets
+    `__hash__` to None, so they keep `object.__hash__`).
+86. `super().__iadd__(x)` in a list subclass extends the list but returns
+    a plain `list`, not the instance.
+87. Running one compiled code object twice with `exec` makes new code
+    objects for its functions and classes each time (CPython: they are
+    constants of the code object).

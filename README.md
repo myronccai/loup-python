@@ -216,28 +216,28 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 153 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 130 that need no C library (no `# lanes:
+All 199 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 176 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
 ## Performance
 
-Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-10.
+Native build, Loup 1.35.0, on an Apple M2 Pro, measured on 2026-12-11.
 Times are the best of three runs (five for startup); execution rows time
 the workload inside the script.
 
 | Workload | CPython 3.12 | CPython 3.15 | loup-python | vs 3.12 |
 |---|---|---|---|---|
-| `fib(20)`, recursive | 0.58 ms | 0.42 ms | 2.4 ms | ~4x |
-| 100k-iteration arithmetic loop | 9.4 ms | 7.0 ms | 23 ms | ~2.5x |
-| The same loop inside a function | 4.8 ms | 3.5 ms | 10 ms | ~2x |
-| Counting 18k words in a dict | 0.87 ms | 0.65 ms | 3.8 ms | ~4.5x |
-| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.4 ms | 23 ms | ~5x |
-| Coroutines: 100k `await`s of an `async def` call | 7.3 ms | 6.4 ms | 47 ms | ~6.5x |
-| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.12 ms | 0.82 ms | ~6x |
-| Startup: `print(1)` | 15 ms | 12 ms | 4.4 ms | faster |
-| Startup with `import typing, dataclasses, enum, collections` | 26 ms | 18 ms | 48 ms, with the module cache written | ~2x |
+| `fib(20)`, recursive | 0.58 ms | 0.42 ms | 2.3 ms | ~4x |
+| 100k-iteration arithmetic loop | 9.4 ms | 7.1 ms | 22 ms | ~2.5x |
+| The same loop inside a function | 4.8 ms | 3.4 ms | 10 ms | ~2x |
+| Counting 18k words in a dict | 0.87 ms | 0.66 ms | 3.7 ms | ~4x |
+| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 4.4 ms | 3.5 ms | 22 ms | ~5x |
+| Coroutines: 100k `await`s of an `async def` call | 7.3 ms | 6.6 ms | 41 ms | ~5.5x |
+| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 ms | 0.12 ms | 0.19 ms | ~1.5x |
+| Startup: `print(1)` | 15 ms | 12 ms | 4.6 ms | faster |
+| Startup with `import typing, dataclasses, enum, collections` | 26 ms | 18 ms | 36 ms, with the module cache written | ~1.5x |
 
 Yes, these numbers are bad.. That is the first priority to investigate the implementation
 to see why the performance is not comparable.
@@ -438,6 +438,468 @@ left in `(x, y)`, `zip` and `dict.items()`. Moving a list built in a
 local into the new object, instead of building it there, would need
 Loup's `takes`, which is not safe in native builds
 ([usersguide/loup-notes.md](usersguide/loup-notes.md) #44 and #46).
+
+Keyword calls and swaps (2026-12-10). A method or a constructor called
+with keyword arguments went the general way: an argument list and a dict
+of the keywords, matched to the parameters by name. The VM now arranges
+those calls as positional ones, as it already did for functions, and
+each function keeps the parameter order of the keyword names it was last
+called with, so a repeated call compares no names. This counts for more
+than the rows suggest: the modules in `lib/` pass their arguments by
+name. `a, b = b, a` builds and unpacks no tuple, as in CPython, and
+`hasattr` is found by number, as `getattr` is. The middle column is
+loup-python before these changes:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `f(n=1)` | 15 ns | 150 ns | 138 ns |
+| `f(a=1, b=2)` | 19 ns | 282 ns | 199 ns |
+| `o.m(a=1, b=2)` | 22 ns | 1018 ns | 280 ns |
+| `C(a=1, b=2)`, an `__init__` with a default | 149 ns | 1212 ns | 568 ns |
+| `a, b = b, a` | 2 ns | 181 ns | 69 ns |
+| `hasattr(o, 'zz')`, missing | 16 ns | 384 ns | 260 ns |
+
+The tables so far timed each loop in a function that `exec()` made.
+Until 2026-12-11 such a function read every name that was not its own
+through the scopes around it, not as a global: a builtin took 69 ns to
+find there and 12 ns in a script's function. Their rows that name a
+builtin (`len`, `abs`, `isinstance`, `str`, ...) count that difference,
+about 57 ns a name, which a program did not pay. The tables from here
+on are timed in a script's own functions. Their middle column is
+loup-python at f2ecb9d (2026-12-10), timed the same way.
+
+Regular expressions (2026-12-10 and 11). The engine made new lists for
+each attempt to match, and `re.sub` built a tuple of spans for each
+match and took it apart again; both now reuse or read what is there,
+and each compiled pattern keeps its engine. `search`, `match`,
+`findall` and `finditer` of a str pattern on a str are one native call
+each, which makes the `Match` objects itself, instead of `_sre.py`'s
+Python code; any other call still runs that code. A repeat of one
+character or class (`\s+`, `.*?`) is one instruction, as in CPython,
+not a branch for each character, and `Match.group` reads group 0 and an
+int group itself:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-10 | loup-python |
+|---|---|---|---|
+| `re.sub(r"\s+", " ", text)`, 7.7k characters | 121 µs | 804 µs | 192 µs |
+| `w.sub(r"<\1>", text)`, a group in the template | 181 µs | 1204 µs | 313 µs |
+| `p.findall(text)` | 104 µs | 1033 µs | 169 µs |
+| `list(p.finditer(text))` | 128 µs | 3350 µs | 498 µs |
+| `p.split(text)` | 107 µs | 1542 µs | 1009 µs |
+| `p.search('abc def')` | 123 ns | 6587 ns | 1217 ns |
+| `q.match(s)`, `[ \t\n\r]*` | 89 ns | 6545 ns | 1160 ns |
+| `re.match(r"<.*?>", s)` | 288 ns | 9140 ns | 3307 ns |
+| `m.group()` | 27 ns | 2054 ns | 755 ns |
+| `m.group(1)` | 24 ns | 3575 ns | 1232 ns |
+
+`split` still cut the text in `_sre.py`'s Python code then; it is a
+native call too since the next round (below). A `Match` is a Python
+instance with six attributes, which most of what is left in `finditer`
+and `search` makes.
+
+Exceptions (2026-12-11). A raise made a traceback that copied its
+frame's names, and each `except` clause went through the VM's general
+exception path. Matching a class, binding the name and leaving the
+handler are now arms of the VM loop; a traceback keeps the frame's code
+and position; a class's place among the builtin exceptions is worked
+out once; and a builtin exception made with plain arguments takes a
+direct path. `getattr(o, name, default)` returns the default without
+making the `AttributeError`:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-10 | loup-python |
+|---|---|---|---|
+| `raise E` caught by `except E` | 60 ns | 2212 ns | 801 ns |
+| `ValueError('x')` | 37 ns | 746 ns | 326 ns |
+| `d['a']`, the `KeyError` caught | 79 ns | 1724 ns | 812 ns |
+| `o.zz`, the `AttributeError` caught | 200 ns | 2434 ns | 1305 ns |
+| a call that raises, caught by its caller | 135 ns | 2801 ns | 1279 ns |
+| `getattr(o, 'zz', None)` | 17 ns | 350 ns | 236 ns |
+
+An exception that leaves a frame makes a second traceback and a
+traceback instance, about 500 ns of what is left in the last two rows.
+
+Calls, numbers and values (2026-12-11). Defaults are kept with the
+function in parameter order. A function of an extension module
+(`_json`, `binascii`, `_bisect`) binds its arguments into one list,
+with a bit for each one given. A function with plain parameters and
+`*args` packs the extra arguments where they are on the VM's stack.
+`hash()` of an instance or a class is its id shifted, as in CPython,
+with no string made. The compiler folds constant int and str
+operations, and `if` and `while` jump on a comparison, a chained one
+too, without making a bool. `1 << k` stays an int when the result fits
+in one, instead of being made as a big int. `float(s)` of a plain
+number is one `strtod`, and a float's shortest `repr` is worked out in
+ints when it fits. A tuple's dict key takes a small int's
+text from a table. `o[a:b]`
+is one instruction, which cuts a str, list or tuple itself:
+
+| Operation | CPython 3.15 | loup-python, 2026-12-10 | loup-python |
+|---|---|---|---|
+| `h(1)`, three defaults left out | 15 ns | 147 ns | 127 ns |
+| `p.meth()`, into `*args` | 11 ns | 313 ns | 191 ns |
+| `_json.encode_basestring_ascii(s)` | 22 ns | 746 ns | 399 ns |
+| `binascii.crc32(b)` | 20 ns | 789 ns | 452 ns |
+| `bisect_left(l, 50)`, 100 items | 36 ns | 1179 ns | 785 ns |
+| `hash(k)`, an instance | 12 ns | 903 ns | 184 ns |
+| `1 << k`, `k = 62` | 20 ns | 2646 ns | 54 ns |
+| `1 << 10` | 0 ns, folded | 47 ns | 6 ns |
+| `if 0 <= g <= 3:` | 9 ns | 121 ns | 57 ns |
+| `if 0 < g:` | 4 ns | 33 ns | 18 ns |
+| `float('1.25')` | 33 ns | 634 ns | 115 ns |
+| `repr(x)`, `x = 3.14159` | 122 ns | 500 ns | 309 ns |
+| `[]` | 11 ns | 102 ns | 67 ns |
+| `dt[(i, j)]` | 32 ns | 623 ns | 366 ns |
+| `s[3:5]` | 24 ns | 285 ns | 100 ns |
+| `l[2:5]` | 31 ns | 389 ns | 160 ns |
+
+The rest of a constructor call is spread over allocations and the
+instance's attribute dict (`C(1, 2)` 456 ns against CPython's 60 ns).
+
+Loops, globals, method calls and `split` (2026-12-11). Each step of a
+`for` loop over a range or a list read its cursor and its range or list
+from the VM's stack, each read a counted copy and its release; the value
+stack now keeps the loop that stepped last, and a generator, which has a
+stack of its own, keeps its loop between resumes. A function's code
+keeps the globals it reads, as it kept builtins, while no name of the
+module is stored or deleted (each module counts its own stores, so a
+store touches nothing shared). A method call keeps the class attribute
+it found for the instance's class while no class changes, so it looks
+in no class dict, and an attribute store reads what the class keeps
+about its stores before it calls anything. `Pattern.split` of a str is
+one native call, which slices the pieces as it scans; a `maxsplit` with
+`__index__`, or of the wrong type, is now taken or refused as CPython
+does. The middle column is loup-python before these changes, the build
+of the tables above:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `for i in range(1000)`, a step | 2.8 ns | 24.4 ns | 18.4 ns |
+| `for x in l`, a step | 3.8 ns | 24.0 ns | 18.7 ns |
+| `G`, a global read in a function | 2.0 ns | 16.4 ns | 14.8 ns |
+| `o.m(1)`, the method two classes up | 12 ns | 159 ns | 137 ns |
+| `o.a = i` | 3 ns | 64 ns | 59 ns |
+| `C(1, 2)` | 66 ns | 483 ns | 440 ns |
+| a generator's step | 31 ns | 161 ns | 152 ns |
+| `p.split(text)`, 7.7k characters | 107 µs | 1019 µs | 177 µs |
+| `w.split(text)`, a group in the pattern | 128 µs | 1577 µs | 282 µs |
+
+Of what is left, a generator's step is still a call of the VM loop of
+its own, with its frame pushed and popped around it; a constructor's is
+mostly the instance's attribute dict (finding, setting and growing it)
+and counting values; and each read of a local still makes two calls
+into the Loup runtime.
+
+Constructors, class attributes, properties, `with`, `super()` and `in`
+(2026-12-11). A class keeps the `__init__` its constructor call found,
+and reading a name an instance does not have answers a class attribute
+that is no descriptor (a constant, a default) from what the method calls
+keep for the name, both while no class changes; a property read finds
+its property there too, and whether the class has `__getattr__` from
+what the class keeps. `with` calls a manager's `__enter__` and
+`__exit__` as the VM calls methods, inline, when they are functions on
+its class, and `super().m(...)` runs `m` the same way when super finds a
+function in a class statement's class. `in` of a list or tuple compares
+an int with the ints and a str with the strs itself and skips the items
+of the other kind; `in` and `not in` jump without making a bool, and the
+comparisons that make one give the runtime's own `True` and `False`.
+Reading an unset `__slots__` member now names the type as CPython 3.15
+does. The middle column is loup-python before these changes, the build
+of the table above (the same benchmark, run again):
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `C(1, 2)`, three attributes set in `__init__` | 61 ns | 429 ns | 412 ns |
+| `o.k`, a class constant | 2 ns | 136 ns | 52 ns |
+| `o.p`, a property | 10 ns | 201 ns | 171 ns |
+| `with ctx: pass` | 32 ns | 929 ns | 257 ns |
+| `Q()`, whose `__init__` calls `super().__init__()` | 80 ns | 903 ns | 489 ns |
+| `50 in l`, a list of 100 ints | 265 ns | 1118 ns | 381 ns |
+| `if i in s`, a set | 9 ns | 84 ns | 60 ns |
+| `x = a is None` | 3 ns | 49 ns | 35 ns |
+
+The workloads in the first table do not move with these. A plain method
+call (`o.m()`) measures about 5% slower in a loop of its own after this
+round, with the same work done per call: the VM loop's machine code is
+laid out differently, which the workloads do not show.
+
+Comparisons, `str.format`, tuples, `split`, exceptions and keyword calls
+(2026-12-11).
+The comparisons that made a new bool give the runtime's own `True` and
+`False`. Two tuples are compared, and `isinstance` reads a tuple of
+types, with the tuple's items read where they are: each call copied the
+list first ([usersguide/loup-notes.md](usersguide/loup-notes.md) #28).
+Two floats are compared in the VM's own comparison. `str.format` takes a
+format's pieces from its cache as one object, puts a format of up to
+two fields together with `+`, and is called by the VM itself, and an
+f-string of two or three parts is joined with `+`. An iterator over a
+tuple reads the tuple where it is. `split()` with no separator cuts the
+words of a str of ASCII characters itself as it reads the str, a tab or
+a newline included: a line read from a file took the general path
+before. The VM makes an exception whose class takes BaseException's
+constructor itself, with its arguments read from the stack into `args`.
+A keyword call repeated from the same site, with its keywords in their
+parameters' order, moves the values into place on the stack itself.
+`s.split(1)` and `s.partition(1)` now raise with CPython's messages. The
+middle column is loup-python before these changes:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `t1 == t2`, two pairs | 19 ns | 355 ns | 88 ns |
+| `t1 < t2` | 27 ns | 376 ns | 106 ns |
+| `sorted` of 100 pairs | 6.8 µs | 206 µs | 62 µs |
+| `isinstance(v, (int, float))` | 40 ns | 361 ns | 243 ns |
+| `if a < b`, floats | 3 ns | 74 ns | 53 ns |
+| `"{}-{}".format(i, i)` | 106 ns | 726 ns | 396 ns |
+| `f"{i}-{i}"` | 102 ns | 316 ns | 234 ns |
+| `for x in t`, a tuple of 5, per item | under 1 ns | 115 ns | 66 ns |
+| `for a, b in zip(l, t)`, per pair | 7 ns | 97 ns | 64 ns |
+| `text.split()`, 9 words | 153 ns | 927 ns | 777 ns |
+| `line.split()`, with a tab and a newline | 102 ns | 1769 ns | 443 ns |
+| `ValueError("x")` | 38 ns | 330 ns | 218 ns |
+| `raise ValueError("x")`, caught in the same function | 75 ns | 865 ns | 742 ns |
+| `k(1, c=3)`, `def k(a, b=2, c=3)` | 18 ns | 179 ns | 135 ns |
+| `o.m(1, c=3)` | 20 ns | 265 ns | 220 ns |
+
+The workloads in the first table do not move with these. What is left
+in the rows above is mostly allocation in the Loup runtime: each object,
+str or list is a block allocated and freed, and some of loup-python's
+objects (a dict, an iterator, a traceback entry) are laid out larger
+than the runtime's small-block lists take, so they come from `calloc`.
+
+Builtin types, functions and methods called by the VM (2026-12-11).
+`range`, `enumerate`, `zip`, `reversed`, `bool`, `set`, `iter`,
+`sorted`, `any` and `all`, and `list()`, `dict()`, `object()` and the
+other types with no argument are made by the VM from the arguments on the
+stack, and a `for` loop over `range(...)` makes no range object. `round`
+of a float to up to four places works in ints. A str of ASCII characters
+is tested, encoded and counted by its bytes. The VM calls `str.count`,
+`list.reverse` and `list.sort` itself, and `l.sort()` sorts a list of ints
+or strs where it is. Other method calls on ints, floats, tuples and sets
+go to the method without making a bound method. `reversed()`,
+`int.bit_length(1)` and the other methods of int and float that take no
+arguments, and an unbound method called with none, now raise with
+CPython's messages. The middle column is loup-python before these
+changes:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `range(5)` | 18 ns | 263 ns | 76 ns |
+| `g(0)`, whose body is `for i in range(k): pass` | 41 ns | 429 ns | 186 ns |
+| `enumerate(l)`, a list of 3 | 50 ns | 605 ns | 312 ns |
+| `bool(n)` | 9 ns | 167 ns | 54 ns |
+| `list()` | 30 ns | 196 ns | 80 ns |
+| `sorted(l)`, 3 ints | 74 ns | 532 ns | 448 ns |
+| `any([0, 0, 1])` | 51 ns | 455 ns | 361 ns |
+| `round(f, 2)` | 138 ns | 6.8 µs | 368 ns |
+| `s.encode()`, ASCII | 22 ns | 1252 ns | 208 ns |
+| `s.count("a")` | 14 ns | 722 ns | 86 ns |
+| `s.isdigit()` | 9 ns | 248 ns | 68 ns |
+| `l.reverse()`, 3 items | 7 ns | 438 ns | 65 ns |
+| `l.sort()`, 3 ints in order | 19 ns | 854 ns | 148 ns |
+| `x.bit_length()` | 7 ns | 330 ns | 182 ns |
+| `st.update(l)` | 26 ns | 477 ns | 320 ns |
+
+The workloads in the first table do not move with these.
+
+A module read from the module cache leaves its functions undecoded until
+they are first needed (2026-12-11). The syntax tree of a function's body
+stays in the file's bytes, with its docstring beside it, until something
+reads the body (the tree walker, `__code__`, `inspect`), and the code
+object of a function that makes no function or class waits for its first
+call. A class's `__static_attributes__` are kept in the file. The middle
+column is loup-python before this, with warm caches, best of five:
+
+| Measurement | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `import typing, dataclasses, enum, collections` | 4.7 ms | 39.6 ms | 30.6 ms |
+| the same with `argparse`, `json`, `re` and `pathlib` | 8.0 ms | 67.3 ms | 48.7 ms |
+| the first four again, `sys.modules` cleared | 3.4 ms | 36.8 ms | 28.1 ms |
+| peak memory with all eight | 21.2 MB | 57.5 MB | 45.8 MB |
+
+Most of what remains is running the modules' bodies (about 18 ms of the
+first row) and decoding their trees (3.3 ms) and code (2.6 ms, 6.2 ms
+before); reading the 25 files takes 3.1 ms, most of it in Loup's
+`readBytes`, which appends the bytes to the list one at a time.
+
+`__slots__` members and namedtuple fields (2026-12-11). The VM took a
+slot member for a property, so every read of one called the member's
+getter as a builtin; it now reads the value from the instance, as it
+reads an attribute of the instance's own. A namedtuple's fields were
+properties over `operator.itemgetter`, as `collections` makes them when
+`_collections` has no `_tuplegetter`; `_collections._tuplegetter` now
+makes them natively, with CPython's messages, and the VM reads the
+tuple's item itself. The loop around each is subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `s.a`, a `__slots__` member | 1.6 ns | 605 ns | 79 ns |
+| `s.a`, a base class's member | 1.4 ns | 628 ns | 80 ns |
+| `p.x`, a namedtuple field | 7.4 ns | 933 ns | 76 ns |
+
+Calls that pass their arguments on, generators' methods and small
+dicts (2026-12-11). An instance whose class defines `__call__` is
+called as a method call in the same loop; `f(*args, **kwargs)` and
+`obj.m(*args, **kwargs)` with no keywords to pass are plain calls; and a
+call's only `**mapping` is passed as it is when it is a plain dict of
+str keys. `send`, `close` and `throw` of a generator or a coroutine are
+called by the VM itself, and `throw()` of what is no exception raises
+its TypeError itself, as CPython's does, instead of throwing it into
+the generator. A dict of up to four slots keeps no index of its keys,
+so making one allocates two collections fewer. The loop around each is
+subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `o(1)`, a class with `__call__` | 38 ns | 345 ns | 163 ns |
+| `f(*args, **kwargs)`, `kwargs` empty | 30 ns | 1484 ns | 332 ns |
+| a `functools.wraps` wrapper's call | 60 ns | 2006 ns | 800 ns |
+| `partial(f, 1)()` | 25 ns | 2790 ns | 1484 ns |
+| `itemgetter(1)(t)` | 11 ns | 720 ns | 547 ns |
+| `gen.send(1)` | 27 ns | 756 ns | 185 ns |
+| `gen.close()`, finished | 8.6 ns | 604 ns | 45 ns |
+| `{}` | 14 ns | 263 ns | 226 ns |
+| `{'a': 1, 'b': 2, 'c': 3}` | 58 ns | 623 ns | 539 ns |
+
+An `lru_cache` hit still took 2.5 µs then (CPython 19 ns): its wrapper
+is Python here and C there, and its `*args, **kwds` make a tuple and a
+dict each call. The VM answers most hits itself since the next round.
+
+`lru_cache`, `partial`, methods that builtins call, attribute misses,
+subscripts and method calls (2026-12-11). `functools.lru_cache`'s
+wrapper and `functools.partial` are classes of `lib/_functools.py` that
+the VM knows: a cache hit of one int or str argument is answered in
+the VM loop from the wrapper's own cache, and a partial with no
+keywords puts its function and arguments in its place, so the function
+runs as a frame of the loop. A Python method that native code calls (a
+class's `__eq__`, `__len__` or `__getitem__`, a `sorted` key, the
+function `map` calls) gets its arguments pushed on the VM's stack, with
+no argument list. `o.__class__` is the instance's class unless a class
+defines `__class__`. `getattr` with a default and `hasattr` of a name
+an instance and its classes do not have, and no `__getattr__` gives,
+answer without the `AttributeError`; on a class, the builtin types'
+descriptors are searched only for names that are among theirs. The
+compiler marks `l[i]`, `d['k']` and `o.x` of a local, and `l[i] = v`
+and `d[k] = v`, as one instruction each, which reads or stores where
+the operands are. A method call keeps a place for the method under its
+receiver, as CPython does, so the receiver and the arguments no longer
+move up one place on the VM's stack for each call. The middle column is
+loup-python before these changes:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `f(5)`, an `lru_cache` hit | 20 ns | 2420 ns | 174 ns |
+| `g(5)`, an `lru_cache(maxsize=128)` hit | 21 ns | 3403 ns | 237 ns |
+| `partial(two, 1)()` | 25 ns | 1432 ns | 176 ns |
+| `a == b`, a class's `__eq__` | 27 ns | 416 ns | 225 ns |
+| `len(a)`, a class's `__len__` | 26 ns | 347 ns | 234 ns |
+| `a[1]`, a class's `__getitem__` | 10 ns | 379 ns | 268 ns |
+| `sorted(l, key=f)`, 10 items, per item | 28 ns | 457 ns | 356 ns |
+| `o.__class__` | 2.7 ns | 199 ns | 55 ns |
+| `a == b`, two dataclass instances | 56 ns | 1185 ns | 601 ns |
+| `getattr(o, 'zz', None)` | 17 ns | 248 ns | 119 ns |
+| `getattr(C, 'zz', None)` | 16 ns | 670 ns | 270 ns |
+| `x = l[i]` | 3.3 ns | 48 ns | 14 ns |
+| `l[i] = v` | 3.6 ns | 62 ns | 35 ns |
+| `d[k] = d[k] + 1` | 26 ns | 134 ns | 83 ns |
+| `v = o.x` | 3.1 ns | 42 ns | 19 ns |
+| `v = o.K`, a class constant | 2.6 ns | 60 ns | 42 ns |
+| `o.m(1, 2)` | 12 ns | 162 ns | 136 ns |
+| `C.s(1)`, a staticmethod | 20 ns | 119 ns | 127 ns |
+| `l.append(1); l.pop()` | 20 ns | 122 ns | 134 ns |
+
+Two rows got slower: a staticmethod's call and the builtin methods the
+VM calls itself (`l.append`, `d.get`) cost 8 to 12 ns more, as the
+method's place is pushed and the receiver popped, and a
+staticmethod's arguments move down over its receiver. The workloads
+in the first table do not move with these changes.
+
+Augmented assignment to an attribute or an item (2026-12-11).
+`o.a += v` and `c[k] += v` copy their operands up the stack, read the
+attribute or item, and swap the result under them before the store, as
+CPython's bytecode does. The VM reads the attribute or item where the
+operands are and stores the result into place, with no copies and no
+swaps; any other kind of attribute or container takes the instructions
+one by one. The loop around each is subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `o.total += 1` | 11 ns | 150 ns | 93 ns |
+| `o.total -= i` | 11 ns | 147 ns | 97 ns |
+| `d[k] += 1` | 28 ns | 210 ns | 127 ns |
+| `l[i] += 1` | 14 ns | 194 ns | 110 ns |
+| `o.items[i] += 1` | 16 ns | 184 ns | 106 ns |
+
+Classes, calls that unpack, `%`, `super()`, strs and sorting
+(2026-12-12). A class attribute read keeps what it found for the class in
+the code object while no class changes, also through a metaclass; an
+`lru_cache` hit of several arguments, or of classes, instances and
+tuples, is found by the key's hash and identity, as the typing module's
+caches are; a class statement computes its `global` names and
+annotations once and keeps its body's code object. A call whose only
+arguments are `*t` (and `**d`) passes `t` itself, a function of plain
+parameters with `*args` or `**kwargs` called with positional arguments
+runs as a frame of the loop, and `dict(a=1)` makes its dict from the
+keywords where they are. A `%` format is kept taken apart, and `repr`,
+`hash` and `strip()` read a str by its bytes where it is ASCII; a `for`
+loop over such a str reads it by byte where it is, as it reads a list.
+`super()` reaching a builtin type calls its method on the instance's
+builtin value, and `super().__init__()` reaching `object` does nothing.
+A tuple comparison orders two ints or two strs itself, and the general
+sort is CPython's timsort without galloping, so input already in order
+or reversed takes n - 1 comparisons, as in CPython. The loop around each
+is subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `Color.RED`, an enum member | 4.2 ns | 215 ns | 43 ns |
+| `C.x` of a class with a metaclass | 3.8 ns | 158 ns | 44 ns |
+| `'__new__' in C.__dict__` | 7.7 ns | 2131 ns | 569 ns |
+| A class statement with four methods | 2.5 µs | 10.2 µs | 8.8 µs |
+| A subclass statement with one method | 2.4 µs | 8.5 µs | 6.3 µs |
+| An `Enum` class with three members | 20 µs | 231 µs | 203 µs |
+| `Generic[T]` | 391 ns | 10.0 µs | 2.6 µs |
+| `f(1, 2)`, an `lru_cache` hit | 37 ns | 5969 ns | 565 ns |
+| `f(*t)` into `def f(a, b)` | 16 ns | 265 ns | 141 ns |
+| `f(*t)` into `def f(*a, **k)` | 38 ns | 657 ns | 372 ns |
+| `f(1, 2)` into `def f(a, b, **kw)` | 20 ns | 380 ns | 241 ns |
+| `dict(a=1, b=2)` | 60 ns | 966 ns | 460 ns |
+| `'_%s__' % name` | 62 ns | 474 ns | 204 ns |
+| `'%r' % (s,)` | 36 ns | 989 ns | 373 ns |
+| `repr(s)`, 176 characters | 291 ns | 5884 ns | 571 ns |
+| `hash(s)` | 17 ns | 701 ns | 106 ns |
+| `for c in s`, 8 characters | 53 ns | 777 ns | 316 ns |
+| `s.strip()` | 23 ns | 475 ns | 153 ns |
+| `super().__setitem__(k, v)` in a dict subclass | 91 ns | 1328 ns | 915 ns |
+| `super().append(v)` in a list subclass | 50 ns | 748 ns | 571 ns |
+| `super().__init__()` reaching `object` | 86 ns | 934 ns | 443 ns |
+| `sorted(l)`, 100 objects with `__lt__` in reverse order, per item | 29 ns | 1125 ns | 239 ns |
+| `sorted(l)`, 50 tuples | 2.4 µs | 25.5 µs | 12.8 µs |
+
+Two differences from CPython turned up and were fixed on the way: `f(*x,
+**y)` checks that `x` is iterable after `**y` is evaluated, as CPython
+does, and a `defaultdict` subclass's `super().__getitem__(k)` calls
+`__missing__` for a missing key.
+
+Objects as dict and set keys, and `join` (2026-12-12). An instance keyed
+by its identity keeps its key text, and its class the answer that it is
+so keyed, until a class changes; a Python `__hash__` is called with no
+argument list, and the key text of the hash it gives is kept for the next
+lookup of the same key; `join` appends to its result in place. The loop
+around each is subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `d[o]`, a plain object | 11 ns | 362 ns | 114 ns |
+| `o in s`, a plain object | 7.2 ns | 365 ns | 117 ns |
+| `s.add(o)`, a plain object | 20 ns | 441 ns | 206 ns |
+| `d[k]`, a key with a Python `__hash__` | 29 ns | 549 ns | 351 ns |
+| `','.join(l)`, 5 strs | 57 ns | 307 ns | 226 ns |
+| `', '.join(l)`, 100 strs | 739 ns | 2184 ns | 1688 ns |
+
+Running a `for` loop's generator in the loop itself, as CPython 3.12
+does, was tried and measured: saving and restoring the loop's frame
+costs as much as the call it saves (104 ns an item before, 110 ns
+after), so a generator is still resumed by a call.
 
 Imported modules are cached as parsed trees with their bytecode in
 `__pycache__`, as CPython caches bytecode, so only the first run of a

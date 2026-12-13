@@ -204,8 +204,9 @@ pub safe func register(m: ExtModule): void {
   `False`, an int, a float, or a string in single or double quotes;
 - `"/"` ends the positional-only parameters;
 - `"*"` starts the keyword-only ones;
-- `"*args"` and `"**kwargs"` collect the rest, available as `c.extra`
-  (a list), `c.extraArgs()` (a tuple) and `c.extraKwargs()` (a dict);
+- `"*args"` and `"**kwargs"` collect the rest, available as
+  `c.extraLen()` and `c.extraAt(i)`, `c.extraArgs()` (a tuple) and
+  `c.extraKwargs()` (a dict);
   `c.kwCount` is the number of keyword arguments passed. A function that
   checks its arguments itself, with C-style messages ("takes no keyword
   arguments", "expected at most 2 arguments, got 3"), takes

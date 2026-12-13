@@ -1,0 +1,19 @@
+['zero', 'zero!', 'j'] IndexError list assignment index out of range IndexError list assignment index out of range ['first', 2]
+[1, 'bool'] IndexError cannot fit 'int' into an index-sized integer TypeError list indices must be integers or slices, not str TypeError list indices must be integers or slices, not float
+TypeError 'tuple' object does not support item assignment TypeError 'str' object does not support item assignment TypeError 'frozenset' object does not support item assignment
+{'a': 11, 2: 20, 'new': 30, 3: 40} {(1, 2): 'tuple key'} TypeError cannot use 'list' as a dict key (unhashable type: 'list') TypeError 'frozendict' object does not support item assignment
+{1.0: 'int'} {True: 'one'}
+ValueError no comparing [('collide', 4), ('__eq__', -3)]
+LoudDict set x 1
+LoudList set 1 2
+Box set x 3
+LoudDict set y 4
+LoudList set 0 5
+Box set 0 6
+{'x': 1, 'y': 4} [5, 2]
+UnboundLocalError cannot access local variable 'later' where it is not associated with a value
+['changed', 2, 3] global 2
+RuntimeError dictionary changed size during iteration
+[10, 'late', 30, 40] [10, 'late', 30, 40] {'a': 101, 'b': 102, 'ca': 0}
+[1, 2, 3, 4, 5, 6] ([1, 0], {'k': 2})
+--- exit 0

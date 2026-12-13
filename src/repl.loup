@@ -356,7 +356,7 @@ safe func runInteractive(edits it: Interp, src: string): int {
 safe func reportSyntaxError(edits it: Interp, lines: list[string], line: int, message: string, atStart: bool): void {
     let e = it.syntaxErrorValue(message, line, "<stdin>");
     it.flush();
-    if (it.callUserExcepthook(PyExc(e, []))) {
+    if (it.callUserExcepthook(PyExc(e))) {
         return;
     }
     var text = i"  File \"<stdin>\", line {$ intText(line) $}\n";

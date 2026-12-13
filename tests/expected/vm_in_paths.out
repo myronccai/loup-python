@@ -1,0 +1,7 @@
+tested [('in', 1), ('not in', 3), ('not in 2', 3), True, False, 'truthy answer', False, 'falsy answer', [('contains', 1), ('contains', 1), ('contains', 3), ('contains', 3), ('contains', 1), ('contains', 1), ('contains', 1), ('contains', 1), ('contains', 1)]]
+kept [True, True, [True, False], [False, True], True, True, True, True, True, True, True, False, [False, True, True], 'bool', True, False, True, True, True, 2, False, True, True, True, True]
+loops [[0, 1, 4, 6, 5, 2], ['a', 'b', 'c']]
+errors [('KeyError', (1,)), ('KeyError', (1,)), ('TypeError', "argument of type 'int' is not a container or iterable"), ('TypeError', "'in <string>' requires string as left operand, not int"), ('TypeError', "cannot use 'list' as a set element (unhashable type: 'list')")]
+line of raise [('line_of_raise', 3), '__contains__']
+traced [1, [('call', 0), ('line', 1), ('line', 2), ('line', 3), ('line', 2), ('line', 3), ('line', 4), ('line', 2), ('line', 3), ('line', 2), ('line', 5), ('return', 5)]]
+--- exit 0

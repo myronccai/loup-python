@@ -1,0 +1,24 @@
+c ('c', 1) ('c', 1, 2) ('c', 1, 2, 3)
+s0 ('s1', 1) ('s2', 1, 2) ('s3', 1, 2, 3)
+s0 ('s1', 1) ('s2', 1, 2) ('s3', 1, 2, 3)
+('Calls', 1) ('Calls', 1, 2) ('Sub', 1) ('Sub', 1, 2)
+('sub', 's', 1) ('sub2', 's', 1, 2) ('s', 9) ('c', 1, 2, 3)
+('c', ('sub', 's', 'c')) ('sub2', 's', ('s1', 0), ('Calls', 2)) 7
+1498500
+[3, 1, 2] 4 1 dflt [2, 3] ['a', 'b', 'c'] A-B-C a+b-c True
+first ('got', 5) ('got', 'thrown v') None
+2500 500 5
+('own', 1) ('made', 'anything', (1, 2)) ('caller', (3,)) ('meta', 'WithMeta', 4) ('st', 5)
+('guarded', 1) ('plain', 2)
+4.0 8.0 X a-b
+other_ways
+150 ['boom 0', "'in the argument'", "s2 'in the argument'"] s2 'in the argument'
+AttributeError 'NoneType' object has no attribute 'method'
+UnboundLocalError cannot access local variable 'later' where it is not associated with a value
+11 after
+['a', 'b', ('y', 1, 2), 'c', ('y', None)]
+200
+RecursionError
+[1, 2, 3, 4] (('t', 1, ('s1', 2)), ('t', ('t', 1, ('s1', 2))))
+['one', 's1', 'c1', 'get', 'append'] (('m', 1), ('s1', 2), ('Calls', 3), [1]) (('m', 1), ('s1', 2), ('Calls', 3), [1])
+--- exit 0

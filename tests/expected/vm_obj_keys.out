@@ -1,0 +1,22 @@
+50 50 True True False False
+33 33 False True [1, 2, 4, 5, 7]
+50 -1 Node(48) absent
+40 [0, 2, 8, 26, 30, 42, 28, 36, 10, 32]
+a b True
+7 False False
+KeyError after __hash__
+1 True False
+True a False
+1
+11 False
+True 1
+5 False
+True p1
+TypeError cannot use 'E' as a dict key (unhashable type: 'E')
+f s 2 True
+TypeError cannot use 'MyList' as a dict key (unhashable type: 'MyList')
+[0, 1, 2, 3, 4, 5, 6] 7 7
+2 1
+1000 2000 True 10 2001
+True True False
+--- exit 0

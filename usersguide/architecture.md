@@ -53,36 +53,36 @@ guide explains how the pieces fit and how to extend them.
 | `startup.loup` | 810 | The command line and environment variables (`StartConfig`), help texts, `sys.flags` |
 | `repl.loup` | 400 | The interactive loop (CPython's basic REPL) |
 | `lexer.loup` | 1,120 | Tokens, INDENT/DEDENT, string literal decoding, the f-string and t-string body scanner |
-| `parser.loup` | 4,670 | Parser and scope analysis, and the PEP 695 and t-string rewrites |
-| `symcheck.loup` | 1,140 | CPython's symbol table errors (Python/symtable.c) and the compiler's errors that come after them (starred targets, `yield` outside a function, `except:` not last, pattern errors), in the compiler's order |
+| `parser.loup` | 4,690 | Parser and scope analysis, and the PEP 695 and t-string rewrites |
+| `symcheck.loup` | 1,150 | CPython's symbol table errors (Python/symtable.c) and the compiler's errors that come after them (starred targets, `yield` outside a function, `except:` not last, pattern errors), in the compiler's order |
 | `synwarn.loup` | 480 | The compiler's SyntaxWarnings (`is` with a literal, a literal called or subscripted, an assert of a tuple, PEP 765) |
 | `unparse.loup` | 540 | An expression's text as CPython writes it for a postponed annotation (PEP 563), after Python/ast_unparse.c |
 | `ast.loup` | 350 | AST enums and constants (`OP_*`, `CMP_*`, …) |
-| `compiler.loup` | 3,320 | Bytecode compiler: opcodes, `compileModule` (with every function and class body inside it), `compileFunction`, the compile report |
-| `codecache.loup` | 550 | The module cache's code objects: `encodeModuleCode`, `decodeModuleCode` |
-| `astparse.loup` | 5,810 | The parser behind `ast.parse`: CPython's grammar over the lexer's tokens, building `_ast` nodes with UTF-8 positions, and CPython's SyntaxErrors (also for the errors `compile()` reports) |
+| `compiler.loup` | 3,720 | Bytecode compiler: opcodes, `compileModule` (with every function and class body inside it), `compileFunction`, the compile report |
+| `codecache.loup` | 666 | The module cache's code objects: `encodeModuleCode`, `decodeModuleCode`, `decodeModuleReader`, `readCodeAt` |
+| `astparse.loup` | 5,830 | The parser behind `ast.parse`: CPython's grammar over the lexer's tokens, building `_ast` nodes with UTF-8 positions, and CPython's SyntaxErrors (also for the errors `compile()` reports) |
 | `astcompile.loup` | 290 | `compile()` with `PyCF_ONLY_AST`, the code objects of syntax trees, and decoding source bytes |
-| `values.loup` | 1,860 | `Value`, the object classes (`PyList`, `PyDict`, `PyClass`, `PyInstance`, `PyGen`, …) and `CodeObj` |
-| `runtime.loup` | 9,530 | `PyRuntime`: object model, attribute lookup, hashing, equality, ordering, arithmetic, repr/str |
-| `typemethods.loup` | 3,550 | `TypeMethods`: methods of `str`, `list`, `dict`, `set`, `int`, `float`, … and `str.format` |
-| `builtins.loup` | 9,480 | `Builtins`: builtin functions and type constructors, files, the native modules, loading and calling Loup extension modules |
-| `extapi.loup` | 870 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding, as a Python function or as Argument Clinic binds, and conversions) |
+| `values.loup` | 2,570 | `Value`, the object classes (`PyList`, `PyDict`, `PyClass`, `PyInstance`, `PyGen`, …) and `CodeObj` |
+| `runtime.loup` | 14,810 | `PyRuntime`: object model, attribute lookup, hashing, equality, ordering, arithmetic, repr/str |
+| `typemethods.loup` | 5,000 | `TypeMethods`: methods of `str`, `list`, `dict`, `set`, `int`, `float`, … and `str.format` |
+| `builtins.loup` | 11,810 | `Builtins`: builtin functions and type constructors, files, the native modules, loading and calling Loup extension modules |
+| `extapi.loup` | 920 | The Loup extension interface: `ExtModule`, `ExtType`, `ExtFunc`, `ExtParams`, `ExtCall` (argument binding, as a Python function or as Argument Clinic binds, and conversions) |
 | `suggest.loup` | 150 | The "Did you mean" suggestions of error messages (Python/suggestions.c): the closest name by CPython's weighted Levenshtein distance |
 | `ext/registry.loup` | generated | The extension modules built in, from `ext/extensions.txt` by `tools/gen_extensions.py` |
 | `ext/*.loup` | | Extension modules: `loupext_demo` (low-level), `loupext_api` (plain Loup) and its generated glue `glue_loupext_api`, `unicodedata` (low-level), `json` (`_json`, low-level, after Modules/_json.c), and `binascii`, `cmath`, `randommod` (`_random`), `sha2` (`_sha2`), `statisticsmod` (`_statistics`), `bisectmod` (`_bisect`) and `heapqmod` (`_heapq`), after CPython's C modules, and `loupxml` (`_loupxml`, `data.xmlparser` for `lib/pyexpat.py`) |
-| `data/xmlparser.loup` | 7,570 | `data.xmlparser`: a pull XML 1.0 and Namespaces parser in pure Loup that reproduces expat 2.11.0 (events, positions, errors, entities, external entities, encodings, limits). It imports nothing from loup-python and is meant for Loup's standard library ([loup-xml.md](../specs/loup-xml.md)) |
-| `interp.loup` | 15,200 | `Interp`: statements, expressions, calls, classes, imports, tracebacks, the VM loop `vmExec` |
+| `data/xmlparser.loup` | 7,580 | `data.xmlparser`: a pull XML 1.0 and Namespaces parser in pure Loup that reproduces expat 2.11.0 (events, positions, errors, entities, external entities, encodings, limits). It imports nothing from loup-python and is meant for Loup's standard library ([loup-xml.md](../specs/loup-xml.md)) |
+| `interp.loup` | 18,340 | `Interp`: statements, expressions, calls, classes, imports, tracebacks, the VM loop `vmExec` |
 | `monitor.loup` | 300 | `sys.monitoring`'s event numbers and per-tool tables, and which instructions of a code object fire LINE, INSTRUCTION, JUMP and BRANCH events (the hooks are in `interp.loup`, see [Monitoring](#monitoring)) |
 | `tracing.loup` | 220 | Setting a frame's `f_lineno`: CPython's `frame_setlineno` checks (line starts, stack compatibility, the error messages) over a function's code compiled again with its stack's kinds (`compiler.functionStacks`) |
 | `libm.loup` | 460 | The math functions CPython takes from the C library (bound natively) or computes itself, for `math` and `cmath` |
-| `bigint.loup` | 1,010 | Arbitrary-precision integers, float/int conversion, CPython's numeric hashes, `float.hex` |
-| `strutil.loup` | 1,240 | `repr` of strings, format specs, float formatting, Unicode tables |
+| `bigint.loup` | 1,180 | Arbitrary-precision integers, float/int conversion, CPython's numeric hashes, `float.hex` |
+| `strutil.loup` | 1,980 | `repr` of strings, format specs, float formatting, Unicode tables |
 | `unicodedb.loup` | 1,320 | The Unicode character database: properties, names, normalization, grapheme clusters (behind `unicodedata`, `\N{...}`, `re` and `str`'s predicates) |
 | `unidata.loup` | generated | Its tables, as base-95 strings, from CPython 3.15's `unicodedata` (and the case data of `str`: titlecase, case folding, Lowercase/Uppercase, Case_Ignorable) by `tools/gen_unicodedata.py` |
-| `regex.loup` | 1,840 | The regular expression engine behind `re` |
+| `regex.loup` | 1,980 | The regular expression engine behind `re` |
 | `mtrand.loup` | 120 | Mersenne Twister for `random` |
 | `posixnative.loup` | 2,380 | The C library calls behind `_os` and `posix` (stat, getcwd, chdir, environ, ids, uname, file descriptors, processes, `select`/`poll`/`kqueue`, `fcntl`/`ioctl`, resource limits, sockets and name lookups), and the scratch-file reads and writes of the memory they use (loup-notes.md #26, #30). Under `loup run`, `lib/_emulatedfds.py` emulates the descriptors |
-| `posixextra.loup` | 1,240 | The C library calls behind `pwd`, `grp`, `termios`, `mmap`, `syslog` and the rest of `posix`, reached through `_os.ccall` |
+| `posixextra.loup` | 1,250 | The C library calls behind `pwd`, `grp`, `termios`, `mmap`, `syslog` and the rest of `posix`, reached through `_os.ccall` |
 | `gil.loup` | 430 | The global interpreter lock (a libdispatch semaphore), the OS threads behind Python threads (`pthread_create`) and the semaphores threads wait on, and how much of a thread's native stack is left (`gilStackLeft`, for `PyRuntime.checkNativeStack`'s "Stack overflow" RecursionError) |
 | `pythread.loup` | 120 | The records of threads (`PyThreadState`: a thread's saved interpreter fields), locks (`PyLock`) and thread-local data (`PyLocalData`) |
 | `threads.loup` | 880 | The native module `_loupthread` behind `lib/_thread.py`: starting and ending threads, switching the interpreter's per-thread fields, locks, thread-local data, imports from several threads, `fork()`'s child |
@@ -100,7 +100,10 @@ guide explains how the pieces fit and how to extend them.
 - Loup classes are shared references (ARC), so aliasing behaves as it does
   in Python.
 - Large integers are `VBig(BigInt)`. Results that fit in 64 bits are
-  normalized back to `VInt`.
+  normalized back to `VInt`. A left shift of an int stays one when the
+  result shifts back to it (any count below 64: `1 << 62` used to be made
+  as a big int, 2.7 µs); a bigger one multiplies the base-10^9 limbs by
+  2^30 at a time (`bigShl`), not by `bigPow(2, n)`, up to 600 bits.
 - A `frozendict` is a `VDict` whose `PyDict.frozen` is set: its type is
   `frozendict`, item assignment and deletion refuse it, and it hashes as
   the set of its items. `range` keeps its bounds as Python ints
@@ -154,16 +157,42 @@ with each slot's kind (`DK_*` in values.loup) and four indexes:
   and the key of a tuple of up to three items is concatenated, with no
   list of the parts to join. (An interpolated string compiles to a
   concatenation per piece, more than `+` makes: measure before choosing
-  one.) A
+  one.) An item's key comes from `itemKey`, which takes a small int's
+  (0 to 1023) from a table made at startup (`PyRuntime.intKeys`); a
+  class's key is kept on the class (`PyClass.keyStr`). `grid[(i, j)]`
+  went from 731 ns to 449 ns. A
   tuple's `hash()` is kept too (`PyTuple.hashCache`) and is accumulated
   item by item (`pyHashTupleStart`, `Step`, `End`), with no list of the
-  items' hashes.
+  items' hashes. The `hash()` of an instance or a class with no
+  `__hash__` of its own is `id() >> 4` (`objHash`), as CPython's
+  `_Py_HashPointer`, with no key string made: `hash(K)` went from
+  641 ns to 187 ns.
+- **Objects keyed by identity** (instances of a class with no `__hash__`
+  or `__eq__` of its own or a base's, and no builtin base) have the key
+  `"o<id>;"`. `hashKeySlow` makes that text once and keeps it on the
+  instance (`PyInstance.keyStr`), with the `classVer()` at which its class
+  was found to key them so (`PyClass.idHashVer`), so a later lookup
+  neither searches the class's MRO nor builds the text. `x in s` went
+  from 365 ns to 117 ns.
 - **User `__hash__` keys** keep a chain of slots per hash, and Python
-  equality decides among them.
+  equality decides among them. A `__hash__` that is a function is called
+  with the instance and no argument list (`callFuncN`), for every lookup
+  as in CPython; the key text of its result (`"h<n>;"`) is kept for the
+  last hash of each of 256 buckets (`userHashKey`). `d[k]` went from
+  549 ns to 351 ns.
 - The indexes of these last two kinds are in a `PyDictRare`, made with the
   first such key (`PyDict.rare`): each empty collection a `PyDict` starts
   with is an allocation of about 20 ns, and most dicts and sets have no
   such keys.
+- The str and int indexes are in a `PyDictIdx`, made when the slots
+  pass `DICT_SMALL` (4) (`PyDict.idx`, `buildIdx`, and again by a
+  compaction that leaves more): a smaller dict finds those keys by going
+  over its slots (`findStr`, `findInt`), so a new dict allocates its five
+  slot lists and no index, and its first keys fill none. `{}` went from
+  263 ns to 226 ns, `{'a': 1, 'b': 2, 'c': 3}` from 623 ns to 539 ns, and
+  lookups in a dict of eight cost what they did. With eight slots, lookups
+  near the end of a full one were slower; and Loup's `dict.get` with `??`
+  is slower than `contains_key` and an index, as it makes an Option.
 - Unhashable values raise `TypeError` in `hashKeySlow`.
 
 Sets use a `PyDict` internally, which is why they iterate in insertion
@@ -294,6 +323,18 @@ everywhere after parsing. A def or class keeps its written name as
 `__name__` and binds the mangled one (`FuncDef.bindName`,
 `ClassDef.bindName`). Call keyword names are not mangled.
 
+**Class statements run again.** A single base's MRO is the class and the
+base's MRO (`computeMro`). A class body's code object is kept by its
+statement (`ClassDef.codeIdx`, an index into `Interp.classCodes`), so a
+class statement run twice has one code object, as CPython's. It is not
+found by name, line and file: exec'd sources can be alike in all three,
+and a traceback takes its positions from the code object
+(`codePosBase`), so sharing one gives the wrong lines. What a class
+statement's tree gives every run (its `global` names, annotations and
+`__annotate__` function) is computed once (`ClassDef.setParts`). A class
+of four methods went from 10.2 µs to 8.8 µs, an `Enum` class of three
+members from 231 µs to 203 µs.
+
 ## Formatting
 
 `format()`, f-string fields with a spec and `str.format` fields all end in
@@ -315,11 +356,33 @@ in a spec). A format kept so, given as many arguments as it takes (and
 which reads every other format and makes every error
 (`percentFormatFull`, `formatWith`). The checks come before any
 conversion runs, so no `__str__` or `__format__` is called twice.
+`fmtSimpleParts` keeps each format's pieces in an object (`FmtParts`),
+which the cache hands out as it is (a `list[string]` read from the dict
+would be copied), and `formatSimple` puts a format of one or two fields
+together with `+`, a longer one with a list and a join. The VM calls
+`str.format` with up to two arguments and no keywords itself
+(`vmStrFast`, `formatStringArgs`, which needs no dict of keywords), and
+`formatValue` gives a str or an int with an empty spec its text without
+going through `pyStr`. `"{}-{}".format(i, i)` went from 731 ns to
+398 ns, `"<{}>".format(s)` from 448 ns to 250 ns.
+
+`pctSimpleParts` keeps its pieces in an object too (`PctParts`), and a
+format of one conversion joins its text around the converted value
+(`pctSimpleOne`): `'_%s__' % name` went from 474 ns to 204 ns. `repr` of
+a str of printable ASCII, found by its bytes, is the text between quotes
+(`strRepr`): a 176-character str's went from 5.9 µs to 0.57 µs. `strHash`
+reads ASCII by bytes too, with the same values: `hash(s)` went from
+701 ns to 106 ns.
 
 Floats are turned into text with ints where they can be, as the general
 code's results (correctly rounded from the exact binary value) can be had
 that way:
 
+- `repr` and `str` of a float whose shortest digits are at most 18 and
+  whose repr is fixed-point (exponent −4 to 15) are made by
+  `shortFixedRepr`: it finds the digits as `shortDigitsSmall` does below,
+  then writes the integer and fraction parts from the int found, with no
+  digit string cut up. `repr(3.14159)` went from 557 ns to 318 ns.
 - `floatDigits`, the shortest digits that read back as the float (`repr`,
   `str`, and `format` with no type), asks the Loup runtime only when
   `shortDigitsSmall` cannot answer. That tries k = 0, 1, ... decimals:
@@ -332,13 +395,24 @@ that way:
 - `fixedAbs`, a fixed-point float (`.2f`, `%.3f`, a `g` without an
   exponent), works
   in ints through `fixedAbsSmall` for at most three decimals below 10^15:
-  a = m × 2^e exactly (`floatParts`), so a × 10^p is m × 10^p shifted
-  right by −e bits, rounded half-even from the bits shifted out. Others
+  a = m × 2^e exactly (`floatParts`, read from the float's bits with
+  `reinterpret`; zero, infinities and NaN go the old way,
+  `floatPartsSlow`), so a × 10^p is m × 10^p shifted
+  right by −e bits, rounded half-even from the bits shifted out, and the
+  text is the quotient and remainder by 10^p, zero-padded. Others
   go through the exact decimal expansion in big ints (`exactDigits`).
+- `round(a, n)` of a float, for 0 ≤ n ≤ 4 and 2^-10 ≤ |a| < 2^39, works
+  the same way (`roundFloatSmall`): m × 5^n shifted right by −(e + n)
+  bits, rounded half-even from the bits shifted out, is a × 10^n rounded
+  to an int (below 2^53, and the product fits in 64 bits), and one
+  division by 10^n, correctly rounded, gives the float CPython's `round`
+  gives. Others go the general way. `round(f, 2)` went from 6.8 µs to
+  368 ns.
 - `float(text)` of a plain ASCII number (`plainFloatText`: a sign, digits
-  with a point, an exponent) goes to the runtime's `parseFloat` without
-  first quoting the text for the error message, as `parseIntStr` reads a
-  few digits with `smallDecimal`.
+  with a point, an exponent) is read by `to_float` (`strtod`), as the
+  parser reads float literals, without first quoting the text for the
+  error message: the runtime's `parseFloat` trims, lower-cases and checks
+  the text again first. `float('1.25')` went from 695 ns to 125 ns.
 - `intDigits` gives base 10 from the runtime's int text.
 
 ## Indexes, slices and sorting
@@ -353,6 +427,16 @@ start and end arguments of `find`, `index` and `count` go through
 `sliceBound`, which gives CPython's "slice indices must be integers or
 have an __index__ method"; `chr()` keeps `clampIndex`'s message.
 
+A slice with no step in an expression (`s[a:b]`, `l[1:]`) compiles to
+the object, both bounds (None for one left out) and `BINARY_SLICE`, as
+CPython 3.12+ compiles it, with no slice object. `vmExec` cuts a str,
+list or tuple with int or None bounds itself, clamping them as
+`simpleSlice` does (`sliceClampBound`), and a tuple cut whole is the
+tuple itself; any other object or bound gets the `PySlice` that
+`BUILD_SLICE` and `BINARY_SUBSCR` gave it, through `getItem`. `s[3:5]` of
+a str went from 324 ns to 140 ns and `l[2:5]` from 393 ns to 203 ns.
+Stores and deletes of a slice still make the slice object.
+
 A slice with a step, or with `__index__` bounds, is walked by
 `sliceItems`, a free function: a list field passed to a method that may
 run Python code is copied for the call (loup-notes.md 28), so the method
@@ -364,13 +448,20 @@ piece (`slice(0)` pushes the items one by one), and `toList` of a list
 binds the field. A new list built in a local and then given to `mkList`
 is copied into the object and dropped, so `l + l`, `BUILD_LIST`
 (`vmPopList`), a slice without a step, `sorted` (`sortedList`) and
-`str.split` (`strValues`, and `splitSpaceValues` for printable ASCII,
-which takes the words from the runtime's own split) push into the new
+`str.split` (`strValues`, and `splitSpaceValues` for a str of ASCII
+characters, which cuts the words itself as it reads the str byte by byte,
+with all of Python's ASCII whitespace between them, so a line that ends
+in `"\n"` is read so too; a one-character word is `charVals`'s) push into the new
 `PyList`'s own field instead; so do `t + t`, a tuple slice without a
 step, `BUILD_TUPLE` (`vmPopTuple`), `zip`'s tuples and `mkPair` (the
 pairs of `dict.items()` and `enumerate`) into a new `PyTuple`'s, whose
 `items` is a `var` for this only: a tuple's items never change once it
-is seen. A tuple is still four allocations (the object, its list, the
+is seen. `PyList(id)` and `PyTuple(id)` start with an empty `items` of
+their own, which these fill: a constructor given a list copies it, even
+`[]` (an empty `[]` went from 130 ns to 95 ns). `mkList` and `mkTuple`
+push up to eight items into it and bind a longer list, and a tuple of
+two made in Loup is a `mkPair` (`divmod`, `dict.items()`, the spans of a
+match). A tuple is still four allocations (the object, its list, the
 list's growth and the `Value`), against CPython's one. Moving the
 local in with `takes` would be cheaper but is not safe in native builds
 (loup-notes.md 44 and 46). A `for` over a list field whose body calls
@@ -378,14 +469,30 @@ something that may write copies the list before the loop (loup-notes.md
 28): `map`, `zip`, `x in t`, `except (A, B)`, a tuple's hash and repr
 index the field in place instead.
 
-`sortValues` (`sorted`, `list.sort`) is a stable merge sort of positions
-(insertion-sorted runs of 8, then merges between two lists in turn). Keys
-that are all ints or all strs (`sortKeyKind`) are compared as such
-(`sortOrderInts`, `sortOrderStrs`), others through `lessThan`
-(`sortOrderValues`); keys already in order, non-increasing for a reverse
-sort, give the items as they are. The runtime's own list sort cannot be
+`sortValues` (`sorted`, `list.sort`) sorts positions stably. Keys that
+are all ints or all strs (`sortKeyKind`) are compared as such by a merge
+sort (`sortOrderInts`, `sortOrderStrs`: insertion-sorted runs of 8, then
+merges between two lists in turn); keys already in order,
+non-increasing for a reverse sort, give the items as they are. Others go
+through `lessThan` in CPython's timsort without galloping
+(`sortOrderValues`): a run already in order, or strictly descending and
+then reversed, is found where it is; a shorter one is extended to
+minrun (n's top six bits) by a binary insertion sort; runs are merged
+under `merge_collapse`'s rules; and a merge leaves in place the left
+run's start before the right run's first key and the right run's end
+after the left run's last, found by binary searches. An input in order
+or reversed costs n - 1 comparisons, as in CPython: sorting 100 objects
+with a Python `__lt__` in reverse order went from 1125 ns to 239 ns an
+item, and `sorted` of 50 tuples, with the tuple comparison above, from
+25.5 µs to 12.8 µs. The runtime's own list sort cannot be
 used: a sort without a comparator does not type-check, and one with a
-closure is an insertion sort.
+closure is an insertion sort. `l.sort()` with no arguments, called by the
+VM (`vmListFast`), sorts a list of ints or of strs where it is, since no
+Python code runs while those compare, and leaves one in order untouched;
+any other list it empties while it sorts, as CPython does and as
+`list.sort` itself does, so a comparison that adds to the list makes the
+sort raise `ValueError`. `l.sort()` of three ints went from 854 ns to
+148 ns.
 
 ## Exceptions and control flow
 
@@ -405,7 +512,43 @@ closure is an insertion sort.
   object while the frame still runs (the entry's `markDepth` names it in
   the frame stack), else a finished `PyFrame` made from what the entry
   recorded. Class bodies and `exec()`/`eval()` code run in frames of
-  their own (`pushScopeFrame`), each with its entry.
+  their own (`pushScopeFrame`), each with its entry. A compiled frame's
+  entry copies the frame's fast locals into its own list
+  (`PyTb.setCompiled`); their names are the code object's `varnames`.
+- What a raise costs. `PyExc` holds only the exception: the traceback
+  lines it, the handling stack (`handlingTb`), `VmStack.tbs` and
+  `SavedHandling` used to carry were always empty once tracebacks became
+  `PyTb` chains, and copying them was about a sixth of a raise. The handler's
+  instructions (`CHECK_EXC_MATCH`, which jumps on the
+  `POP_JUMP_IF_FALSE` after it without pushing a bool,
+  `JUMP_IF_INTERNAL_EXC`, `PUSH_EXC_INFO`, `POP_EXCEPT`, `END_EXCEPT`)
+  are arms of `vmExec`, not calls of `vmMisc`, and `vmPendExc` keeps its
+  list (`vmSetPend`). An exception class's constructor is plain
+  (`PyRuntime.excFamily`, bit `EXF_PLAIN`, kept on the class in
+  `PyClass.excFam` and forgotten with `ctorPlain`) when its metaclass is
+  type, its `__new__` is BaseException's and no base is a builtin type,
+  a module or abstract: `callClassInstance` then makes the instance and,
+  with BaseException's `__init__`, sets `args` once. The other bits say
+  which exceptions with constructors of their own (OSError, SyntaxError,
+  the Unicode errors, ImportError, AttributeError, NameError) the class
+  derives from, so `initExcArgs` and `initExcKwargs` test no classes.
+  `raise C` makes such an instance directly (`makeExceptionValue`).
+  `CALL` of such a class whose `__init__` is BaseException's and whose
+  family sets no attributes of its own (`excInitPlain`, with `__init__`
+  from the class's cache, `vmClassInit`) is made by the VM
+  (`vmExcNew`): the arguments are read where they are on the stack into
+  the `args` tuple, where the general call popped them into a list that
+  `mkTuple` copied and looked `__init__` up through the MRO.
+  `ValueError("x")` went from 328 ns to 218 ns, `raise ValueError("x")`
+  caught in the same function from 857 ns to 740 ns.
+  `BaseException.__init__` rejects keyword arguments outside the
+  families that take them, as CPython does (`rejectExcKeywords`).
+  `raise ValueError` caught in the same function went from 2.05 µs to
+  0.80 µs, `ValueError()` from 740 ns to 330 ns and a missing attribute's
+  AttributeError from 2.3 µs to 1.3 µs. A `PyTb` is 672 bytes (a class
+  that implements an interface is laid out with room for its table), too
+  big for the runtime's small-object lists (128 bytes), so each entry is
+  a `calloc`.
 - Positions: the parser packs a PEP 657 position (line, column, end line,
   end column; ast.loup's `mkPos`) into the `line_` field of the
   expressions and statements that can fail, the compiler records one per
@@ -459,7 +602,12 @@ Hashing, `repr` and comparing nested containers recurse in Loup without a
 Python frame, so they count their depth themselves
 (`PyRuntime.enterNative`) and raise `RecursionError` past
 `NATIVE_DEPTH_LIMIT` instead of overflowing the native stack
-(loup-notes.md #29).
+(loup-notes.md #29). From a depth of `NATIVE_STACK_CHECK_DEPTH` (256)
+`enterNative` also measures the stack (`checkNativeStackIn`) and raises
+CPython's "Stack overflow (used N kB) while hashing a frozendict" with
+less than `STACK_MARGIN` left: the depth limit holds only while the
+frames between two levels stay small, and once a tuple key's frame grew,
+a frozendict nested 14,000 deep overflowed before reaching it.
 
 ## The bytecode VM
 
@@ -472,7 +620,14 @@ as CPython 3.11+ does, so it doesn't pay Loup's per-call cost.
 The compiler covers the whole language. `compileModule` compiles a module
 with the code of every function, class body, lambda and generator
 expression inside it (`CodeObj.subcodes`); a function the tree walker made
-is compiled on its first call. Two fallbacks remain and are reported by
+is compiled on its first call. One made at module level or in a class
+body there (`Interp.moduleLevelClosure`: a plain module scope, not one
+whose globals are another mapping) is compiled as `compileModule` would
+compile it (`compileModuleFunction`), its free names read with
+`LOAD_GLOBAL` and its builtins cached; it used to be a `LOAD_FREE`
+through the scope chain for every free name. That is the case of a
+function `exec()` makes: a builtin read in one went from 69 ns to 12 ns.
+Two fallbacks remain and are reported by
 `tools/vm_report.py` (`_loup.compile_report`), which finds none in CPython's
 library: `compileFunction` returns `None` for a body it cannot compile, and
 the function then runs on the tree walker (`FuncDef.vmIdx` is -1), and
@@ -488,10 +643,74 @@ identity, which the code cache's tuples take too: `is` is True between
 two runs of one display, as in CPython, but not between equal displays in
 different functions, which CPython merges. The tree walker does not fold.
 
+A binary operation on int or str literals is folded the same way
+(`foldConst`, `foldBinOp`): ints for `+ - * ** << >> & | ^` and the unary
+`- + ~`, strs for `+`, nested (`'a' + 'b' + 'c'`, `-(1 << 10)`). It folds
+only a result that is an int within 64 bits or a str of at most 4096
+characters: a big int, a float and an error (`1 << -1`, `'a' + 1`) are
+left to run, with their messages. `1 << 10` and `60 * 60` went from 48 ns
+and 36 ns to 4 ns, and `'a' + 'b'` from 68 ns to 4 ns.
+
+An assignment of two or three values to as many targets, none starred
+(`a, b = b, a`, `x, y, z = 0, 1, 2`), evaluates the values in order and
+SWAPs the first to the top, so the targets are stored in order from the
+stack with no tuple built and unpacked (`Compiler.cSwapAssign`, as
+CPython's compiler does). The tuple of keyword names a keyword call
+carries takes a `constTupleId` too (`tupleOfConsts`): the VM keys its
+memo of the call's parameter order on it (`KwMemo`, under "The bytecode
+VM").
+
+The test of an `if`, a `while` and a conditional expression (and so of
+a comprehension's `if`) compiles to jumps, as CPython's
+`compiler_jump_if` does (`Compiler.cTestFalse`): each operand of an
+`and` jumps to the false branch, with no value left on the stack, and a
+chained comparison (`0 <= i < n`) is `SWAP`, `COPY`, `COMPARE_OP` and
+`POP_JUMP_IF_FALSE` for each link but the last, the middle operand
+popped on a path of its own (`cCompareTestFalse`). A chain whose value
+is kept still uses `JUMP_IF_FALSE_OR_POP`. An `if` of an `and` went
+from 33 ns to 22 ns.
+
+`in` of a list or tuple (`PyRuntime.contains`) compares an int with the
+ints and a str with the strs itself, by value, and skips an int or str
+item of the other kind, which cannot be equal to it (`plainItemKind`,
+`plainItemEq`); every other item still goes through `identical` and
+`pyEq` in order, so an item's `__eq__` runs as in CPython. `50 in l` of
+a list of 100 ints went from 1166 ns to 440 ns. `COMPARE_OP`'s arm runs
+`in` and `not in` itself and, with a `POP_JUMP_IF_FALSE` after it, jumps
+without making the bool, as it does for two ints; a comparison whose
+bool is kept (`fastCompare` of ints and of strs, `compareOp`'s `in`,
+`not in`, `is` and `is not`) gives the runtime's own `True` and `False`
+(`PyRuntime.vTrue`, `vFalse`), not a new bool. `if i in s` of a set went
+from 92 ns to 64 ns, `x = a is None` from 55 ns to 39 ns.
+
+The other comparisons that made a new bool give `vTrue` and `vFalse` too:
+`==` and `!=` of anything but two ints or two strs (`eqNeCompare`), str
+and bytes ordering, set, list, tuple and slice comparisons, `!=` through
+`__eq__`, `&`, `|` and `^` of two bools, and `CHECK_EXC_MATCH`'s kept
+bool. `fastCompare` compares two floats itself (IEEE: a NaN is unordered
+and unequal to all, as in CPython's `float_richcompare`) and sends two
+tuples straight to `seqEq` and `seqCompare`; a `VTuple` is always a tuple
+itself, never a subclass's instance, so no class's `__eq__` comes first.
+Those, and `isinstance` and `issubclass` with a tuple of types
+(`isInstanceTuple`, `isSubclassTuple`), take the `PyTuple` and read its
+items where they are: given as a `list[Value]`, the field was copied for
+every call, each item held and released ([loup-notes.md](loup-notes.md)
+#28). `t1 == t2` of two pairs went from 380 ns to 92 ns, `t1 < t2` from
+393 ns to 119 ns, `sorted` of 100 pairs from 210 µs to 59 µs, and
+`if a < b` of floats from 109 ns to 81 ns.
+A tuple comparison orders items that are two ints or two strs itself
+(`seqCompareInner`), and the rest by `pyEq` and `richCompare`.
+
 The compiler marks the instruction sequences the VM can run as one
 (`Compiler.fuse`, the `OPC_FUSED_*` opcodes): a local with a local or an
 int constant and then `BINARY_OP` or `COMPARE_OP`, with a `STORE_FAST` or
-`POP_JUMP_IF_FALSE` after them, and a load followed by a `STORE_FAST`. The
+`POP_JUMP_IF_FALSE` after them, a load followed by a `STORE_FAST`, and a
+load of a local or an int constant before a `COMPARE_OP` whose other
+operand is already on the stack (`FUSED_COMPARE_LOCAL`,
+`FUSED_COMPARE_CONST`: `0 < g`, `len(s) > 0`, a chain's last link;
+`if 0 < g` went from 45 ns to 18 ns). `SWAP`'s arm runs a whole link of
+a chain (`SWAP 2`, `COPY 2`, `COMPARE_OP` and the jump after it) when
+both operands are ints: `if 0 <= g <= 3` went from 131 ns to 64 ns. The
 fused opcode replaces only the first load; the other instructions stay
 where they are, so jump targets, the line table and `sys.monitoring`'s
 instrumentation do not change. `vmExec` reads the operands where they are
@@ -518,6 +737,31 @@ That `match` is bound (`let _arm: int = match op { ... }`, each arm ending
 in `0`): a `match` used as a statement frees a result it never has, once
 per arm ([loup-notes.md](loup-notes.md) #42).
 
+`FUSED_SUBSCR` is a local subscripted by a local or an int or str
+constant (`l[i]`, `d['k']`): an item of a list or tuple in range, or a
+dict's value under an int or str key, is read in place, into the local
+of a `STORE_FAST` after it. `FUSED_STORE_SUBSCR` is the same before
+`STORE_SUBSCR`, the value made by anything (`l[i] = v`, a dict that is
+not frozen). `FUSED_LOAD_ATTR` is a local before `LOAD_ATTR` (`self.x`):
+it answers what `LOAD_ATTR` would from the instance's own attributes,
+a class attribute that is no descriptor, or a class's attribute, and a
+name with a data descriptor goes to `vmPropGetter` as `LOAD_ATTR`'s does.
+`x = l[i]` went from 45 ns to 15 ns, `l[i] = v` from 68 ns to 35 ns,
+`v = o.x` from 41 ns to 20 ns. A local that a lambda or an inner
+function captures is a cell, read by `LOAD_DEREF`, which none of these
+take.
+
+Augmented assignment to an attribute (`COPY 1`, `LOAD_ATTR`, ...,
+`SWAP 2`, `STORE_ATTR`) or an item (`COPY 2`, `COPY 2`, `BINARY_SUBSCR`,
+..., `SWAP 3`, `SWAP 2`, `STORE_SUBSCR`) is done in the `COPY` and `SWAP`
+arms: `COPY`'s pushes an instance's own attribute, read where the object
+is, or the item of the container and index under the top, and `SWAP`'s
+pops the value and the operands in the order the store takes them and
+stores (`vmSetAttrFast`, `setAttr`, `setItem`). Anything else (a class
+attribute or a property, `OPC_MON` in place of the next instruction)
+copies and swaps as before. `o.total += 1` went from 150 ns to 93 ns,
+`d[k] += 1` from 210 ns to 127 ns.
+
 A frame's function is not a register of the loop: it stays on the value
 stack under the frame's locals, at `base - 1`, from the call to the
 return, and what needs it (`sys.monitoring`'s events, `super()`,
@@ -533,7 +777,14 @@ into a scope and writes the message. `CALL` runs a call that leaves out
 defaults inline too, pushing the defaults after the arguments, and a call
 of a function with `*args`, keyword-only parameters or `**kwargs` binds
 with `vmBindFast` too and runs inline; when `vmBindFast` cannot, the
-arguments go back and the general call reports the error. (Not a
+arguments go back and the general call reports the error. A function
+whose parameters are plain ones and then `*args`, given at least the
+plain ones and no keywords, skips `vmBindFast`: the rest of the
+arguments become the tuple where they are on the stack, with no list of
+them made (`FuncDef.starOnly`, read once by `Interp.vmStarOnly`; a
+constructor's `__init__` needs a plain first parameter for the
+instance). A method with `*args` called with none went from 364 ns to
+260 ns, against 188 ns for one without. (Not a
 function made by `types.FunctionType`, which has a code override and
 globals that may be any mapping.) `vmCall` takes its value stack from the pool
 generators use (`vmStackPool`) and gives it back when the call returns.
@@ -549,23 +800,192 @@ one as the `match`'s value (0 otherwise), after arranging the stack as
 `CALL` would find it (the function, then the arguments). That is how the
 other call shapes run as frames of the same loop:
 
-- `CALL_METHOD` on an instance whose class has the method as a function
-  puts the function under the receiver, which becomes the first argument:
-  no bound method and no argument list. A staticmethod's function takes
-  the receiver's place, a classmethod's goes under the class, and a
-  function found through a class (`Base.method(self)`) is called as it is.
+- The compiler keeps a place under the receiver of a method call with
+  positional arguments (`PUSH_NULL` before the receiver, as CPython keeps
+  one; it also pushes a receiver that is a plain local). `CALL_METHOD` on
+  an instance whose class has the method as a function puts the function
+  in that place, and the receiver becomes the first argument: no bound
+  method, no argument list, and nothing moves (Loup's list has no
+  insert: before, the receiver and the arguments moved up one place, a
+  copy and a release each; `o.m(1, 2)` went from 180 ns to 141 ns). A
+  classmethod's function takes the place and the class the receiver's,
+  and a staticmethod's function, or one found through a class
+  (`Base.method(self)`), takes the place with the arguments moved down
+  over the receiver. A call the VM does not make itself leaves its
+  value in the place, and so do `vmMethodFast`'s methods.
+  `CALL_METHOD_KW` and `CALL_METHOD_EX` have no place and move the
+  arguments as before.
+  The class attribute found for an instance is kept by name index
+  (`CodeObj.mcVal`) with the id of the instance's class and `classVer()`
+  (`CLASS_VER`, which `PyClass.setAttr`, `delAttr`, `setMro` and
+  `setBases` move, the only ways a class's attributes and MRO change):
+  the next call of that name on an instance of that class looks in no
+  class dict, only in the instance's own attributes. A method two classes
+  up went from 163 ns a call to 137 ns.
 - `CALL_KW` on a function of plain parameters moves the keyword values to
   their parameters' places, with defaults between them
-  (`Interp.kwScratch`).
+  (`Interp.kwScratch`); so does `CALL_KW` of a class whose call only runs
+  `__init__` (below), for `__init__`'s parameters after `self`
+  (`vmKwArrange`). `CALL_METHOD_KW` puts the method under its receiver as
+  `CALL_METHOD` does, then places the keywords the same way
+  (`vmMethodKwArrange`). The order found is kept on the function for the
+  next call with the same tuple of keyword names (`PyFunction.kwMemo`, a
+  `KwMemo`): each keyword constant is a tuple with an id of its own
+  (`constTupleId`). Defaults come from `PyFunction.pdefs`, the run of
+  parameters with a default that ends the list, kept in parameter order
+  from `pdefFrom` on (`readyPdefs`, made at the first call that needs it
+  and dropped by `setDefaults` when `__defaults__` or `__kwdefaults__`
+  is assigned): `CALL`'s filling of left-out parameters reads them the
+  same way, so neither looks a default up by name (`f(1)` with three
+  defaults 149 ns to 125 ns).
+  `kwScratch` is emptied with pops: `clear()` of a list of values drops
+  each through the runtime's general drop, which reads the element type
+  from a descriptor string. A call the memo knows, with its keywords in
+  their parameters' order (`KwMemo.mono`) and the parameters it leaves out
+  among `pdefs` (`KwMemo.firstDef`), skips `kwScratch`: `vmKwInPlace`
+  moves each keyword value up to its parameter's place on the stack and
+  puts the defaults between them, from the last parameter down, so no
+  value is overwritten before it moves (`k(1, c=3)` 179 ns to 135 ns,
+  `o.m(1, c=3)` 265 ns to 220 ns). loup-python's own `lib/*.py` passes arguments
+  by name, so these are its commonest calls (`re.search` makes two).
+- `CALL_KW` of the builtin `dict` with keyword arguments only makes the
+  dict from the names and values where they are (`vmDictOfKeywords`),
+  with no keyword dict to copy: `dict(a=1, b=2)` went from 966 ns to
+  460 ns.
 - `CALL_EX` (a call that unpacks, `f(*args)`) with no keyword arguments
   is a `CALL` of the argument list's items (`vmExArrange`): the compiler
   gives such a call `None` for its keyword dict instead of an empty dict
   (`Compiler.cArgsEx`), and `LIST_EXTEND` of a tuple or list, not a
   subclass's instance, copies the items without the iterable check or a
   list in between (`vmExtendFast`).
+- A `CALL_EX` whose keyword dict is empty (not frozen, not a namespace's:
+  `vmKwEmpty`) is that `CALL` too, so `f(*args, **kwargs)` that forwards no
+  keywords is a plain call. `CALL_METHOD_EX` (`obj.m(*args, **kwargs)`) on
+  an instance does the same (`Interp.vmMethodExArrange`), finding the
+  method as `callMethod` does: an attribute of the instance's own as it
+  is, a function of the class bound, anything else through `getAttr`. A
+  call whose only keywords are one `**mapping` gives it to the call as
+  its keyword dict when it is a plain dict of str keys (`DICT_MERGE` with
+  `DM_SOLE`, `vmKwPlain`), with no merge into a new dict; the callee's
+  `**kwargs` is still a dict of its own. `f(*args, **kwargs)` went from
+  1484 ns to 332 ns, `functools.partial(f, 1)()` from 2.8 µs to 1.5 µs.
+- A call whose only arguments are `*x`, or `*x` and then `**y`, pushes `x`
+  itself where the argument list would be (`Compiler.cStarOnlyArgs`): an
+  exact tuple or list is spread as a list would be (`vmExArrange`,
+  `vmMethodExArrange`), anything else is checked and iterated by
+  `CALL_EX` after `**y` is evaluated (`vmStarItems`), as CPython's
+  `CALL_FUNCTION_EX` does; the tree walker defers the check the same way
+  (`evalArgsRest`). A function of plain parameters followed by `*args`,
+  `**kwargs` or both (`FuncDef.starOnly`, `4 * plain + star + 2 *
+  dstar`) called with positional arguments only runs inline with its
+  extra arguments as a tuple and a new empty dict for `**kwargs`
+  (`vmStarOnly`). `f(*t)` into `def f(a, b)` went from 265 ns to 141 ns,
+  into `def f(*a, **k)` from 657 ns to 372 ns, and `def f(a, b, **kw)`
+  called `f(1, 2)` from 380 ns to 241 ns.
+- `CALL` of an instance whose class's `__call__` is a function (as
+  `userMethod` finds it, kept on the class in `PyClass.callVal` while
+  `classVer()` stands) runs it inline as a method call:
+  `vmInstCallArrange` moves the arguments up one place, puts the function
+  in the instance's place and the instance under the arguments. Only
+  below `INST_CALL_INLINE_DEPTH` (256) Python frames: CPython calls
+  `__call__` through C, so recursion through it (or through `lru_cache`
+  or `partial`) ends in a stack overflow there, which
+  `tests/cases/native_stack` expects here too. `o(1)` went from 345 ns to
+  163 ns.
+- `functools.lru_cache`'s wrapper and `functools.partial` are classes of
+  `lib/_functools.py` that it registers with the VM
+  (`_loup.vm_class`: `PyRuntime.lruClassId`, `partialClassId`). `CALL`
+  of an instance of exactly one of them, while its `__call__` is the one
+  registered, is made in the loop: a wrapper's hit of one int or str
+  argument (not `typed`, `maxsize` not 0) is found in its `_cache`
+  (`vmLruHit`; a bounded cache's link is moved to the end as
+  `_extract_link` and `_append_link` do, and `_hits` counts it), and a
+  partial with no placeholders or keywords of its own puts its function
+  in its place and its arguments under the call's (`vmPartialArrange`,
+  below `INST_CALL_INLINE_DEPTH` frames). Everything else runs
+  `__call__`. An `lru_cache` hit went from 2.4 µs to 173 ns,
+  `partial(two, 1)()` from 1.4 µs to 183 ns. The check reads the
+  callee's class in a `match` that writes nothing, so other calls pay
+  for no copy of the callee.
+  A hit of several arguments, or of one that is not an exact int or str,
+  hashes them as CPython hashes the key's tuple (`vmLruFindSeq`:
+  `pyHashTupleStart`, `Step`, `End`) when each is an int, bool, float,
+  str, None, a class without a metaclass's `__hash__` or `__eq__`, an
+  instance of class statements' classes without them, or a tuple of
+  those up to three deep (`vmLruPlain`), and compares the cached keys of
+  that hash by identity, then `==` (`vmLruSame`). A hit of two arguments
+  went from 6.0 µs to 565 ns, and `Generic[T]`, whose typing caches are
+  such wrappers, from 10.0 µs to 2.6 µs.
+- Native code that calls a Python function (`callValueBound`, a
+  comparison's or a dunder's method, `map`, `filter`, a sort or `min`
+  key) calls `callValue1` or `callValue0`, and `Interp` makes a compiled
+  function of plain parameters run from its arguments pushed on the VM's
+  stack (`callFuncN`, `vmCallN`), with no argument list or keyword
+  dict, in the entry frame `VmStack.entry` keeps for these calls
+  (`entryAt`). `a == b` of a class with `__eq__` went from 418 ns to
+  229 ns, a `sorted` key from 350 ns to 251 ns an item.
+- `LOAD_ATTR` of `__class__` on an instance is its class unless a class
+  of it defines `__class__` (`vmInstClassAttr`), which the class keeps
+  for the `classVer()` it was found at (`PyClass.clsPlainVer`). It and
+  `type(x)` give the class's one `Value` (`PyClass.classValue`), not a
+  new one each time, which Loup would not release
+  ([loup-notes.md](loup-notes.md) #24).
+  `getattr(o, name, default)` and `hasattr(o, name)` of a name that the
+  instance and its MRO do not have, on a class with no `__getattr__` or
+  `__getattribute__` of its own, give the default or False without the
+  `AttributeError` (`vmInstMiss`). On a class, a builtin type's
+  descriptors are searched only for a name among theirs
+  (`PyRuntime.typeDescrNames`). `getattr(o, 'x', None)` went from
+  283 ns to 135 ns, `getattr(C, 'x', None)` from 694 ns to 308 ns.
 - `LOAD_ATTR` of a property whose getter is a function calls the getter
   (not when the class has `__getattr__`, which takes over when the getter
-  raises AttributeError).
+  raises AttributeError). `Interp.vmPropGetter` takes the property from
+  the class attribute kept for the name (`vmClassAttrKept`, the cache
+  `CALL_METHOD` keeps), asks `slotMemberFor` only when it is no property,
+  and keeps whether the class has `__getattr__` on the class
+  (`PyClass.gaKnown`, `vmClassHasGetattr`), both while no class changes
+  (`classVer()`, read once): a read went from 201 ns to 179 ns.
+- `LOAD_ATTR` of a name an instance does not have, when the class
+  attribute of the name is no descriptor (a number, str, bytes, None, a
+  tuple, list or dict, or a class whose metaclass is `type`), gives it
+  without the general lookup (`Interp.vmInstClassAttr`): the class
+  attribute is the one `CALL_METHOD` keeps for the name and class
+  (`CodeObj.mcVal`), or looked up and kept there. Not for an instance with
+  a `__dict__` object or a builtin payload, or a class with its own
+  `__getattribute__`, and not for a name starting with `__`: a class keeps
+  some of those, as `__qualname__`, that its instances do not show. A
+  class constant read as `self.k` went from 144 ns to 55 ns.
+- `CALL_METHOD` on a super object bound to an instance (`super().m(...)`,
+  `super(C, self).m(...)`) runs a function the super finds as a method
+  call of the instance, inline (`Interp.vmSuperFunc`): the first class
+  statement's class past the super's class in the MRO of the instance's
+  class whose own attributes have the name, when the attribute is a
+  function. Super's own attributes, anything else found and a builtin
+  class on the way go through `superLookup`. `super().__init__()` in a
+  constructor went from 1046 ns to 594 ns.
+  A function's absence there is not the end: `super().__init__()` with
+  no arguments that reaches object's `__init__` past class statements'
+  classes with no `__init__` of their own does nothing
+  (`vmSuperInitIsObject`), and a builtin type's method past them (a dict
+  or list subclass's `super().__setitem__(k, v)`, `super().append(v)`)
+  is called on the instance's builtin value, the receiver that
+  `superLookup` binds it to (`vmSuperNative`), with item reads, stores,
+  deletes, `in` and `len` done in place (`vmNativeDunder`). An in-place
+  operator, whose result is the instance, and `__getitem__` of a class
+  with `__missing__` take `superLookup`, which binds dict's `__getitem__`
+  to the instance so that `__missing__` answers a missing key.
+  `super().__setitem__` went from 1328 ns to 915 ns, `super().append`
+  from 748 ns to 571 ns, `super().__init__()` reaching object from
+  934 ns to 443 ns.
+- `with` compiles to `WITH_ENTER` and, after the body and on each way out
+  of it (`unwindOne`), `WITH_EXIT 1` followed by a `POP_TOP`; `WITH_EXIT
+  0`, from bytecode an earlier build cached, drops `__exit__`'s value
+  itself. When the manager is an instance whose class has both
+  `__enter__` and `__exit__` (as `withCheck` asks) and the one to call is
+  a function there, the VM puts it and the manager, and three Nones for
+  `__exit__`, where a `CALL` would have them and runs it inline
+  (`Interp.vmWithArrange`); anything else goes through
+  `callSpecialMethod`. Such a `with` went from 943 ns to 263 ns.
 - `CALL` of a class whose call only makes an instance and runs `__init__`
   (`PyRuntime.ctorIsPlain`: type as the metaclass, object's `__new__`, no
   builtin, module, exception or abstract base) puts `__init__` in the
@@ -575,13 +995,22 @@ other call shapes run as frames of the same loop:
   None. The answer of `ctorIsPlain` is kept on the class
   (`PyClass.ctorPlain`) and forgotten, for the subclasses too, when
   `__new__`, `__abstractmethods__`, the MRO or the metaclass changes.
+  The `__init__` found is kept on the class too (`PyClass.initVal`,
+  `Interp.vmClassInit`) with the `classVer()` of its lookup, as
+  `CALL_METHOD` keeps a method, and looked up again once any class
+  attribute or MRO has changed (`C(1, 2)` went from 435 ns to 421 ns).
+  When that `__init__` is object's and the call has no arguments, the
+  instance alone takes the class's place (`Interp.vmCtorArrange`), and
+  object's `__init__` is known by its builtin's id (`Interp.objInitId`,
+  learnt from its name the first time), not by comparing the name each
+  call: `E()` went from 116 ns to 108 ns.
 - The commonest builtin functions and methods run in the loop by number,
   with their arguments read on the stack: no argument list and no search
   by name. A builtin function carries its number (`PyBuiltin.fid`, set by
   `mkBuiltin` from `fastFuncId`): `CALL` of `len`, `abs`, `repr`, `ord`,
   `chr`, `next`, `hash`, `sum`, `min` or `max` with one argument (`min` and
   `max` of a list or tuple of ints only, `intsExtremeAt`), or of
-  `isinstance`, `min`, `max`, `getattr` or `next` with two, goes to
+  `isinstance`, `min`, `max`, `getattr`, `hasattr` or `next` with two, goes to
   `vmBuiltinFast`. So do
   `int`, `str`, `float`, `list`, `tuple` and `type` with one argument:
   the builtin types themselves carry a number (`PyClass.fid`, set by
@@ -589,21 +1018,55 @@ other call shapes run as frames of the same loop:
   none), and `vmConvertFast` converts only what runs no Python code (an
   int, bool, float or str to int or float, a builtin value to str, a
   list or tuple to either, the sum of ints that fits) and leaves the rest
-  to the general call. A code object numbers its
+  to the general call. `vmCallTypeFast` makes `range` of one to three
+  ints, `enumerate`, `zip`, `reversed`, `bool`, `set`, `iter`, `sorted`,
+  `any` and `all`, and `list()`, `tuple()`, `dict()`, `set()`, `str()`,
+  `int()`, `float()`, `bool()` and `object()` with no argument, as their
+  constructors would, from the arguments on the stack (each of those types
+  carries a number too, matched on its kind and name). A `range(...)` that
+  `GET_ITER` follows, a `for` loop's, makes no range object
+  (`vmRangeLoop`): the loop's cursor takes the range's place on the stack
+  as well as its own, which nothing but `FOR_ITER` reads, and `GET_ITER` is
+  skipped. `range(5)` went from 263 ns to 76 ns, `bool(n)` from 167 ns to
+  54 ns, a call whose body is `for i in range(k)` from 429 ns to 186 ns.
+  A code object numbers its
   names once (`CodeObj.mids`, from `fastMethodId`, filled on the first
   `CALL_METHOD` that reaches `vmMethodFast`), which then serves `upper`,
   `lower`, the strips, `startswith`, `endswith`, `split`, `join`,
-  `replace`, `find` and the `is*` predicates of a str (`vmStrFast`),
-  `append`, `pop` and `extend` of a list (`vmListFast`), and `get`,
+  `replace`, `find`, `format`, `count` and the `is*` predicates of a str
+  (`vmStrFast`; `join` appends each item to the result in place, with no
+  list of the parts), `append`, `pop`, `extend`, `reverse` and `sort` of a list
+  (`vmListFast`), and `get`,
   `items`, `keys`, `values`, `setdefault` and `pop` of a dict
-  (`vmDictFast`), and `add` and `discard` of a set (`vmSetFast`). Each takes only the arguments it handles in a few
+  (`vmDictFast`), and `add` and `discard` of a set (`vmSetFast`), and `send`, `close` and
+  `throw` of a generator or coroutine (`vmGenFast`: `gen.send(1)` 756 ns
+  to 185 ns). Each takes only the arguments it handles in a few
   lines (`s.split()` and `s.split(",")`, not `maxsplit`; `l.extend` of a
-  list or a tuple) and leaves every other call, with the stack as it
-  was, to `callMethod` and `typeMethod`, which find the method by name
-  and take a list. It decides that before it runs anything that can run
-  Python code (a key's `__hash__`, an `__index__`), so nothing runs
-  twice; once it has, it finishes the call, errors included. Str and
-  list subclasses, frozendicts and frozensets are not served.
+  list or a tuple; `strip()` finding ASCII whitespace at the ends by
+  bytes, `stripChars`, and by characters only when an end is past ASCII:
+  475 ns to 153 ns), puts the value in the place under the receiver and
+  pops the receiver and the arguments, and leaves every other call, with
+  the stack as it was, to `callMethod` and `typeMethod`, which find the
+  method by name and take a list. It decides that before it runs
+  anything that can run Python code (a key's `__hash__`, an
+  `__index__`), so nothing runs twice; once it has, it finishes the
+  call, errors included. Str and list subclasses, frozendicts and
+  frozensets are not served.
+- Any other method call on an int, float, tuple, set or frozenset
+  (`x.bit_length()`, `st.update(l)`) skips making the bound method: the
+  first call of a name on a type asks `getAttrOpt` whether it is one of
+  the type's builtin methods, and `Interp.builtinMethodKind` keeps the
+  answer (`bmKinds`, eight bits per type under the name; those types
+  cannot be changed), so later calls go straight to `callBuiltinNamed`.
+  Other names (`(5).real()`, a missing attribute) go the general way.
+  `checkMethodArity` now knows the methods of int and float that take no
+  arguments too. `x.bit_length()` went from 330 ns to 182 ns.
+- A str of ASCII characters (`byteLength() == len()`) is tested byte by
+  byte in the `is*` predicates (`strPredicate`), is its own bytes in
+  `encode` to UTF-8, ASCII or Latin-1, and `countSub` counts a str in
+  one by bytes, not by splitting it. `s.encode()` went from 1252 ns to
+  208 ns, `s.count("a")` from 722 ns to 86 ns, `s.isdigit()` from 248 ns
+  to 68 ns.
 
 Each of these falls back to the general call when its conditions do not
 hold, and none is taken while `sys.monitoring` or a trace function is on
@@ -635,8 +1098,9 @@ allocations a step would make, out of the common loop:
   a division by zero and the other operators go to `binop`.
 - An f-string's `FORMAT_VALUE` with no spec or conversion leaves a str as
   it is and makes an int its text (`vmFormatPlain`), and `BUILD_STRING`
-  joins strs where they are on the stack (`vmBuildStringFast`); both
-  leave anything else to `vmMisc`.
+  joins strs where they are on the stack (`vmBuildStringFast`), two or
+  three with `+` and no list (`f"{i}-{i}"` went from 312 ns to 234 ns);
+  both leave anything else to `vmMisc`.
 - `FOR_ITER` followed by `UNPACK_SEQUENCE 2` (`for i, x in ...`) over
   `enumerate()`, a `zip()` of two iterables or `dict.items()` pushes the
   pair's two items as the unpacking would leave them and skips it
@@ -661,9 +1125,37 @@ allocations a step would make, out of the common loop:
   characters made first; `__length_hint__`, `__reduce__` and
   `__setstate__` turn it into that list (`strIterItems`) and go on as
   for any other sequence iterator. Other strs still make the list.
+  `iter()` of a tuple keeps the tuple (`PyIter.tup`, `tupleIter`) and
+  reads its items where they are, as a list's iterator keeps the list:
+  handed its `items`, the iterator took a copy of the whole list, each
+  item held, every time a loop over a tuple began. `__length_hint__`
+  reads the tuple's length, and `__reduce__` and `__setstate__` take the
+  copy first (`PyIter.ensureItems`, through `strIterItems`). A loop over
+  a tuple of five went from 115 ns to 60 ns an item, `zip(l, t)` from
+  97 ns to 69 ns a pair.
 - A `for` loop over a range or a list keeps its position in an object,
   not in an int on the stack: `GET_ITER` pushes the iterable and a
   private `PyRange` whose `cur` field `FOR_ITER` changes in place.
+  The value stack also keeps the loop that stepped last on it
+  (`VmStack.forN`, `forIp`, `forCur`, and the range's stop and step or
+  the list), so the loop's next step reads none of the stack; each read
+  of the stack is a counted copy and its release. They hold for the
+  `FOR_ITER` at that ip with the stack at that length. A `FOR_ITER` is
+  reached only from its loop's `GET_ITER` or from inside the loop, and
+  the frames run above it (called inline, or by another `vmExec` on the
+  same stack) have their loops higher on the stack, so only a `GET_ITER`
+  can bring another loop there, and it clears them; a stack going back
+  to the pool lets go of its loop (`clearFor`). Only a generator's own
+  frames run on its stack, so it keeps its loop between resumes. A step
+  of `for i in range(1000)` went from 24 ns to 18 ns. (In `vmExec`'s own
+  variables the loop cost every call a placeholder's count and release,
+  and a generator, whose each resume is a call, kept nothing: resuming
+  one took 4 ns more instead of 8 ns less.)
+- A str of ASCII characters (as many bytes as characters) gets the
+  cursor a list gets from `GET_ITER`, and `FOR_ITER` reads its next
+  character by byte from the runtime's table of one-character strs
+  (`charVals`), in the kept loop as kind 3 (`VmStack.forStr`). Iterating
+  an 8-character str went from 777 ns to 316 ns.
 
 An instance attribute is answered from the instance's own attributes
 (`Interp.getAttrOpt`) unless its class has `__getattribute__`
@@ -673,7 +1165,26 @@ and instances found as class attributes, which may be data descriptors).
 Both are kept for the subclasses as well, when a class gets such an
 attribute and when an MRO is set. `object`'s own `__getattribute__` does
 not count: it used to, which sent every attribute read and method call
-through the full lookup. The full lookup (`genericGetAttrOpt`) asks the
+through the full lookup. Nor do the `__dict__` and `__weakref__`
+descriptors every class gets: they marked every class as having
+properties, so every read took the property check (`vmPropGetter`) and
+every store a set lookup. An instance's own attributes never hold those
+two names, because their stores never take the direct path
+(`vmSetAttrFast` refuses `__class__`, `__dict__` and `__weakref__`).
+For an instance of a class that has a property, `LOAD_ATTR` tests
+`shadow` itself and calls `vmPropGetter` only for a name in it (a read
+of another attribute 42 ns to 38 ns, against 31 ns with no property on
+the class).
+
+An attribute of a plain module (no `ModuleType` subclass) whose name is
+no dunder is read from its namespace directly (`getAttrOpt`), unless it
+is a lazy import still to resolve or the module is `builtins`; the
+module type's own attributes are all dunders, and a missing name goes
+the general way to `__getattr__`. `PyRuntime.typeOf` answers the
+commonest builtin values from `tyFast`, filled by `setupTypes`, instead
+of looking the class up by name, and `isinstance` answers an exact type
+match before any `__instancecheck__`, as CPython's `PyObject_IsInstance`
+does. The full lookup (`genericGetAttrOpt`) asks the
 class for a property or a data descriptor first, then the instance's
 `__dict__` and attributes, then the class again.
 
@@ -685,7 +1196,12 @@ in `PyClass.setPlain` and forgotten with `ctorPlain`, which a change of
 `__setattr__` also forgets). A name not in `shadow`, other than
 `__class__` and `__dict__`, then goes straight into the instance's
 attributes, when its class gives instances a `__dict__` and it has no
-`__dict__` object (`pyd`) or builtin payload (`ext`) yet. A `__slots__`
+`__dict__` object (`pyd`) or builtin payload (`ext`) yet. The answers
+the class keeps (`setPlain`, `dictKind`) are read there before the
+functions that work them out are called, and the name is compared with
+`__class__`, `__dict__` and `__weakref__` only when it starts with `__`:
+each call and compare cost more than the store (`o.a = v` went from
+64 ns to 58 ns). A `__slots__`
 member is read and written the same way, in the instance's attributes,
 when the class attribute of the name is the member of a slot of that
 name that applies to the class (`PyRuntime.slotMemberFor`, from
@@ -705,6 +1221,15 @@ gives as it is (`Interp.vmClassAttrFast`). `type`'s own data descriptors
 all have dunder names, so none can come first. Anything else, and any
 other metaclass, goes to `getAttr`.
 
+`LOAD_ATTR` of a class keeps what it found for the class and
+`classVer()` in the code object (`vmClassAttrCached`: `CodeObj.caVal`,
+`caCls`, `caVer`); a class with a metaclass is read the same way unless
+the metaclass has `__getattribute__`, ever (`customGA`), or the name
+(`metaLookup`), and an instance value of class statements' classes
+without `__get__` counts as plain (`plainClassValue`). `setMeta` and
+`PyInstance.setCls` move the version too. `Color.RED` went from 215 ns
+to 43 ns, a metaclass's class's attribute from 158 ns to 44 ns.
+
 `LOAD_GLOBAL` keeps the builtins it reads (`CodeObj.gcVal`, by name
 index): finding `len` hashes the name three times, once in the globals
 and twice in the builtins. A cached builtin is good while its stamps are
@@ -713,8 +1238,22 @@ replaces (the name could now be a global; stamps come from one counter,
 so a stamp also tells which globals the code ran with), and
 `PyRuntime.builtinsVer`, which counts the changes of the builtins. A
 store to a global that exists changes neither, so a loop at module level
-does not drop the cache. Globals themselves are not cached: their one
-lookup costs what the check does.
+does not drop the cache.
+
+A function's code keeps the globals it reads in the same lists, with the
+two stamps of the globals' values in place of those (`Scope.sver`): a
+count of the stores and deletes of names in those globals, and a key
+below 0 that is that scope's alone, made from the same counter (and in
+`gcB`, which is how a kept global is told from a kept builtin). The
+count is the scope's own, so a store of a global, which `setVar` and
+`setVarRaw` count, touches nothing shared; a shared counter made a loop
+at module level about 4% slower. Every change of a scope's names goes
+through `setVar`, `delVar` and their raw forms, which the scope's dict
+(`globals()`, a module's `__dict__`) calls for its own stores and
+deletes. The code of a module or a class body keeps none, since its own
+stores would keep dropping them. Reading a global in a function, and
+dropping it, went from 22 ns to 20 ns, and `fib(20)`, which reads `fib` twice a call, from
+2.41 ms to 2.31 ms.
 
 Opcode names follow CPython where one exists, and the header of
 `compiler.loup` lists where the encoding differs. `LOUP_PYTHON_VM=0` turns
@@ -727,7 +1266,9 @@ A generator is a paused bytecode frame, as in CPython. A generator
 function compiles like any other function, with the same instructions and
 fast locals, plus `YIELD_VALUE` and `YIELD_FROM`. Calling one binds the
 arguments into the slots of a new `VmFrame` and returns a `PyGen`
-(`Interp.vmMakeGen`) that holds:
+(`Interp.vmMakeGen`; `CALL` of a simple function given all its
+parameters copies them from its own stack, with no argument list or
+keyword dict, `vmMakeGenAt`) that holds:
 
 - the frame (code, instruction index, globals, the function);
 - a `VmStack` of its own: the fast locals and the value stack, and the
@@ -743,7 +1284,12 @@ same loop that runs functions, on the generator's stack in place, until a
 yield, a return or an uncaught exception. A plain function called from the
 generator runs inline in that loop on the same stack (the frames above the
 generator's are `VmStack.frames`), and a `for` loop over a generator
-resumes it directly. A generator expression is a generator function the
+resumes it directly. (Running the generator's frame in the loop's own
+`vmExec`, switching the value stack and the registers at each resume and
+pause as CPython's `FOR_ITER_GEN` does, was built and measured: keeping
+and restoring a dozen registers costs as much reference counting as
+the `vmExec` call it saves, 104 ns an item before and 110 ns after.) A
+generator expression is a generator function the
 compiler makes (`genExpFuncDef`), with its first iterator evaluated in the
 enclosing scope and passed as its argument, so the rest is evaluated
 lazily.
@@ -840,7 +1386,12 @@ call or return runs inline in vmExec only while it is 0, `Interp.vmInline`).
   ...), with tracing off while it runs. A frame's `f_lineno` set in a
   'line' event or a LINE, JUMP or BRANCH callback (`frameJump`,
   `tracing.jumpPlan`) is applied by `monStep` after the callbacks
-  (`monJumpApply` pops the stack entries the jump leaves).
+  (`monJumpApply` pops the stack entries the jump leaves). The place
+  `PUSH_NULL` keeps under a method call's receiver is an entry of its
+  own kind (`SK_NULL`, CPython's Null; the compiler records its depth
+  in `Compiler.nullPos` while it records the stacks): a jump may pop it,
+  and any entry can stand for it, but it stands for no other entry, so
+  a jump from a call's arguments into an expression is refused.
 
 ## Coroutines and async generators
 
@@ -1185,12 +1736,44 @@ compiled there to the module's execution.
   number in the order the codec writes and reads them; a node the tree
   does not hold (a generator expression's function) is written whole.
   With `LOUP_PYTHON_VM=0` the file holds the tree alone.
+- **Functions decoded when needed.** With the VM on, the reader leaves
+  two parts of a function undecoded, each written with its length in
+  bytes first:
+  - the body of a function with no `def`, `class` or `lambda` in it
+    (`AstWriter.bodyMode`, which also writes the docstring): the
+    `FuncDef` keeps the reader (`bodySrc`, a `BodySource`) and the
+    position, `docString()` answers from the docstring written beside
+    it, and `ensureBody()` decodes the body (`AstReader.bodyAt`).
+    Everything that reads `FuncDef.body` calls `ensureBody` first: the
+    tree walker (`callFunction`, `monTwFrame`), `parser.scopeVarsOf`
+    (which `__code__` reaches), the compiler, `codeinfo`, `unparse`,
+    `synwarn` and `symcheck`. A body that cannot be read becomes
+    `raise SystemError(...)`;
+  - the code object of a function that makes no function or class
+    (`codecache.writeCode`, `AstWriter.lengthFirst`): `readSubcodes`
+    puts a placeholder `CodeObj` in its place (`lazySrc`, `lazyAt`),
+    `MAKE_FUNCTION` hands that to the `FuncDef` (`codeSrc`, `codeAt`)
+    and leaves `vmIdx` at 0, and `vmPrepare`, which every call path
+    reaches for a function with `vmIdx` 0, decodes it first
+    (`vmLazyCode`, `readCodeAt`). If the code cannot be read, the body
+    is compiled instead.
+
+  A `ClassDef`'s `staticAttrs` are written too, so a class's
+  `__static_attributes__` needs no method bodies. The reader stays
+  alive while a function of its module is undecoded; its node tables
+  are dropped after the module's decode (`releaseNodes`).
 - **Cost.** Decoding the tree takes about a seventh of the time parsing
-  does, and reading the code saves compiling it: a warm
-  `import typing, dataclasses, enum, collections` takes 40 ms of process
-  time, `import unittest` 129 ms and `import asyncio` 182 ms (175 and
-  237 ms without the code). A cold import compiles every function of the
-  module at once.
+  does, and reading the code saves compiling it. A warm
+  `import typing, dataclasses, enum, collections` takes 31 ms (40 ms
+  before functions were decoded when needed): 3.1 ms reading the 25
+  files, 3.3 ms decoding their trees and 2.6 ms their code, and most of
+  the rest running the module bodies. A cold import compiles every function of
+  the module at once. The reader
+  takes the file's bytes as `readBytes` gives them (one made from a local
+  would copy them), and `readCode` reads each list inside `CodeObj`'s
+  constructor, where it is moved, not copied. A module's source is kept
+  whole for its tracebacks' lines and split into lines only when one is
+  needed (`keepSource`, `splitSource`).
 
 Run `python3 tools/gen_astcodec.py` after any change to `src/ast.loup`.
 
@@ -1209,10 +1792,23 @@ Python code can import modules written in Loup
     `__init__`, its methods and the getters and setters of its attributes
     as `OK_EXT` builtins. The getters and setters sit inside `property`
     wrappers, so binding and descriptor lookup are the usual ones.
-- **Calling.** `callBuiltinNamedSlow` sends `OK_EXT` calls to `callExt`.
-  It checks the receiver of a method, binds the arguments
-  (`ExtCall.bind`, with CPython's messages), runs the closure, and turns a
-  Loup exception escaping it into the matching Python exception.
+- **Calling.** `callBuiltinNamed` sends `OK_EXT` calls to `callExt`
+  first. It finds the function in `extFuncs` with one lookup, checks the
+  receiver of a method, binds the arguments (`ExtCall.bind`, with
+  CPython's messages), runs the closure, and turns a Loup exception
+  escaping it into the matching Python exception (`runExt`).
+- **What a call allocates.** Every extension call makes an `ExtCall`, so
+  it makes little else: its constructor takes the parameter spec and the
+  positional arguments, which become the start of `vals` (one copy);
+  `bind` adds the defaults and keyword arguments after them, and the
+  extra positional arguments (`*args`) after the named parameters. Which
+  parameters the caller passed are bits of `givenMask` (an `ExtParams`
+  takes at most 62 parameters), and Argument Clinic's required flags are
+  made once, in `ExtParams.required`. `enc('text')` of `_json` went from
+  770 ns to 440 ns, `binascii.crc32(b)` from 900 ns to 560 ns. The
+  arguments are still copied once: a list given to a constructor is, even
+  one a call returns, so making the `ExtCall` from the VM's stack saved
+  nothing.
 - **The Loup object.** An instance's Loup object is in `PyInstance.ext`
   (an `ExtBox` holding an `ExtObject`, values.loup).
 - **Plain Loup modules.** They are bound by glue that
@@ -1241,10 +1837,63 @@ Some details:
 - Lookarounds and atomic groups run as sub-matches (`LOOK`); possessive
   quantifiers compile to atomic groups.
 - Repetitions of a body that can match empty use `SETMARK`/`CHECKMARK` to
-  stop empty iterations the way CPython does.
+  stop empty iterations the way CPython does: `*`, `+` and `{n,}` loops,
+  and each optional iteration of a bounded `{m,n}`, where an empty one
+  ends a greedy repeat with its captures and fails a lazy one
+  (`(?i:[ab]*\s??){,2}`, the fuzzer's seed 13 at depth 3).
+- A repeat of one character, class or `.` is one instruction, as in
+  CPython's `REPEAT_ONE` and `MIN_REPEAT_ONE`: `OPC_REPONE` takes as many
+  as it can and its backtrack entry gives one back at a time;
+  `OPC_REPONEL` takes the least count and its entry takes one more at a
+  time. Each is one three-int entry on the backtrack stack (a negative
+  kind) in place of a `SPLIT` per character.
 - A literal prefix or first-character set lets `search` skip impossible
   start positions.
 - `RxSubject` caches the subject's code points between calls.
+- `RxVM.exec` runs once per match and clears the spans and marks of the
+  last one in place (`reset`). `re.sub` with a template reads each match's
+  spans from `RxVM.caps` while it scans (`Builtins.regexSubst`), and the
+  spans `finditer`, `findall` and a single match get are a tuple built in
+  place (`regexSpans`), ints below 1024 from the small-int table.
+- Each compiled program keeps its `RxVM` (`Builtins.rxVms`), which every
+  call of it uses with the running thread's subject (`useSubject`): no
+  new VM and lists per match. Every int argument is read before the
+  subject is loaded, since an `__index__` is Python code that may match
+  too, and `_regex.*` is the first name `moduleFunc` tests. A call of
+  `_regex.exec` went from 1.1 µs to 0.7 µs. `lib/_sre.py` converts `pos`
+  and `endpos` with `__index__` (`_ssize`) before it compares them.
+- The commonest calls skip `_sre.py`'s Python code: a str pattern on an
+  exact str with int bounds. `search`, `match`, `fullmatch` and
+  `prefixmatch` call `_regex.match(pattern, string, pos, endpos, mode,
+  Match)` (`Builtins.regexMatchObject`), which reads the pattern's
+  `_handle` and `_bytes`, clamps the bounds, runs the VM and makes the
+  `Match` instance with the attributes `Match.__init__` gives it, in its
+  order (`newMatch`), without running it. `findall` calls
+  `_regex.findall` (`regexFindall`), which slices the matches' text as it
+  scans, and `split` calls `_regex.split` (`regexSplit`, with an int
+  `maxsplit` of 0 or more), which slices the pieces and the groups' text
+  as it scans: `p.split(text)` of 7.7k characters went from 1089 µs to
+  188 µs. Either returns `NotImplemented` for any other call (bytes, a str
+  subclass, a bound that needs `__index__` or is out of range), and the
+  Python code then does what it did, with its errors. `finditer` calls
+  `_regex.matchlist` (`regexMatchList`), which makes every `Match` in one
+  call, and returns an iterator over them; `_finditer`, the generator it
+  was, takes the other calls. `list(p.finditer(s))` of 36 matches takes
+  17.8 µs, against 43.2 µs through the generator. `_exec` makes its `Match`es with
+  `_regex.matchobj` instead of six keyword arguments. A template without a backslash is one literal
+  (`_parse_template`), and `_subject` asks for the buffer protocol only
+  past the str and bytes checks. `p.match(s)` went from 3.7 µs to 1.3 µs,
+  `findall` of 36 matches from 29 µs to 7.9 µs, `finditer` of them from
+  62 µs to 43 µs and `sub` from 14 µs to 10.5 µs.
+- `Match.group`, `m[k]`, `start`, `end` and `span` read group 0 and an
+  int group in range themselves (`type(k) is int` and a chained compare
+  with the pattern's group count), without calling `_index` and
+  `_group`, each a Python call costing more than the rest. `_index`
+  reads an int subclass as its int value (`int.__pos__`), with none of
+  its methods called, and looks any key other than an index up in
+  `groupindex`, as CPython does: an unhashable one raises the dict's
+  `TypeError`. `m.group()` went from 1.43 µs to 0.83 µs and `m.group(1)`
+  from 2.17 µs to 1.30 µs.
 
 ## Extending the interpreter
 

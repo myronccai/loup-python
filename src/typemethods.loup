@@ -323,21 +323,33 @@ pub func sortKeyStrs(keys: list[Value]): list[string] {
 
 ## The str.format formats fmtSimpleParts has taken apart, by their text.
 ## Up to 256.
-let FMT_SIMPLE: dict[string, list[string]] = {};
+let FMT_SIMPLE: dict[string, FmtParts] = {};
+
+## A format fmtSimpleParts has taken apart: the pieces in an object, which
+## the cache hands out as it is (a list[string] read from the dict would be
+## copied).
+pub class FmtParts {
+    pub let parts: list[string];
+
+    new(parts: list[string]) {
+        this.parts = parts;
+    }
+}
 
 ## The pieces of a str.format format whose fields are all numbered
 ## automatically ({}, {:spec}, {!r}, {!s:spec}) with no field, [ or { in a
 ## spec: its text, then each field's conversion and spec and the text after
 ## it. [] for any other format, which formatWith reads.
-pub func fmtSimpleParts(fmt: string): list[string] {
-    if (FMT_SIMPLE.contains_key(fmt)) {
-        return FMT_SIMPLE[fmt];
+pub func fmtSimpleParts(fmt: string): FmtParts {
+    match FMT_SIMPLE.get(fmt) {
+        Some(kept) => { return kept; },
+        None => {},
     }
-    let parts = fmtSimpleScan(fmt);
+    let fp = FmtParts(fmtSimpleScan(fmt));
     if (FMT_SIMPLE.len() < 256) {
-        FMT_SIMPLE[fmt] = parts;
+        FMT_SIMPLE[fmt] = fp;
     }
-    return parts;
+    return fp;
 }
 
 func fmtSimpleScan(fmt: string): list[string] {
@@ -404,7 +416,7 @@ func fmtSimpleScan(fmt: string): list[string] {
 
 ## CPython's METH_NOARGS and METH_O methods of the builtin containers and
 ## strings, generated from CPython 3.15: "type:noargs,...|one,...;...".
-pub const METHOD_ARITY_NAMES: string = "str:capitalize,casefold,isalnum,isalpha,isascii,isdecimal,isdigit,isidentifier,islower,isnumeric,isprintable,isspace,istitle,isupper,lower,swapcase,title,upper|format_map,join,partition,removeprefix,removesuffix,rpartition,translate,zfill;bytes:capitalize,isalnum,isalpha,isascii,isdigit,islower,isspace,istitle,isupper,lower,swapcase,title,upper|join,partition,removeprefix,removesuffix,rpartition,zfill;bytearray:capitalize,clear,copy,isalnum,isalpha,isascii,isdigit,islower,isspace,istitle,isupper,lower,reverse,swapcase,title,upper|append,extend,join,partition,remove,removeprefix,removesuffix,resize,rpartition,zfill;list:clear,copy,reverse|append,count,extend,remove;tuple:|count;dict:clear,copy,items,keys,popitem,values|;set:clear,copy,pop|add,discard,isdisjoint,issubset,issuperset,remove,symmetric_difference,symmetric_difference_update;frozenset:copy|isdisjoint,issubset,issuperset,symmetric_difference";
+pub const METHOD_ARITY_NAMES: string = "str:capitalize,casefold,isalnum,isalpha,isascii,isdecimal,isdigit,isidentifier,islower,isnumeric,isprintable,isspace,istitle,isupper,lower,swapcase,title,upper|format_map,join,partition,removeprefix,removesuffix,rpartition,translate,zfill;bytes:capitalize,isalnum,isalpha,isascii,isdigit,islower,isspace,istitle,isupper,lower,swapcase,title,upper|join,partition,removeprefix,removesuffix,rpartition,zfill;bytearray:capitalize,clear,copy,isalnum,isalpha,isascii,isdigit,islower,isspace,istitle,isupper,lower,reverse,swapcase,title,upper|append,extend,join,partition,remove,removeprefix,removesuffix,resize,rpartition,zfill;list:clear,copy,reverse|append,count,extend,remove;tuple:|count;dict:clear,copy,items,keys,popitem,values|;set:clear,copy,pop|add,discard,isdisjoint,issubset,issuperset,remove,symmetric_difference,symmetric_difference_update;frozenset:copy|isdisjoint,issubset,issuperset,symmetric_difference;int:as_integer_ratio,bit_count,bit_length,conjugate,is_integer,__trunc__,__floor__,__ceil__,__getnewargs__,__sizeof__|;float:as_integer_ratio,conjugate,hex,is_integer,__trunc__,__floor__,__ceil__,__getnewargs__|";
 
 pub class TypeMethods : PyRuntime {
     pub var methArity: dict[string, int] = {};
@@ -576,8 +588,29 @@ pub class TypeMethods : PyRuntime {
             },
             _ => {},
         }
+        if (what == "") {
+            # (A separator's message, as CPython's partition() gives it.)
+            this.typeError(i"must be str, not {$ this.typeName(v) $}");
+            return "";
+        }
         this.typeError(i"{$ what $} must be str, not {$ this.typeName(v) $}");
         return "";
+    }
+
+    ## Whether v is a str or an instance of a str subclass (what strOf
+    ## takes).
+    pub safe modifier func strLike(v: Value): bool {
+        match v {
+            VStr(_) => { return true; },
+            VInst(o) => {
+                match o.native {
+                    VStr(_) => { return true; },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        return false;
     }
 
     ## An attribute name for getattr() and friends, with CPython's message.
@@ -601,7 +634,13 @@ pub class TypeMethods : PyRuntime {
             Some(x) => {
                 match x {
                     VNone => { return None; },
-                    _ => { return Some(this.strOf(x, what)); },
+                    _ => {
+                        if (what == "" and !this.strLike(x)) {
+                            # (split()'s sep, with CPython's message.)
+                            this.typeError(i"must be str or None, not {$ this.typeName(x) $}");
+                        }
+                        return Some(this.strOf(x, what));
+                    },
                 }
             },
             None => { return None; },
@@ -1050,6 +1089,8 @@ pub class TypeMethods : PyRuntime {
         if (ownerKind == BK_DICT) { return 5; }
         if (ownerKind == BK_SET) { return 6; }
         if (ownerKind == BK_FROZENSET) { return 7; }
+        if (ownerKind == BK_INT or ownerKind == BK_BOOL) { return 8; }
+        if (ownerKind == BK_FLOAT) { return 9; }
         return -1;
     }
 
@@ -1105,7 +1146,7 @@ pub class TypeMethods : PyRuntime {
         if (one and args.len() == 1 and kwargs.len() == 0) {
             return;
         }
-        let names = ["str", "bytes", "bytearray", "list", "tuple", "dict", "set", "frozenset"];
+        let names = ["str", "bytes", "bytearray", "list", "tuple", "dict", "set", "frozenset", "int", "float"];
         let qual = i"{$ names[ti] $}.{$ name $}";
         if (kwargs.len() > 0) {
             this.typeError(i"{$ qual $}() takes no keyword arguments");
@@ -1272,7 +1313,7 @@ pub class TypeMethods : PyRuntime {
                         return sv;
                     }
                     if (name == "__getnewargs__") {
-                        return this.mkTuple([Value.VFloat(f_ = r), Value.VFloat(f_ = i)]);
+                        return this.mkPair(Value.VFloat(f_ = r), Value.VFloat(f_ = i));
                     }
                 },
                 _ => {},
@@ -1898,7 +1939,7 @@ pub class TypeMethods : PyRuntime {
         if (c.id == base.id) {
             return made;
         }
-        return this.callValue(Value.VClass(o_ = c), [made], {});
+        return this.callValue1(Value.VClass(o_ = c), made);
     }
 
     ## bytes.maketrans(frm, to): the 256-byte table translate() takes.
@@ -2704,7 +2745,7 @@ pub class TypeMethods : PyRuntime {
         if (c.id == this.types["int"].id) {
             return acc;
         }
-        return this.callValue(Value.VClass(o_ = c), [acc], {});
+        return this.callValue1(Value.VClass(o_ = c), acc);
     }
 
     # -------------------------------------------------------------- str
@@ -2750,7 +2791,7 @@ pub class TypeMethods : PyRuntime {
                         if (this.excIs(excValue(e), "TypeError")) {
                             this.typeError("can only join an iterable");
                         }
-                        throw PyExc(excValue(e), e.tb);
+                        throw PyExc(excValue(e));
                     }
                     items = this.toList(it);
                 },
@@ -2770,7 +2811,7 @@ pub class TypeMethods : PyRuntime {
             return Value.VStr(s_ = parts.join(s));
         }
         if (name == "split" or name == "rsplit") {
-            let sep = this.strOrNone(this.argOpt(args, kwargs, 0, "sep"), "sep");
+            let sep = this.strOrNone(this.argOpt(args, kwargs, 0, "sep"), "");
             let maxsplit = this.intArg(this.argOpt(args, kwargs, 1, "maxsplit"), -1);
             var parts: list[string] = [];
             match sep {
@@ -2781,8 +2822,11 @@ pub class TypeMethods : PyRuntime {
                     parts = if (name == "split") { splitSep(s, p, maxsplit) } else { rsplitSep(s, p, maxsplit) };
                 },
                 None => {
-                    if (name == "split" and maxsplit < 0 and asciiOnly(s)) {
-                        return this.splitSpaceValues(s);
+                    if (name == "split" and maxsplit < 0) {
+                        let words = this.splitSpaceValues(s);
+                        if (!this.isNoneValue(words)) {
+                            return words;
+                        }
                     }
                     parts = if (name == "split") { splitWhitespace(s, maxsplit) } else { rsplitWhitespace(s, maxsplit) };
                 },
@@ -3058,7 +3102,7 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func strMethodC6(name: string, s: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "partition" or name == "rpartition") {
             this.needArgs(name, args, 1, 1);
-            let sep = this.strOf(args[0], "must be str");
+            let sep = this.strOf(args[0], "");
             if (sep == "") {
                 return this.raiseErr("ValueError", "empty separator");
             }
@@ -3087,6 +3131,12 @@ pub class TypeMethods : PyRuntime {
         if (name == "encode") {
             let enc = this.strOrNone(this.argOpt(args, kwargs, 0, "encoding"), "encode() argument 'encoding'") ?? "utf-8";
             let errors = this.strOrNone(this.argOpt(args, kwargs, 1, "errors"), "encode() argument 'errors'") ?? "strict";
+            if ((enc == "utf-8" or enc == "utf8" or enc == "ascii" or enc == "latin-1" or enc == "latin1")
+                and s.byteLength() == s.len()) {
+                # An ASCII str: its bytes are its characters, whatever
+                # the error handler (which only an error would use).
+                return Value.VBytes(b_ = s);
+            }
             return Value.VBytes(b_ = this.encodeWith(s, enc, errors));
         }
         return this.strMethodC7(name, s, sv, args, kwargs);
@@ -3118,7 +3168,7 @@ pub class TypeMethods : PyRuntime {
                     mapped = Some(this.getItem(args[0], Value.VInt(i_ = codeOf(c))));
                 } catch (PyExc as e) {
                     if (!this.excIs(excValue(e), "LookupError")) {
-                        throw PyExc(excValue(e), e.tb);
+                        throw PyExc(excValue(e));
                     }
                 }
                 match mapped {
@@ -3142,6 +3192,48 @@ pub class TypeMethods : PyRuntime {
     }
 
     pub safe modifier func strPredicate(name: string, s: string): bool {
+        let nb = s.byteLength();
+        if (nb == s.len()) {
+            # An ASCII str, byte by byte (chars() makes a str of each
+            # character).
+            if (name == "isascii") {
+                return true;
+            }
+            if (nb == 0) {
+                return name == "isprintable";
+            }
+            var pk = 5;
+            if (name == "isdigit" or name == "isnumeric" or name == "isdecimal") {
+                pk = 1;
+            } else if (name == "isalpha") {
+                pk = 2;
+            } else if (name == "isalnum") {
+                pk = 3;
+            } else if (name == "isspace") {
+                pk = 4;
+            }
+            var k = 0;
+            while (k < nb) {
+                let b = s.byteAt(k);
+                let digit = b >= 48 and b <= 57;
+                let alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122);
+                var ok = b >= 32 and b <= 126;
+                if (pk == 1) {
+                    ok = digit;
+                } else if (pk == 2) {
+                    ok = alpha;
+                } else if (pk == 3) {
+                    ok = digit or alpha;
+                } else if (pk == 4) {
+                    ok = b == 32 or (b >= 9 and b <= 13) or (b >= 28 and b <= 31);
+                }
+                if (!ok) {
+                    return false;
+                }
+                k += 1;
+            }
+            return true;
+        }
         let cs = s.chars();
         if (cs.len() == 0) {
             return name == "isascii" or name == "isprintable";
@@ -3252,28 +3344,73 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func formatString(fmt: string, args: list[Value], kwargs: dict[string, Value]): string {
         # A format of automatic fields with enough arguments: each field
         # formatted as formatField would, without reading the format again.
-        let parts = fmtSimpleParts(fmt);
-        if (parts.len() > 0 and (parts.len() - 1) / 3 <= args.len()) {
-            var out: list[string] = [parts[0]];
+        let fp = fmtSimpleParts(fmt);
+        let np = fp.parts.len();
+        if (np > 0 and (np - 1) / 3 <= args.len()) {
+            let made = this.formatSimple(fp, args);
+            return made;
+        }
+        var counter: list[int] = [0];
+        let full = this.formatWith(fmt, args, kwargs, Value.VNone, edits: counter);
+        return full;
+    }
+
+    ## str.format with positional arguments only, as the VM calls it
+    ## (vmStrFast): a simple format needs no dict of keywords; any other
+    ## gets an empty one of its own (a field's would be copied for the
+    ## call).
+    pub safe modifier func formatStringArgs(fmt: string, args: list[Value]): string {
+        let fp = fmtSimpleParts(fmt);
+        let np = fp.parts.len();
+        if (np > 0 and (np - 1) / 3 <= args.len()) {
+            let made = this.formatSimple(fp, args);
+            return made;
+        }
+        var nk: dict[string, Value] = {};
+        var counter: list[int] = [0];
+        let full = this.formatWith(fmt, args, nk, Value.VNone, edits: counter);
+        return full;
+    }
+
+    ## A format fmtSimpleParts took apart, its fields from args (enough of
+    ## them), each formatted as formatField would. The pieces are read
+    ## where the cache keeps them (fp.parts); one or two fields are put
+    ## together as they go, more with a list and a join.
+    pub safe modifier func formatSimple(fp: FmtParts, args: list[Value]): string {
+        let np = fp.parts.len();
+        if (np <= 7) {
+            var acc = fp.parts[0];
             var k = 0;
-            while (3 * k + 3 < parts.len()) {
-                let conv = parts[3 * k + 1];
+            while (3 * k + 3 < np) {
+                let conv = fp.parts[3 * k + 1];
                 var v = args[k];
                 if (conv == "r") {
                     v = Value.VStr(s_ = this.pyRepr(v));
                 } else if (conv == "s") {
                     v = Value.VStr(s_ = this.pyStr(v));
                 }
-                out.push(this.formatValue(v, parts[3 * k + 2]));
-                out.push(parts[3 * k + 3]);
+                acc = acc + this.formatValue(v, fp.parts[3 * k + 2]);
+                acc = acc + fp.parts[3 * k + 3];
                 k += 1;
             }
-            let made = out.join("");
-            return made;
+            return acc;
         }
-        var counter: list[int] = [0];
-        let full = this.formatWith(fmt, args, kwargs, Value.VNone, edits: counter);
-        return full;
+        var out: list[string] = [fp.parts[0]];
+        var k = 0;
+        while (3 * k + 3 < np) {
+            let conv = fp.parts[3 * k + 1];
+            var v = args[k];
+            if (conv == "r") {
+                v = Value.VStr(s_ = this.pyRepr(v));
+            } else if (conv == "s") {
+                v = Value.VStr(s_ = this.pyStr(v));
+            }
+            out.push(this.formatValue(v, fp.parts[3 * k + 2]));
+            out.push(fp.parts[3 * k + 3]);
+            k += 1;
+        }
+        let made = out.join("");
+        return made;
     }
 
     pub safe modifier func formatStringMap(fmt: string, mapping: Value): string {
@@ -3295,6 +3432,10 @@ pub class TypeMethods : PyRuntime {
                     out.push("{");
                     i += 2;
                     continue;
+                }
+                if (i + 1 >= n) {
+                    # (CPython's MarkupIterator: a '{' that ends the format.)
+                    this.raiseErr("ValueError", "Single '{' encountered in format string");
                 }
                 var j = i + 1;
                 var depth = 1;
@@ -3485,7 +3626,7 @@ pub class TypeMethods : PyRuntime {
         if (order.len() == 0) {
             return this.mkList(xs);
         }
-        var o = PyList(this.newId(), []);
+        var o = PyList(this.newId());
         let n = order.len();
         var k = 0;
         while (k < n) {
@@ -3505,7 +3646,7 @@ pub class TypeMethods : PyRuntime {
             VNone => {},
             _ => {
                 for (x in xs) {
-                    keys.push(this.callValue(keyf, [x], {}));
+                    keys.push(this.callValue1(keyf, x));
                 }
                 keyed = true;
             },
@@ -3539,73 +3680,187 @@ pub class TypeMethods : PyRuntime {
 
     ## The positions of keys in the order of a stable sort by lessThan
     ## (reversed: of the keys reversed, equal keys still in their order).
+    ## As CPython's list.sort: a run already in order, or strictly
+    ## descending and then reversed, is found where it is; a shorter one is
+    ## extended to minrun by a binary insertion sort; and the runs, kept on
+    ## a stack, are merged under timsort's rules (merge_collapse). A merge
+    ## leaves in place the left run's start that comes before the right
+    ## run's first key and the right run's end that comes after the left
+    ## run's last, both found by a binary search (CPython gallops), so an
+    ## input in order or reversed costs n - 1 comparisons.
     pub safe modifier func sortOrderValues(keys: list[Value], reverse: bool): list[int] {
         let n = keys.len();
         var idx: list[int] = [];
-        var tmp: list[int] = [];
         var i = 0;
         while (i < n) {
             idx.push(i);
-            tmp.push(i);
             i += 1;
         }
-        # Insertion-sort runs of 8, then merge.
-        var run = 0;
-        while (run < n) {
-            let hi = if (run + 8 < n) { run + 8 } else { n };
-            var a = run + 1;
-            while (a < hi) {
-                let cur = idx[a];
-                var b = a - 1;
-                while (b >= run) {
-                    let before = if (reverse) { this.lessThan(keys[idx[b]], keys[cur]) } else { this.lessThan(keys[cur], keys[idx[b]]) };
-                    if (!before) {
+        if (n < 2) {
+            return idx;
+        }
+        # minrun: n's top six bits, one more if a bit below them is set.
+        var mr = n;
+        var low = 0;
+        while (mr >= 64) {
+            low = low | (mr & 1);
+            mr = mr >> 1;
+        }
+        let minrun = mr + low;
+        var runBase: list[int] = [];
+        var runLen: list[int] = [];
+        var tmp: list[int] = [];
+        var lo = 0;
+        while (lo < n) {
+            # The run at lo: BEFORE(x, y) is whether key x goes strictly
+            # before key y in the result.
+            var hi = lo + 1;
+            if (hi < n) {
+                let desc = if (reverse) { this.lessThan(keys[idx[lo]], keys[idx[hi]]) } else { this.lessThan(keys[idx[hi]], keys[idx[lo]]) };
+                hi += 1;
+                if (desc) {
+                    while (hi < n) {
+                        let more = if (reverse) { this.lessThan(keys[idx[hi - 1]], keys[idx[hi]]) } else { this.lessThan(keys[idx[hi]], keys[idx[hi - 1]]) };
+                        if (!more) {
+                            break;
+                        }
+                        hi += 1;
+                    }
+                    var ra = lo;
+                    var rb = hi - 1;
+                    while (ra < rb) {
+                        let sw = idx[ra];
+                        idx[ra] = idx[rb];
+                        idx[rb] = sw;
+                        ra += 1;
+                        rb -= 1;
+                    }
+                } else {
+                    while (hi < n) {
+                        let drop = if (reverse) { this.lessThan(keys[idx[hi - 1]], keys[idx[hi]]) } else { this.lessThan(keys[idx[hi]], keys[idx[hi - 1]]) };
+                        if (drop) {
+                            break;
+                        }
+                        hi += 1;
+                    }
+                }
+            }
+            var len = hi - lo;
+            if (len < minrun) {
+                let force = if (n - lo < minrun) { n - lo } else { minrun };
+                var s = lo + len;
+                while (s < lo + force) {
+                    let pivot = idx[s];
+                    var bl = lo;
+                    var br = s;
+                    while (bl < br) {
+                        let mid = (bl + br) / 2;
+                        let first = if (reverse) { this.lessThan(keys[idx[mid]], keys[pivot]) } else { this.lessThan(keys[pivot], keys[idx[mid]]) };
+                        if (first) {
+                            br = mid;
+                        } else {
+                            bl = mid + 1;
+                        }
+                    }
+                    var m = s;
+                    while (m > bl) {
+                        idx[m] = idx[m - 1];
+                        m -= 1;
+                    }
+                    idx[bl] = pivot;
+                    s += 1;
+                }
+                len = force;
+            }
+            runBase.push(lo);
+            runLen.push(len);
+            lo += len;
+            # Merges while the stack breaks timsort's rules, or, after the
+            # last run, until one run is left.
+            while (runLen.len() > 1) {
+                var at = runLen.len() - 2;
+                if (lo < n) {
+                    if ((at > 0 and runLen[at - 1] <= runLen[at] + runLen[at + 1]) or (at > 1 and runLen[at - 2] <= runLen[at - 1] + runLen[at])) {
+                        if (runLen[at - 1] < runLen[at + 1]) {
+                            at -= 1;
+                        }
+                    } else if (runLen[at] > runLen[at + 1]) {
                         break;
                     }
-                    idx[b + 1] = idx[b];
-                    b -= 1;
+                } else if (at > 0 and runLen[at - 1] < runLen[at + 1]) {
+                    at -= 1;
                 }
-                idx[b + 1] = cur;
-                a += 1;
-            }
-            run = hi;
-        }
-        var width = 8;
-        while (width < n) {
-            var lo = 0;
-            while (lo < n) {
-                let mid = if (lo + width < n) { lo + width } else { n };
-                let hi = if (lo + 2 * width < n) { lo + 2 * width } else { n };
-                var l = lo;
-                var r = mid;
-                var k = lo;
-                while (l < mid and r < hi) {
-                    let takeRight = if (reverse) { this.lessThan(keys[idx[l]], keys[idx[r]]) } else { this.lessThan(keys[idx[r]], keys[idx[l]]) };
-                    if (takeRight) {
-                        tmp[k] = idx[r];
-                        r += 1;
+                let a = runBase[at];
+                let b = runBase[at + 1];
+                let bEnd = b + runLen[at + 1];
+                runLen[at] = runLen[at] + runLen[at + 1];
+                var q = at + 1;
+                while (q + 1 < runLen.len()) {
+                    runBase[q] = runBase[q + 1];
+                    runLen[q] = runLen[q + 1];
+                    q += 1;
+                }
+                let _ = runBase.pop();
+                let _ = runLen.pop();
+                # Where the right run's first key goes in the left run.
+                let r0 = idx[b];
+                var gl = a;
+                var gr = b;
+                while (gl < gr) {
+                    let mid = (gl + gr) / 2;
+                    let first = if (reverse) { this.lessThan(keys[idx[mid]], keys[r0]) } else { this.lessThan(keys[r0], keys[idx[mid]]) };
+                    if (first) {
+                        gr = mid;
                     } else {
-                        tmp[k] = idx[l];
-                        l += 1;
+                        gl = mid + 1;
                     }
-                    k += 1;
                 }
-                while (l < mid) {
-                    tmp[k] = idx[l];
-                    l += 1;
-                    k += 1;
+                let start = gl;
+                if (start < b) {
+                    # Where the left run's last key goes in the right run.
+                    let lastL = idx[b - 1];
+                    var hl = b;
+                    var hr = bEnd;
+                    while (hl < hr) {
+                        let mid = (hl + hr) / 2;
+                        let first = if (reverse) { this.lessThan(keys[lastL], keys[idx[mid]]) } else { this.lessThan(keys[idx[mid]], keys[lastL]) };
+                        if (first) {
+                            hl = mid + 1;
+                        } else {
+                            hr = mid;
+                        }
+                    }
+                    let stop = hl;
+                    while (tmp.len() > 0) {
+                        let _ = tmp.pop();
+                    }
+                    var c = start;
+                    while (c < b) {
+                        tmp.push(idx[c]);
+                        c += 1;
+                    }
+                    let tl = b - start;
+                    var ti = 0;
+                    var j = b;
+                    var k = start;
+                    while (ti < tl and j < stop) {
+                        let takeRight = if (reverse) { this.lessThan(keys[tmp[ti]], keys[idx[j]]) } else { this.lessThan(keys[idx[j]], keys[tmp[ti]]) };
+                        if (takeRight) {
+                            idx[k] = idx[j];
+                            j += 1;
+                        } else {
+                            idx[k] = tmp[ti];
+                            ti += 1;
+                        }
+                        k += 1;
+                    }
+                    while (ti < tl) {
+                        idx[k] = tmp[ti];
+                        ti += 1;
+                        k += 1;
+                    }
                 }
-                while (r < hi) {
-                    tmp[k] = idx[r];
-                    r += 1;
-                    k += 1;
-                }
-                lo = hi;
             }
-            let swap = idx;
-            idx = tmp;
-            tmp = swap;
-            width = width * 2;
         }
         return idx;
     }
@@ -3875,7 +4130,7 @@ pub class TypeMethods : PyRuntime {
         this.needArgs("fromkeys", args, 1, 2);
         let fill = if (args.len() > 1) { args[1] } else { Value.VNone };
         let exact = c.id == this.types["frozendict"].id;
-        let base = if (exact) { Value.VNone } else { this.callValue(sv, [], {}) };
+        let base = if (exact) { Value.VNone } else { this.callValue0(sv) };
         var start: Option[PyDict] = None;
         match this.nativeOf(base) {
             VDict(bd) => {
@@ -3908,7 +4163,7 @@ pub class TypeMethods : PyRuntime {
         if (exact) {
             return made;
         }
-        let r = this.callValue(sv, [made], {});
+        let r = this.callValue1(sv, made);
         return r;
     }
 
@@ -4006,7 +4261,7 @@ pub class TypeMethods : PyRuntime {
                     if (!done) {
                         match this.getAttrOpt(src, "keys") {
                             Some(kf) => {
-                                let ks = this.callValue(kf, [], {});
+                                let ks = this.callValue0(kf);
                                 var kit = Value.VNone;
                                 try {
                                     kit = this.getIter(ks);
@@ -4176,7 +4431,7 @@ pub class TypeMethods : PyRuntime {
         }
         if (short == "__hash__") {
             # dict_values: object's hash (identity).
-            return Value.VInt(i_ = this.identity(sv) / 16);
+            return Value.VInt(i_ = this.objHash(sv));
         }
         if (kind == "dict_values" and short != "__contains__" and short != "__eq__" and short != "__repr__") {
             # Set operators: a values view is not a set.
@@ -4489,7 +4744,7 @@ pub class TypeMethods : PyRuntime {
             return v;
         }
         if (name == "as_integer_ratio") {
-            return this.mkTuple([v, Value.VInt(i_ = 1)]);
+            return this.mkPair(v, Value.VInt(i_ = 1));
         }
         return this.intMethodC2(name, sv, args, kwargs);
     }
@@ -4558,7 +4813,7 @@ pub class TypeMethods : PyRuntime {
         match cls {
             VClass(c) => {
                 if (c.id != this.types["complex"].id) {
-                    return this.callValue(cls, [r], {});
+                    return this.callValue1(cls, r);
                 }
             },
             _ => {},
@@ -4600,7 +4855,7 @@ pub class TypeMethods : PyRuntime {
         match cls {
             VClass(c) => {
                 if (c.id != this.types["float"].id) {
-                    return this.callValue(cls, [r], {});
+                    return this.callValue1(cls, r);
                 }
             },
             _ => {},
@@ -4629,7 +4884,7 @@ pub class TypeMethods : PyRuntime {
                 return this.raiseErr("OverflowError", "cannot convert Infinity to integer ratio");
             }
             if (f == 0.0) {
-                return this.mkTuple([Value.VInt(i_ = 0), Value.VInt(i_ = 1)]);
+                return this.mkPair(Value.VInt(i_ = 0), Value.VInt(i_ = 1));
             }
             let a = if (f < 0.0) { 0.0 - f } else { f };
             let (m0, e0) = floatParts(a);
@@ -4643,7 +4898,7 @@ pub class TypeMethods : PyRuntime {
             if (e >= 0) {
                 return this.mkTuple([this.binop(OP_MUL, Value.VInt(i_ = num), this.intPow2(e)), Value.VInt(i_ = 1)]);
             }
-            return this.mkTuple([Value.VInt(i_ = num), this.intPow2(0 - e)]);
+            return this.mkPair(Value.VInt(i_ = num), this.intPow2(0 - e));
         }
         if (name == "hex" or name == "fromhex") {
             return this.raiseErr("NotImplementedError", "float.hex is not supported by loup-python");
@@ -4679,7 +4934,7 @@ pub class TypeMethods : PyRuntime {
                         t.hooksCalled = true;
                         match this.asyncGenFirstIter {
                             Value.VNone => {},
-                            _ => { let r = this.callValue(this.asyncGenFirstIter, [Value.VGen(o_ = t)], {}); },
+                            _ => { let r = this.callValue1(this.asyncGenFirstIter, Value.VGen(o_ = t)); },
                         }
                     }
                 },
@@ -4971,9 +5226,9 @@ pub class TypeMethods : PyRuntime {
                     ev = val;
                 } else {
                     match val {
-                        VNone => { ev = this.callValue(typ, [], {}); },
+                        VNone => { ev = this.callValue0(typ); },
                         VTuple(tu) => { ev = this.callValue(typ, tu.items, {}); },
-                        _ => { ev = this.callValue(typ, [val], {}); },
+                        _ => { ev = this.callValue1(typ, val); },
                     }
                 }
             },

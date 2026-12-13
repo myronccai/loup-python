@@ -847,6 +847,11 @@ _lru_cache_wrapper.__doc__ = (
     "                        hits misses currsize maxsize\n")
 _lru_cache_wrapper.cache_info.__doc__ = "Report cache statistics"
 _lru_cache_wrapper.cache_clear.__doc__ = "Clear the cache and cache statistics"
+# The VM calls these two itself, as CPython's C does: a cache hit of one
+# int or str argument, and a partial with no placeholders or keywords of
+# its own (Interp.vmLruHit, vmPartialArrange).
+_loup.vm_class("lru_cache_wrapper", _lru_cache_wrapper)
+_loup.vm_class("partial", partial)
 _KWD_MARK = object()
 
 

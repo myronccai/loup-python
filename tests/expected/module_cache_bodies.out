@@ -1,0 +1,112 @@
+-- first import
+plain (7, "Plain's docstring.")
+nodoc ([2, 3], None)
+only_doc (None, 'Only a docstring.')
+not_doc ('not a docstring', None)
+bytes_first (1, None)
+with_inner (23, 'Has a nested function.', 'The inner one.')
+lam (12, None)
+gen ([0, 1, 4, 9], 'A generator.')
+coro 101 A coroutine.
+uses_globals 10
+Shape (9, 'A shape.', 'The area.', None)
+static attributes (('_area', 'extra', 'side'), ('inner_attr',), ())
+co_varnames ('x', 'y')
+co_names ('len', 'types', '__name__', 'COUNT')
+co_consts[0] Plain's docstring.
+CO_HAS_DOCSTRING (True, False, True)
+co_firstlineno (7, 73)
+signature ('(x)', '(self, k)')
+getsource ['def nodoc(x):', '    return [x, x + 1]']
+getdoc The area.
+FunctionType 75
+traceback boom 3 boom 4
+annotations ({'a': <class 'int'>, 'b': 'Shape', 'return': list[int]}, {'x': <class 'int'>, 'y': 'Shape'}, {'return': <class 'str'>})
+module annotations {'module_level': dict[str, int]}
+STRING format {'a': 'int', 'b': 'Shape', 'return': 'list[int]'}
+Typed STRING {'x': 'int', 'y': 'Shape'}
+first call by keyword 11
+first call by map [1, 4, 9]
+first call as a key [3, 2, 1]
+first calls of dunders (True, 1, 'Ctor(3)')
+first generator (10, [(0, 'a'), (1, 'b')])
+co_lines before a call [1, 2]
+then called 2
+traced first call 6 [('call', 0), ('line', 1), ('line', 2), ('return', 2)]
+monitored first call 4 ['first_by_monitoring']
+traced [('call', 0), ('line', 2), ('line', 3), ('return', 3)]
+-- reloaded
+plain (7, "Plain's docstring.")
+nodoc ([2, 3], None)
+only_doc (None, 'Only a docstring.')
+not_doc ('not a docstring', None)
+bytes_first (1, None)
+with_inner (23, 'Has a nested function.', 'The inner one.')
+lam (12, None)
+gen ([0, 1, 4, 9], 'A generator.')
+coro 101 A coroutine.
+uses_globals 10
+Shape (9, 'A shape.', 'The area.', None)
+static attributes (('_area', 'extra', 'side'), ('inner_attr',), ())
+co_varnames ('x', 'y')
+co_names ('len', 'types', '__name__', 'COUNT')
+co_consts[0] Plain's docstring.
+CO_HAS_DOCSTRING (True, False, True)
+co_firstlineno (7, 73)
+signature ('(x)', '(self, k)')
+getsource ['def nodoc(x):', '    return [x, x + 1]']
+getdoc The area.
+FunctionType 75
+traceback boom 3 boom 4
+annotations ({'a': <class 'int'>, 'b': 'Shape', 'return': list[int]}, {'x': <class 'int'>, 'y': 'Shape'}, {'return': <class 'str'>})
+module annotations {'module_level': dict[str, int]}
+STRING format {'a': 'int', 'b': 'Shape', 'return': 'list[int]'}
+Typed STRING {'x': 'int', 'y': 'Shape'}
+first call by keyword 11
+first call by map [1, 4, 9]
+first call as a key [3, 2, 1]
+first calls of dunders (True, 1, 'Ctor(3)')
+first generator (10, [(0, 'a'), (1, 'b')])
+co_lines before a call [1, 2]
+then called 2
+traced first call 6 [('call', 0), ('line', 1), ('line', 2), ('return', 2)]
+monitored first call 4 ['first_by_monitoring']
+traced [('call', 0), ('line', 2), ('line', 3), ('return', 3)]
+-- reloaded again
+plain (7, "Plain's docstring.")
+nodoc ([2, 3], None)
+only_doc (None, 'Only a docstring.')
+not_doc ('not a docstring', None)
+bytes_first (1, None)
+with_inner (23, 'Has a nested function.', 'The inner one.')
+lam (12, None)
+gen ([0, 1, 4, 9], 'A generator.')
+coro 101 A coroutine.
+uses_globals 10
+Shape (9, 'A shape.', 'The area.', None)
+static attributes (('_area', 'extra', 'side'), ('inner_attr',), ())
+co_varnames ('x', 'y')
+co_names ('len', 'types', '__name__', 'COUNT')
+co_consts[0] Plain's docstring.
+CO_HAS_DOCSTRING (True, False, True)
+co_firstlineno (7, 73)
+signature ('(x)', '(self, k)')
+getsource ['def nodoc(x):', '    return [x, x + 1]']
+getdoc The area.
+FunctionType 75
+traceback boom 3 boom 4
+annotations ({'a': <class 'int'>, 'b': 'Shape', 'return': list[int]}, {'x': <class 'int'>, 'y': 'Shape'}, {'return': <class 'str'>})
+module annotations {'module_level': dict[str, int]}
+STRING format {'a': 'int', 'b': 'Shape', 'return': 'list[int]'}
+Typed STRING {'x': 'int', 'y': 'Shape'}
+first call by keyword 11
+first call by map [1, 4, 9]
+first call as a key [3, 2, 1]
+first calls of dunders (True, 1, 'Ctor(3)')
+first generator (10, [(0, 'a'), (1, 'b')])
+co_lines before a call [1, 2]
+then called 2
+traced first call 6 [('call', 0), ('line', 1), ('line', 2), ('return', 2)]
+monitored first call 4 ['first_by_monitoring']
+traced [('call', 0), ('line', 2), ('line', 3), ('return', 3)]
+--- exit 0

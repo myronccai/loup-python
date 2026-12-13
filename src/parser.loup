@@ -3845,6 +3845,8 @@ pub func scopeVarsOf(fd: FuncDef, outer: list[set[string]]): (list[string], list
     }
     chain.push(fd.locals);
     let w = NameUses(chain);
+    let fdl = fd;
+    safe { fdl.ensureBody(); }
     w.stmts(fd.body);
     var cells: list[string] = [];
     for (n in fd.locals) {
@@ -3923,7 +3925,11 @@ pub class SelfStores {
     ## A statement of the class body itself: only its functions count.
     pub func classStmt(s: Stmt): void {
         match s {
-            Stmt.FuncDefS(fd, _, _) => { this.stmts(fd.body); },
+            Stmt.FuncDefS(fd, _, _) => {
+                let fdl = fd;
+                safe { fdl.ensureBody(); }
+                this.stmts(fd.body);
+            },
             Stmt.If(_, body, orelse, _) => {
                 this.classBody(body);
                 this.classBody(orelse);
@@ -4000,7 +4006,11 @@ pub class SelfStores {
                     }
                 }
             },
-            Stmt.FuncDefS(fd, _, _) => { this.stmts(fd.body); },
+            Stmt.FuncDefS(fd, _, _) => {
+                let fdl = fd;
+                safe { fdl.ensureBody(); }
+                this.stmts(fd.body);
+            },
             Stmt.YieldStmt(inner, _) => { this.stmt(inner); },
             _ => {},
         }
@@ -4128,6 +4138,8 @@ pub class AsyncChecker {
                 this.exprs(decorators, ctx, false);
                 this.params(fd.params, ctx);
                 let inner = if (fd.isAsync) { AC_ASYNC } else { AC_FUNC };
+                let fdl = fd;
+                safe { fdl.ensureBody(); }
                 this.stmts(fd.body, inner, fd.isAsync and fd.isGen);
             },
             Stmt.ClassDefS(cd, decorators, _) => {
@@ -4276,6 +4288,8 @@ pub class AsyncChecker {
                 # scope (an async one among them).
                 this.params(fd.params, ctx);
                 let inner = if (fd.isAsync) { AC_ASYNC } else { AC_FUNC };
+                let fdl = fd;
+                safe { fdl.ensureBody(); }
                 this.stmts(fd.body, inner, fd.isAsync and fd.isGen);
             },
             Expr.BinOp(_, l, r, _) => {

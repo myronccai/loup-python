@@ -369,13 +369,13 @@ safe func shaOf(c: ExtCall): Sha2Obj {
 safe func newHash(c: ExtCall, tabs: ShaTables, bits: int): Value {
     let r = c.rt;
     let fname = "sha" + str(bits);
-    if (c.extra.len() > 1) {
-        r.typeError(i"{$ fname $}() takes at most 1 positional argument ({$ c.extra.len() $} given)");
+    if (c.extraLen() > 1) {
+        r.typeError(i"{$ fname $}() takes at most 1 positional argument ({$ c.extraLen() $} given)");
     }
     var data = Value.VNone;
     var hasData = false;
-    if (c.extra.len() == 1) {
-        data = c.extra[0];
+    if (c.extraLen() == 1) {
+        data = c.extraAt(0);
         hasData = true;
     }
     if (c.has(0)) {
@@ -422,7 +422,7 @@ safe func addType(m: ExtModule, bits: int): void {
     let tt = t;
     tt.method("copy", ["*args", "**kwargs"], func(c: ExtCall): Value {
         # (A METH_METHOD function: its message gives no count.)
-        if (c.extra.len() > 0 or c.kwCount > 0) {
+        if (c.extraLen() > 0 or c.kwCount > 0) {
             let r = c.rt;
             r.typeError("copy() takes no arguments");
         }
@@ -448,10 +448,10 @@ safe func addType(m: ExtModule, bits: int): void {
         if (r.toList(c.extraKwargs()).len() > 0) {
             r.typeError(i"{$ tname $}.update() takes no keyword arguments");
         }
-        if (c.extra.len() != 1) {
-            r.typeError(i"{$ tname $}.update() takes exactly one argument ({$ c.extra.len() $} given)");
+        if (c.extraLen() != 1) {
+            r.typeError(i"{$ tname $}.update() takes exactly one argument ({$ c.extraLen() $} given)");
         }
-        let bytes = dataOf(c, c.extra[0]);
+        let bytes = dataOf(c, c.extraAt(0));
         let o = shaOf(c);
         o.update(bytes);
         return Value.VNone;

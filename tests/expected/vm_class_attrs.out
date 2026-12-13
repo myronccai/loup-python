@@ -1,0 +1,45 @@
+[1, 1, 1] True
+[2, 2, 2]
+AttributeError type object 'K' has no attribute 'size'
+[3, 3, 3]
+['a', 'a', 'c', 'a', 'c', 'a']
+['a', 'b', 'c', 'a', 'c', 'b']
+['a2', 'a2', 'c', 'a2', 'c', 'a2']
+none
+new New
+meta property class class count meta value meta method
+['class', 'class']
+['late property', 'late property']
+['class', 'class']
+['via getattribute', 'via getattribute']
+['class', 'class']
+['class', 'class'] missing other
+['class', 'class']
+['other meta', 'other meta'] OtherMeta
+['class', 'class']
+[Box, Box]
+['Box.__get__', 'Box.__get__']
+[Box, Box]
+['got from Holder', 'got from Holder']
+[7, 7] MyInt True
+3 Builtins
+[<Color.RED: 1>, <Color.GREEN: 2>, <Color.RED: 1>] 1 Color.GREEN Color.GREEN True
+Perm.R|W [<Perm.X: 1>, <Perm.X: 1>] True
+[2, <Num.TWO: 2>, [<Num.ONE: 1>, <Num.TWO: 2>]] [3, <Num.TWO: 2>, [<Num.ONE: 1>, <Num.TWO: 2>]]
+False True False dflt
+None Doc. False
+True True True False
+True member_descriptor False False
+True True False None
+True getset_descriptor True None
+True True True False
+True False False dflt
+KeyError 'nope'
+KeyError 'nope'
+['Leaf', 'Mid', 'Base', 'object']
+['Odd', 'object', 'OddBase'] ['OddChild', 'Odd', 'object', 'OddBase']
+TypeError Cannot create a consistent method resolution order (MRO) for bases X1, Both
+False True Made make.<locals>.Made 1
+False True True {'x': <class 'int'>, 'y': 'str', 'z': <class 'float'>}
+1 False 2
+--- exit 0

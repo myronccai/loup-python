@@ -43,4 +43,58 @@ john.doe at example.com a/b a\1c 12-34
 20230612 4 4294967295 1073741823 4
 True True False 97 233
 re.compile('(a+)(b)?', re.IGNORECASE) ('AA', 'b') re Pattern Match
+a*?b [(0, 4)] True - [()]
+a+? [(0, 1), (1, 2), (2, 3)] True --- [(), (), ()]
+<.*?> [(0, 3), (3, 6)] True -- [(), ()]
+a{2,3}? [(0, 2), (2, 4)] False -- [(), ()]
+a{2,}?b [(0, 4)] True - [()]
+x??y [(0, 2)] True - [()]
+[ab]{1,2}?c [(0, 3)] True - [()]
+\d*?$ [(0, 3), (3, 3)] True -- [(), ()]
+(?i:A+?) [(0, 1), (1, 2), (2, 3)] True --- [(), (), ()]
+.*?x [(3, 4)] False ab
+- [()]
+(?s).*?x [(0, 4)] True - [()]
+\w+?\b [(0, 2), (3, 5)] False - - [(), ()]
+a{0}? [(0, 0), (1, 1)] False -a- [(), ()]
+(a*?)(a*) [(0, 3), (3, 3)] True -- [('', 'aaa'), ('', '')]
+(?:a+?)+?b [(0, 3)] True - [()]
+(?i:[ab]*\s??){,2} [(0, 7), (7, 7), (7, 9), (9, 9)] True ---- [(), (), (), ()]
+(a|)*?b [(0, 3)] True - [('a',)]
+(a?){2,3}b [(0, 2)] True - [('',)]
+(?:x*)*y [(0, 3)] True - [()]
+(?:x?){3} [(0, 2), (2, 2)] True -- [(), ()]
+(?:a|b?){1,3}c [(0, 3)] True - [()]
+\s*\w+\s* [(0, 5), (5, 8)] False -- [(), ()]
+[^,]*,? [(0, 2), (2, 3), (3, 4), (4, 4)] False ---- [(), (), (), ()]
+é+?\d{2,4} [(0, 6)] False -5 [()]
+(?:ab)*?c [(0, 5)] True - [()]
+a{3,5} [(0, 5)] False -aa [()]
+a{3,5}? [(0, 3), (3, 6)] False --a [(), ()]
+split '\\s+' ['alpha', 'beta', 'gamma', 'delta', ''] ['alpha', 'beta\tgamma \n delta   '] ['alpha', 'beta', 'gamma \n delta   '] ['alpha', 'beta', 'gamma', 'delta', '']
+split '(\\s+)' ['a', ' ', 'b', '  ', 'c'] ['a', ' ', 'b  c'] ['a', ' ', 'b', '  ', 'c'] ['a', ' ', 'b', '  ', 'c']
+split '(\\s)|(,)' ['a', None, ',', 'b', ' ', None, 'c'] ['a', None, ',', 'b c'] ['a', None, ',', 'b', ' ', None, 'c'] ['a', None, ',', 'b', ' ', None, 'c']
+split 'x*' ['', 'a', '', 'b', '', 'c', ''] ['', 'axbxxc'] ['', 'a', 'bxxc'] ['', 'a', '', 'b', '', 'c', '']
+split '\\b' ['', 'a', ' ', 'b', ''] ['', 'a b'] ['', 'a', ' b'] ['', 'a', ' ', 'b', '']
+split '' ['', 'a', 'b', 'c', ''] ['', 'abc'] ['', 'a', 'bc'] ['', 'a', 'b', 'c', '']
+split '(?=b)' ['a', 'ba', 'b'] ['a', 'bab'] ['a', 'ba', 'b'] ['a', 'ba', 'b']
+split '(a)(b)?' ['', 'a', 'b', '', 'a', None, 'c', 'a', None, 'd'] ['', 'a', 'b', 'acad'] ['', 'a', 'b', '', 'a', None, 'cad'] ['', 'a', 'b', '', 'a', None, 'c', 'a', None, 'd']
+split 'z' ['abc'] ['abc'] ['abc'] ['abc']
+split 'a' [''] [''] [''] ['']
+split '' ['', ''] ['', ''] ['', ''] ['', '']
+split '^' ['', 'a\nb\nc'] ['', 'a\nb\nc'] ['', 'a\nb\nc'] ['', 'a\nb\nc']
+split '(?m)^' ['', 'a\n', 'b\n', 'c'] ['', 'a\nb\nc'] ['', 'a\n', 'b\nc'] ['', 'a\n', 'b\n', 'c']
+split 'é|ü' ['a', 'b', 'c', ''] ['a', 'bücé'] ['a', 'b', 'cé'] ['a', 'b', 'c', '']
+split '(\\W+)' ['Words', ', ', 'words', ', ', 'words', '.', ''] ['Words', ', ', 'words, words.'] ['Words', ', ', 'words', ', ', 'words.'] ['Words', ', ', 'words', ', ', 'words', '.', '']
+split '[0-9]' ['a', 'b', '', 'c', '', '', ''] ['a', 'b22c333'] ['a', 'b', '2c333'] ['a', 'b', '', 'c', '', '', '']
+split module ['Words', 'words, words.'] ['0', '3', '9']
+split subclass ['a', 'b', 'c'] str
+split bytes [b'a', b'b', b'c'] [b'a', b'-', b'b']
+split maxsplit ['a-b-c'] ['a', 'b-c'] ['a', 'b-c'] ['a', 'b', 'c']
+split TypeError 'NoneType' object cannot be interpreted as an integer
+split TypeError 'float' object cannot be interpreted as an integer
+split TypeError 'str' object cannot be interpreted as an integer
+split TypeError cannot use a string pattern on a bytes-like object
+split TypeError expected string or bytes-like object, got 'int'
+split whole True True
 --- exit 0

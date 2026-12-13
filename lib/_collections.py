@@ -4,7 +4,13 @@
     loup-python's and CPython's) takes from here.
 """
 
+import _loup
+
 __all__ = ["deque", "defaultdict"]
+
+# collections.namedtuple's field descriptors (CPython's _tuplegetter type),
+# made by the runtime, which reads them in place.
+_tuplegetter = _loup.tuplegetter
 
 
 def _dict_body_repr(mapping: object) -> str:

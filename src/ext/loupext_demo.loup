@@ -55,8 +55,10 @@ pub safe func register(m: ExtModule): void {
     });
     mm.function("join", ["*parts", "sep=' '"], func(c: ExtCall): Value {
         var out: list[string] = [];
-        for (p in c.extra) {
-            out.push(c.toStr(p, "'parts' item"));
+        var i = 0;
+        while (i < c.extraLen()) {
+            out.push(c.toStr(c.extraAt(i), "'parts' item"));
+            i += 1;
         }
         return Value.VStr(s_ = out.join(c.strArg(0)));
     });

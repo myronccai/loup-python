@@ -1,0 +1,22 @@
+True False True True False False False [Num(0), Num(1), Num(2)]
+2 True False True a True Num(2)
+('eq', 0) 10
+ValueError __len__() should return >= 0
+TypeError Odd.__bool__() must return a bool, not str
+True
+KeyError 'in __eq__'
+AttributeError 'Raises' object has no attribute 'missing'
+[6, 2, 4] [103, 101, 102] [6, 2, 4] [6, 2, 4]
+[[3, -3], [1, -1], [2, -2]] [15, 5, 10] [4, 2, 3] [-3, -1, -2]
+[3, 2] [1, 'a'] ['3', '1', '2'] [Num(3), Num(1), Num(2)]
+[3, 2, 1] [1, 2, 3] 1 1
+['A', 'b', 'c'] [True, False] ['Num(1)']
+ValueError map() argument 2 is shorter than argument 1
+ZeroDivisionError division by zero
+[1, 2, -3] [[6, 6], [2, 2], [4, 4]]
+[3, 2, 1, 0] 10 [10, 20] True False [0, 1, 4] True
+compare_here
+RuntimeError deep ['<module>', 'sort_them', '__lt__']
+[('call', '__eq__'), ('return', '__eq__'), ('call', '__len__'), ('return', '__len__'), ('call', 'double'), ('return', 'double')]
+RecursionError
+--- exit 0

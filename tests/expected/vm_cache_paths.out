@@ -1,0 +1,50 @@
+nested [0, 0, (1, 0), 1, -1, (2, 0), (2, 1), 2, -2, (3, 0), (3, 1), (3, 2), 3, -3]
+restart [10, 7, 0, 1, 2, 10, 7, 1, 2, 10, 7, 2]
+calls [[0, 1], [], [1, 2], [10], [2, 3], [10, 11]]
+early returns [-1, 2, 2, -1, 2, 2, -1, 2, 2, 2, 2, 2]
+re-entered [0, 1, 'a', 0, 1, 'a', 0, 1, 'a'] (2, 2, 'b', 'b', None)
+mutating ([1, 2, 3, 11, 12, 1, 3, 5], [1, 2, 3, 11, 12], [4, 5, 6])
+steps [[-4, -3, -2, -1, 0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5, 6], [-4, -2, 0, 2, 4], [0, 2, 4, 6, 8, 10, 12], [-4, -1, 2], [0, 3, 6, 9, 12, 15, 18], [4, 3, 2, 1, 0, -1, -2, -3, -4], [0, -1, -2, -3, -4, -5, -6], [4, 2, 0, -2, -4], [0, -2, -4, -6, -8, -10, -12], [4, -1], [0, -5, -10, -15, -20, -25, -30], -2, -1, 0, -2, -1, 0, 4]
+generators [0, 0, 0, 1, 10, 0, 1, 10, 2, 20, []]
+exceptions ['0', (1, 0), '1', (2, 0), (2, 1), '2', (3, 0), (3, 1), (3, 2), 'left at 1', 0, 1, 2]
+comprehensions ([0, 0, 0, 0, 0, 1, 2, 3, 0, 2, 4, 6], [[], [0], [0, 1], [0, 1, 2]], {0: [], 1: [0], 2: [0, 1]}, 45)
+continue [0, 0, -1, 2, -2, -3, 4, -4]
+rebound [0, 100, 200, 1, 2, 3]
+rebinding [1, 2, 3, "name 'G' is not defined", 4, 5, "name 'G' is not defined", 6, 7, 8, 9, "name 'G' is not defined", 10, "name 'G' is not defined", 11, 12, "name 'G' is not defined", 13]
+module level 20 [20, None, 21, None, "name 'G' is not defined"]
+builtin shadowed True -1 2
+other globals other 22 other 22
+other changed changed 22
+exec store exec 22
+exec here exec here
+global counter [1, 2, 3, 4, 5] 5
+stores while reading 213 100
+class body class exec here
+methods ['Base.m', 'patched Base.m', 'Mid.m', 'patched Base.m', "'Leaf' object has no attribute 'm'", 'Base.m again', 'instance m', 'Base.m again', 'Base.m again', 'Other.m', 'Base.m again', 'Other.m', 'Base.m again', 'Other.m', 'Base.m again', 'Other.m', 'Base.m again', 'from a property', 'static', 'class Leaf', 'setattr Mid.m', ['Leaf.n', 'Base.n', 'Leaf.n']]
+metaclass ['WithMeta.m', 'WithMeta patched', 'WithMeta patched']
+rebind [[('base', 0), ('base', 1)], [('kid', 0), ('kid', 1)], [('base', 0), ('base', 1)], [('base2', 0), ('base2', 1)], [('lambda', 0), ('lambda', 1)]]
+bases [[('lambda', 0)], [('other', 0)], [('lambda', 0)]]
+object init [False, False, 'set', 'set', False, False]
+keywords [(0, 1), (1, 2), (0, 1, 20), (0, 10, 5), (1, 2, 20), (1, 10, 5)]
+two classes ['P', 'Q', 'P', 'Q']
+callable init [('R', 1), 'TypeError']
+class changes [[1, 1], [2, 2], [3, 3], [2, 2], ['own', 'own'], [2, 2], [4, 4], ('base', (1, 2), None)]
+dict object [[4], ['through __dict__', 'through __dict__'], [4, 4]]
+becomes property [10, 10, 'prop', 'prop', 11, 11]
+function attr ['method', 5, 'method', 5, 'method', 5, 'method', True, 'now a method']
+descriptors [('desc', True), 'data', ('desc', True), 'data', 'own d', 'data']
+class valued ['PlainHeld', 'int', 'PlainHeld', 'int']
+getattr hooks [1, 'missing y', 'always x', 1, 'missing y', 'always x']
+class assign ['A', 'A', 'B', 'B']
+two classes ['A', 'B', 'A', 'B']
+builtin subclasses ['list tag', 'int tag', 3, 'class b', 'list tag', 'int tag', 3, 'class b', 1]
+special names ['The doc.', '__main__', 'Doc', 'getattr __qualname__', 'getattr __name__', 'The doc.', '__main__', 'Doc', 'getattr __qualname__', 'getattr __name__']
+class attr missing [1, 'AttributeError']
+module level ['module', 'module', 'changed']
+getattr added [[('AttributeError', 'from the getter'), ('AttributeError', 'from the getter')], ['getattr missing', 'getattr missing'], [('AttributeError', 'from the getter'), ('AttributeError', 'from the getter')], ['base getattr missing', 'base getattr missing'], [('AttributeError', 'from the getter'), ('AttributeError', 'from the getter')], ['v', 'v']]
+replaced ['first', 'first', 'second', 'plain', '<__', ('AttributeError', "property of 'replaced.<locals>.R' object has no getter")]
+slots and props [('AttributeError', "'slots_and_props.<locals>.S' object has no attribute 'v'"), (1, 2, ('x prop', 2)), (1, 2, ('x prop', 2))]
+instance dict ['prop wins', 'prop wins']
+two classes ['A prop', 'B attr', 'C class attr', 'A prop', 'B attr', 'C class attr']
+inherited ['v', 'over', 'v', 'over', 'base changed', 'over']
+--- exit 0

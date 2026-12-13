@@ -1,0 +1,27 @@
+[0, 1, 4, 0, 1, 4, 0, 1, 4] [0, 1, 2] CacheInfo(hits=6, misses=3, maxsize=None, currsize=3)
+4 4 CacheInfo(hits=1, misses=1, maxsize=None, currsize=1)
+11 CacheInfo(hits=15, misses=11, maxsize=None, currsize=11)
+['a', 'b', 'c', 'd', 'b', 1, 'c', 2, 'a'] CacheInfo(hits=5, misses=9, maxsize=3, currsize=3)
+A -1 -2 CacheInfo(hits=8, misses=9, maxsize=3, currsize=3)
+int float bool int CacheInfo(hits=1, misses=3, maxsize=None, currsize=3)
+6 6 CacheInfo(hits=0, misses=2, maxsize=0, currsize=0)
+True [2] [1] CacheInfo(hits=1, misses=3, maxsize=1, currsize=1)
+ValueError -1
+ValueError -1
+5 5 ['fails', 'fails', 'fails'] CacheInfo(hits=1, misses=3, maxsize=128, currsize=1)
+280571172992510140037611932413038677189525 CacheInfo(hits=198, misses=201, maxsize=None, currsize=201)
+fib fib {'maxsize': None, 'typed': False}
+(True, 1) (True, 1) 1
+(1, 20, 30) (1, 2, 30) (1, 2, 3) (1, 20, 30) (1, 2, 3) (1, 2, 30) (1, 2, 3) (1, 2, 3)
+9 [1, 2, 3] X (3, 2)
+Point(1, 2) Point(3, 4) 15 [0, 1, 2]
+True (1, 2) {}
+(1, 20, 3) (1, 20, 9) (1, 5, 30) (1, 2, 4)
+(1, 2, 30) ('loud', (1, 2, 30))
+TypeError three() takes from 1 to 3 positional arguments but 4 were given
+TypeError three() missing 1 required positional argument: 'a'
+TypeError Point.__init__() missing 1 required positional argument: 'y'
+TypeError object of type 'int' has no len()
+(1, 5, 30) set
+100
+--- exit 0

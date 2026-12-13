@@ -1,0 +1,41 @@
+(1, 2, 3) ['lt', 'le', 'and', 'range', 'ne', 'pos', 'pos2', 'many', 't', True, True]
+(3, 2, 1) ['range', 'ne', 'pos', 'pos2', 'many', 'f', False, False]
+(2, 2, 2) ['le', 'range', 'eq', 'pos', 'pos2', 'many', 'f', False, True]
+(0, 5, 5) ['le', 'range', 'pos', 'pos2', 'many', 'f', False, True]
+(-1, 0, 1) ['lt', 'le', 'and', 'range', 'ne', 'many', 't', True, True]
+(1, 20, 3) ['ne', 'peak', 'pos', 'pos2', 'many', 'f', False, False]
+(True, 2, 3) ['lt', 'le', 'and', 'range', 'ne', 'pos', 'pos2', 'many', 't', True, True]
+(1, 2.5, 3) ['lt', 'le', 'and', 'range', 'ne', 'pos', 'pos2', 'many', 't', True, True]
+(1180591620717411303424, 2361183241434822606848, 4722366482869645213696) ['lt', 'le', 'and', 'ne', 'pos', 'pos2', 'many', 't', True, False]
+(1.5, 2, 2.5) ['lt', 'le', 'and', 'range', 'ne', 'pos', 'pos2', 'many', 't', True, True]
+TypeError '<' not supported between instances of 'int' and 'NoneType'
+TypeError '<' not supported between instances of 'int' and 'str'
+TypeError '<=' not supported between instances of 'int' and 'str'
+['a', 'b', 'c', 'd']
+True ['a', 'b', 'c']
+R chain true
+['lt', 'bool', 'lt', 'bool']
+R le chain
+['le']
+True '' ['le', 'le']
+gt
+walrus 5
+walrus and 3
+while 3
+[0, 2, 4, 6, 8]
+[0, 1, 1, 0, 0]
+True True True True
+in chain
+True False
+True True True True True True True True
+True True True
+big pos
+big pos2
+float in range
+bool vs int
+kinds [[True, True, False, True, False, True, False], [False, True], [True, False, True, False, False], [True, True, True, True, False], [True, True, True, True], [True, True], [True, True, False, False], [False, False, True, True]]
+custom eq [True, True, True, True, True, True, [('no', 3), ('no', 3), ('yes', 3), ('no', 's'), ('yes', 's'), ('EqInt', 4), ('yes', 1), ('no', 1)]]
+identity and nan [True, True, True, False]
+mutated [False, [1], True]
+loops [6, 196]
+--- exit 0

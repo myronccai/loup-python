@@ -40,6 +40,18 @@ const OPC_SETMARK: int = 10;
 const OPC_CHECKMARK: int = 11;
 const OPC_GROUPEXISTS: int = 12;
 const OPC_FAIL: int = 13;
+## A greedy repeat of one character item (CPython's REPEAT_ONE): a = the
+## least count, b = the most (-1 for no limit); the item's own CHAR, ANY or
+## CLASS instruction follows, and the rest of the program after that. The
+## VM takes as many as it can and pushes one backtrack entry that gives
+## them back one at a time, where a SPLIT loop pushes one per character.
+const OPC_REPONE: int = 14;
+## The lazy kind (CPython's MIN_REPEAT_ONE): takes the least count, and
+## its backtrack entry takes one more item at a time.
+const OPC_REPONEL: int = 15;
+## A lazy OPC_REPONE backtrack entry's kind is below this (the greedy
+## one's is the continuation's pc, negated, above it).
+const RX_LAZY: int = 1099511627776;
 
 # Assertion kinds.
 const AS_BOS: int = 0;
@@ -1391,6 +1403,11 @@ class RxCompiler {
     }
 
     modifier func genRepeat(body: RxNode, lo: int, hi: int, greedy: bool, flags: int): void {
+        if (rxSingleChar(body)) {
+            this.emit(if (greedy) { OPC_REPONE } else { OPC_REPONEL }, lo, hi);
+            this.genNode(body, flags);
+            return;
+        }
         var k = 0;
         while (k < lo) {
             this.genNode(body, flags);
@@ -1401,10 +1418,27 @@ class RxCompiler {
             return;
         }
         var splits: list[int] = [];
+        # Like CPython (and genStar): past the least count, an iteration
+        # that consumed nothing ends a greedy repeat keeping its captures,
+        # and fails a lazy one. Each optional iteration of a body that can
+        # match empty marks where it started, then checks it moved.
+        let nullable = rxNullable(body);
+        var checks: list[int] = [];
+        var checkRegs: list[int] = [];
         k = lo;
         while (k < hi) {
             splits.push(this.emit(OPC_SPLIT, 0, 0));
+            var reg = -1;
+            if (nullable) {
+                reg = this.nregs;
+                this.nregs += 1;
+                this.emit(OPC_SETMARK, reg, 0);
+            }
             this.genNode(body, flags);
+            if (nullable) {
+                checks.push(this.emit(OPC_CHECKMARK, reg, -1));
+                checkRegs.push(reg);
+            }
             k += 1;
         }
         let exit = this.here();
@@ -1415,6 +1449,24 @@ class RxCompiler {
                 this.patch(s, exit, s + 1);
             }
         }
+        if (greedy) {
+            var j = 0;
+            while (j < checks.len()) {
+                this.patch(checks[j], checkRegs[j], exit);
+                j += 1;
+            }
+        }
+    }
+}
+
+## Whether a node matches exactly one character with one CHAR, ANY or
+## CLASS instruction (OPC_REPONE's item).
+func rxSingleChar(n: RxNode): bool {
+    match n {
+        RxNode.Lit(_) => { return true; },
+        RxNode.AnyCh => { return true; },
+        RxNode.Cls(_) => { return true; },
+        _ => { return false; },
     }
 }
 
@@ -1517,7 +1569,9 @@ pub class RxSubject {
 ## Runs a compiled program over a subject.
 pub class RxVM {
     pub let prog: RxProg;
-    pub let subj: RxSubject;
+    ## The text matched: the running thread's (useSubject), as the VM is
+    ## kept with its program and serves every thread.
+    pub var subj: RxSubject;
     ## Group spans (start, end per group, group 0 first), then the number of
     ## the group that closed last (-1 for none).
     pub var caps: list[int] = [];
@@ -1529,22 +1583,46 @@ pub class RxVM {
         this.subj = subj;
     }
 
+    pub modifier func useSubject(s: RxSubject): void {
+        this.subj = s;
+    }
+
+    ## Clears the spans and marks for a new match, in the lists the last one
+    ## used when they have the size (exec runs once per match: re.sub of a
+    ## few thousand characters makes a thousand of them).
     modifier func reset(): void {
-        var c: list[int] = [];
+        let ncaps = (this.prog.ngroups + 1) * 2 + 1;
         var k = 0;
-        while (k < (this.prog.ngroups + 1) * 2 + 1) {
-            c.push(-1);
-            k += 1;
+        if (this.caps.len() == ncaps) {
+            while (k < ncaps) {
+                this.caps[k] = -1;
+                k += 1;
+            }
+        } else {
+            var c: list[int] = [];
+            while (k < ncaps) {
+                c.push(-1);
+                k += 1;
+            }
+            this.caps = c;
         }
-        this.caps = c;
-        var r: list[int] = [];
         k = 0;
-        while (k < this.prog.nregs) {
-            r.push(-1);
-            k += 1;
+        if (this.regs.len() == this.prog.nregs) {
+            while (k < this.prog.nregs) {
+                this.regs[k] = -1;
+                k += 1;
+            }
+        } else {
+            var r: list[int] = [];
+            while (k < this.prog.nregs) {
+                r.push(-1);
+                k += 1;
+            }
+            this.regs = r;
         }
-        this.regs = r;
-        this.stack = [];
+        if (this.stack.len() > 0) {
+            this.stack = [];
+        }
     }
 
     func isWordAt(i: int, end: int, ascii: bool): bool {
@@ -1619,6 +1697,38 @@ pub class RxVM {
                         pc += 1;
                         ok = true;
                     }
+                }
+            } else if (op == OPC_REPONE) {
+                let most = this.prog.code[pc * 3 + 2];
+                let lim = if (most >= 0 and pos + most < end) { pos + most } else { end };
+                var p = pos;
+                while (p < lim and this.canStart(pc + 1, p)) {
+                    p += 1;
+                }
+                let low = pos + a;
+                if (p >= low) {
+                    if (p > low) {
+                        # The continuation's pc, as a negative kind.
+                        this.push3(0 - (pc + 3), low, p);
+                    }
+                    pos = p;
+                    pc += 2;
+                    ok = true;
+                }
+            } else if (op == OPC_REPONEL) {
+                let most = this.prog.code[pc * 3 + 2];
+                let low = pos + a;
+                var p = pos;
+                while (p < low and p < end and this.canStart(pc + 1, p)) {
+                    p += 1;
+                }
+                if (p == low) {
+                    if (most < 0 or a < most) {
+                        this.push3(0 - RX_LAZY - pc - 1, pos, p);
+                    }
+                    pos = p;
+                    pc += 2;
+                    ok = true;
                 }
             } else if (op == OPC_ANY) {
                 if (pos < end and (a == 1 or this.subj.codes[pos] != 10)) {
@@ -1744,6 +1854,36 @@ pub class RxVM {
                         resumed = true;
                         break;
                     }
+                    if (kind <= 0 - RX_LAZY) {
+                        # OPC_REPONEL takes one more character (va is where
+                        # the repeat started, vb where the last try ended),
+                        # or this entry is spent.
+                        let ipc = 0 - kind - RX_LAZY - 1;
+                        let most = this.prog.code[ipc * 3 + 2];
+                        if ((most < 0 or vb - va < most) and vb < end and this.canStart(ipc + 1, vb)) {
+                            let np = vb + 1;
+                            if (most < 0 or np - va < most) {
+                                this.push3(kind, va, np);
+                            }
+                            pc = ipc + 2;
+                            pos = np;
+                            resumed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (kind < 0) {
+                        # OPC_REPONE gives back one character (va is the
+                        # least end, vb the last tried).
+                        let np = vb - 1;
+                        if (np > va) {
+                            this.push3(kind, va, np);
+                        }
+                        pc = 0 - kind - 1;
+                        pos = np;
+                        resumed = true;
+                        break;
+                    }
                     if (kind == 1) {
                         this.caps[va] = vb;
                     } else {
@@ -1770,6 +1910,10 @@ pub class RxVM {
             }
             if (op == OPC_CHAR or op == OPC_CLASS or op == OPC_ANY) {
                 return pc;
+            }
+            # (A repeat of at least one: its item starts every match.)
+            if ((op == OPC_REPONE or op == OPC_REPONEL) and this.prog.code[pc * 3 + 1] >= 1) {
+                return pc + 1;
             }
             return -1;
         }

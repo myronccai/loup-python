@@ -1,0 +1,34 @@
+1 2 dflt 3 1
+{'a': 1, 'b': 2, 'f': 6} 5 gone {'a': 1, 'b': 2, 'f': 6} [('set', 'b'), ('get', 'a'), ('get()', 'b'), ('get()', 'zz'), ('del', 'c'), ('update',)]
+missing KeyError: 'missing'
+del missing KeyError: 'missing'
+pop missing KeyError: 'missing'
+too many TypeError: LogDict.get() takes from 2 to 3 positional arguments but 4 were given
+LogDict True 3 ['a', 'b', 'f']
+[1, 20, 4, 3] ('popped', 3) ('popped', 1) 20 [4] 102 None
+pop empty IndexError: pop from empty list
+index IndexError: list index out of range
+{'x': ('mid', ('top', 1))} {'y': ('mid', ('below', 2))}
+1 None
+['c', 'a', 'b'] OD
+{'q': [1]} [] ['missing', 'q']
+[('a', 4), ('b', 1), ('c', 1)]
+{'k': 8}
+added MySet({1}) <AB> MyStr
+{'a': 1, 'b': ('patched', 2), 'c': 3}
+UsesMixin.__init__
+Mixin.__init__
+Mixin.__init__
+True UsesMixin True
+static init 0
+{'a': 1, 'b': 2} {} [1] LogDict {'q': 2}
+set keywords TypeError: set() takes no keyword arguments
+object init args TypeError: object.__init__() takes exactly one argument (the instance to initialize)
+object init kw TypeError: object.__init__() takes exactly one argument (the instance to initialize)
+none
+Base2 init
+none
+('m', 'extra') 5 5
+1
+{'x': 1, 'y': 2} 1 2 2
+--- exit 0

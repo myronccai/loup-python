@@ -1,0 +1,11 @@
+20 30 1 1 true? kay kay 40 [20, 2] float true? 3 10
+IndexError list index out of range IndexError list index out of range IndexError tuple index out of range IndexError tuple index out of range KeyError 7 KeyError 'nope'
+20 b c 20 30 10
+IndexError cannot fit 'int' into an index-sized integer IndexError cannot fit 'int' into an index-sized integer TypeError list indices must be integers or slices, not str TypeError list indices must be integers or slices, not float IndexError string index out of range TypeError 'int' object is not subscriptable
+float key bool key user key int subclass key x y
+1 ('missing', 'zz') ('OwnGet', 0) ('OwnTuple', 0) ('OwnGet', 0) 0 10 ('missing', 0)
+UnboundLocalError cannot access local variable 'later' where it is not associated with a value
+7 5 9 [100, 8]
+45 6 30 2
+[1, 2, 3, 4, 5] 3
+--- exit 0

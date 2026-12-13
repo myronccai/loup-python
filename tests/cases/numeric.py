@@ -27,3 +27,32 @@ print(-m, abs(m), m * -1, m // -1, m % -1, -(m + 1), int(1e19), int(-9.3e18), ro
 print(int("9223372036854775808"), int("-9223372036854775809"), float(2 ** 63), (2 ** 63 - 1) * 2, m << 1, m >> 1, (2 ** 62) << 1, 3 ** 40, (-3) ** 41, hash(-1), hash(m))
 print(math.floor(1e19), math.ceil(-1e19), math.trunc(9.3e18), int(9.2e18), 9223372036854775807 + 9223372036854775807, sum([2 ** 62] * 4), max(m, -m))
 print([hash(v) for v in [2 ** 61 - 1, 2 ** 61, -2 ** 63, 2 ** 70, 0.5, -1.5, 1e300, math.inf]], hash((1, 2)), hash((1, (2.5, -1))), hash(()))
+# Left shifts at the edge of 64 bits (an int result shifts back to the
+# value) and big ones (limbs times 2**30 up to 600 bits, then a power).
+sh = []
+for a in [1, -1, 3, -3, 2 ** 31 - 1, -2 ** 32, 2 ** 62 - 1, -2 ** 62, 2 ** 63 - 1, -2 ** 63, 10 ** 30, -(7 ** 40)]:
+    for b in [0, 1, 29, 30, 31, 60, 61, 62, 63, 64, 65, 90, 300, 599, 600, 601, 1500]:
+        v = a << b
+        sh.append((v == a * 2 ** b, v >> b == a, type(v).__name__, v % 1000003))
+print(len(sh), all(x[0] and x[1] for x in sh), sum(x[3] for x in sh) % 1000003, 1 << 62, -1 << 63, 1 << 63, 5 << 61, 0 << 1000)
+for e in ("1 << -1", "(1 << 70) << -1", "0 << (1 << 70)", "1 << (1 << 70)", "(1 << 70) << (1 << 70)"):
+    try:
+        print(e, eval(e))
+    except Exception as x:
+        print(e, type(x).__name__, x)
+
+# Constant expressions the compiler folds, and the ones it leaves to run
+# time (a big int, a float, an error).
+def consts():
+    return (1 << 10, 60 * 60, 2 ** 32, 2 ** 62, 2 ** 63, 2 ** 64, 3 ** 39, 3 ** 40, (-3) ** 39, (-2) ** 63, 2 ** -1, 0 ** 0,
+            (-1) ** 63, 1 << 62, 1 << 63, -1 << 63, 1 << 64, 7 >> 1, -7 >> 1, -7 >> 100, 0xff & 0x0f, 0xf0 | 0x0f, 0xff ^ 0x0f,
+            3037000499 * 3037000499, 2147483648 * 2147483648, 9223372036854775807 + 1, -9223372036854775807 - 2,
+            -(1 << 10), ~(1 << 4), +(2 * 3), -(-9223372036854775807 - 1), 'ab' + 'cd', 'a' + 'b' + 'c', 7 // 2, 10 / 4, 1.5 * 2)
+
+
+print(consts(), len('y' * 100 + 'w' * 4000), len('v' * 4000 + 'u' * 97))
+for e in ("1 << -1", "1 // 0", "2 ** -1", "'a' + 1", "1 + 'a'", "(1 << 40) * (1 << 40)", "-(1 << 63)"):
+    try:
+        print(e, eval(e))
+    except Exception as x:
+        print(e, type(x).__name__, x)

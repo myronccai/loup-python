@@ -19,7 +19,7 @@
 
 from values import (CodeObj);
 from monitor import (monJumps);
-from compiler import (SK_ITER, SK_EXCEPT, SK_EXC_PENDING, SK_STAR, SK_TEMP);
+from compiler import (SK_ITER, SK_EXCEPT, SK_EXC_PENDING, SK_STAR, SK_TEMP, SK_NULL);
 
 ## What a jump does: the ops index the frame goes to and the kinds of the
 ## stack entries it pops (top first); or the ValueError's message.
@@ -110,10 +110,15 @@ pub func jumpFirstLineNotBefore(starts: list[int], line: int): int {
     return result;
 }
 
-## Whether stack entries of kinds a and b can stand for each other (an
-## exception is one whether or not its handler has taken it up yet).
+## Whether a stack entry of kind a can stand for one of kind b (an
+## exception is one whether or not its handler has taken it up yet;
+## anything can stand for a method call's place, which stands for nothing
+## else: CPython's compatible_kind).
 func jumpKindsMatch(a: int, b: int): bool {
     if (a == b) {
+        return true;
+    }
+    if (b == SK_NULL) {
         return true;
     }
     return (a == SK_EXCEPT or a == SK_EXC_PENDING) and (b == SK_EXCEPT or b == SK_EXC_PENDING);
@@ -181,7 +186,7 @@ pub safe func jumpPlan(code: CodeObj, stacks: list[list[int]], at: int, newLine:
                 # once in loup-python's code, amid another expression)
                 var temps = 0;
                 for (kd in target) {
-                    if (kd == SK_TEMP) {
+                    if (kd == SK_TEMP or kd == SK_NULL) {
                         temps += 1;
                     }
                 }

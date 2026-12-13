@@ -403,6 +403,28 @@ pub func bigDivTrunc(a: BigInt, b: BigInt): BigInt {
     return bigNorm(a.sign * b.sign, qm);
 }
 
+## a * 2**e, for e >= 0 (a left shift). Up to a few hundred bits the
+## limbs are multiplied by 2**30 at a time, which makes one list per 30
+## bits; past that bigPow's squarings make fewer.
+pub func bigShl(a: BigInt, e: int): BigInt {
+    if (a.sign == 0) {
+        return BigInt(0, []);
+    }
+    if (e > 600) {
+        return bigMul(a, bigPow(bigFromInt(2), e));
+    }
+    var limbs = mulSmall(a.limbs, 1);
+    var k = e;
+    while (k >= 30) {
+        limbs = mulSmall(limbs, 1 << 30);
+        k -= 30;
+    }
+    if (k > 0) {
+        limbs = mulSmall(limbs, 1 << k);
+    }
+    return bigNorm(a.sign, limbs);
+}
+
 pub func bigPow(base: BigInt, exp: int): BigInt {
     var result = bigFromInt(1);
     var b = base;
@@ -568,7 +590,39 @@ pub func bigToBase(a: BigInt, base: int): string {
 }
 
 ## Splits a finite float f > 0 into (m, e) with f == m * 2^e exactly and m < 2^53.
+## The IEEE 754 binary64 bit pattern of x, as a signed 64-bit integer.
+@unsafe("a float's bit pattern, read for its mantissa and exponent")
+func floatRawBits(x: float): int {
+    return reinterpret[float, int](x);
+}
+
+## (m, e) with |f| == m * 2^e and 2^52 <= m < 2^53, for f finite and not
+## zero, read from its bit pattern (a subnormal's mantissa shifted up).
 pub func floatParts(f: float): (int, int) {
+    let bits = floatRawBits(f) & 0x7fffffffffffffff;
+    let field = bits >> 52;
+    if (bits == 0 or field == 0x7ff) {
+        let slow = floatPartsSlow(f);
+        return slow;
+    }
+    var m = bits & 0xfffffffffffff;
+    var e = 0;
+    if (field == 0) {
+        e = -1074;
+        while (m < 4503599627370496) {
+            m = m << 1;
+            e -= 1;
+        }
+    } else {
+        m = m | 4503599627370496;
+        e = field - 1075;
+    }
+    return (m, e);
+}
+
+## floatParts by halving or doubling (what it was; kept for zero,
+## infinity and nan, which callers do not pass).
+pub func floatPartsSlow(f: float): (int, int) {
     let two53 = 9007199254740992.0;
     let two52 = 4503599627370496.0;
     let two64 = 18446744073709551616.0;

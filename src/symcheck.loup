@@ -714,6 +714,8 @@ pub class SymCheck {
                 Param.P(name, _, _) => { this.addDef(name, DEF_PARAM, fd.line); },
             }
         }
+        let fdl = fd;
+        safe { fdl.ensureBody(); }
         this.stmts(fd.body);
         this.cur = saved;
     }

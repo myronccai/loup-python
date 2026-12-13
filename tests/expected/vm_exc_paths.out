@@ -1,0 +1,93 @@
+--- builtin exceptions
+ValueError () {}
+ValueError ('x',) {}
+KeyError ('k', 2) {}
+FileNotFoundError (2, 'No such file') {'errno': 2, 'strerror': 'No such file', 'filename': None, 'filename2': None}
+FileNotFoundError (2, 'No such file') {'errno': 2, 'strerror': 'No such file', 'filename': 'f.txt', 'filename2': None}
+PermissionError (13, 'denied') {'errno': 13, 'strerror': 'denied', 'filename': 'a', 'filename2': 'b'}
+OSError ('one',) {'errno': None, 'strerror': None, 'filename': None, 'filename2': None}
+BlockingIOError (11, 'again', 5) {'errno': 11, 'strerror': 'again', 'filename': None, 'filename2': None, 'characters_written': 5}
+SyntaxError ('bad',) {'filename': None, 'msg': 'bad', 'lineno': None}
+SyntaxError ('bad', ('f.py', 3, 4, 'x = (', 3, 6)) {'filename': 'f.py', 'msg': 'bad', 'lineno': 3}
+IndentationError ('ind',) {'filename': None, 'msg': 'ind', 'lineno': None}
+UnicodeDecodeError ('utf-8', b'\xff', 0, 1, 'invalid') {'encoding': 'utf-8', 'object': b'\xff', 'start': 0, 'end': 1, 'reason': 'invalid'}
+UnicodeEncodeError ('ascii', 'é', 0, 1, 'nope') {'encoding': 'ascii', 'object': 'é', 'start': 0, 'end': 1, 'reason': 'nope'}
+UnicodeTranslateError ('é', 0, 1, 'nope') {'encoding': None, 'object': 'é', 'start': 0, 'end': 1, 'reason': 'nope'}
+ImportError ('msg',) {'msg': 'msg', 'name': 'm', 'path': 'p'}
+ModuleNotFoundError ('no',) {'msg': 'no', 'name': 'q', 'path': None}
+AttributeError ('a',) {'name': 'n', 'obj': 3}
+NameError ('x',) {'name': 'x'}
+StopIteration (5,) {}
+SystemExit (2,) {}
+ExceptionGroup ('g', [ValueError(1)]) {}
+TypeError ValueError() takes no keyword arguments
+TypeError AttributeError() got an unexpected keyword argument 'nope'
+TypeError ImportError() got an unexpected keyword argument 'bogus'
+TypeError function takes exactly 5 arguments (1 given)
+TypeError function takes at least 4 arguments (2 given)
+TypeError Exception() takes no keyword arguments
+TypeError KeyError() takes no keyword arguments
+TypeError OSError() takes no keyword arguments
+TypeError FileNotFoundError() takes no keyword arguments
+TypeError SyntaxError() takes no keyword arguments
+TypeError UnicodeDecodeError() takes no keyword arguments
+TypeError StopIteration() takes no keyword arguments
+TypeError ExceptionGroup() takes no keyword arguments
+TypeError ExceptionGroup() takes no keyword arguments
+TypeError NameError() got an unexpected keyword argument 'x'
+no error
+--- subclasses
+Plain (1, 2) {} {}
+WithInit (1,) {} {'total': 3}
+WithInit (1,) {} {'total': 6}
+SuperInit ('a', 'b') {} {'n': 2}
+Both ('v',) {'name': 'nm', 'obj': None} {}
+MyOS (2, 'gone') {'errno': 2, 'strerror': 'gone', 'filename': 'f', 'filename2': None} {}
+FileNotFoundError (2, 'gone') {'errno': 2, 'strerror': 'gone', 'filename': 'f', 'filename2': None} {}
+TypeError __init__() should return None, not 'int'
+TypeError Plain() takes no keyword arguments
+TypeError KwNew() takes no keyword arguments
+TypeError KwSuper() takes no keyword arguments
+{'x': 1}
+Plain ('before',) {}
+Plain ('after',) {} [('after',)]
+Plain ('deleted',) {} [('after',)]
+Late (1,) {}
+Late (2,) {} (2,)
+C (1,) {} {}
+C (1,) {} {'fromB': (1,)} B
+Meta.__call__ (7,)
+Metered (7,) {}
+--- except clauses
+lookup KeyError
+lookup IndexError
+value
+value
+value
+base TypeError
+base KeyboardInterrupt
+TypeError catching classes that do not inherit from BaseException is not allowed | context: ValueError('inner')
+['v', 'f', 'other', 'f']
+--- the frame of a traceback entry
+<module> 217 (module) None None
+outer 2 ['x'] None outer local
+fails 3 ['a', 'b', 'c', 'unused'] 3 None
+cells ['inner', 'shared'] cell
+--- handled exceptions across a yield
+ValueError('in gen') None
+ValueError('in gen') KeyError('outside')
+None None
+("IndexError('first')", None)
+RuntimeError generator raised StopIteration StopIteration('leak')
+--- getattr with a default
+'plain' 1 True
+'gone' default False
+'dynamic' made dynamic True
+'absent' default False
+'plain' 1 True
+'dynx' made dynx True
+KeyError 'not an AttributeError'
+TypeError attribute name must be string, not 'int'
+TypeError attribute name must be string, not 'NoneType'
+1 d 1 True
+--- exit 0

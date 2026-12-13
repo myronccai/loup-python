@@ -71,8 +71,8 @@ FUNCDEF_FIELDS = [
     ("futureAnn", "bool", "setFutureAnn"),
 ]
 
-# ClassDef's constructor fields (staticAttrs and staticDone are worked out at
-# run time).
+# ClassDef's constructor fields (staticAttrs, staticDone and the parts
+# Interp.classParts keeps are worked out at run time).
 CLASSDEF_FIELDS = [
     ("name", "string"),
     ("bases", "list[Expr]"),
@@ -91,7 +91,7 @@ POSITION_FIELD = "line_"
 
 # Part of the fingerprint (ast_version): changing the encoding changes it, so
 # caches written in an older encoding are not read.
-ENCODING_TAG = "\ncodec encoding 2: positions"
+ENCODING_TAG = "\ncodec encoding 4: positions, function bodies and code by length, static attributes"
 
 HEADER = """@mode(host.native)
 
@@ -104,9 +104,10 @@ HEADER = """@mode(host.native)
 ## source instead.
 
 from ast import (Expr, Arg, DictItem, CompFor, Param, Handler, WithItem, Pattern, MatchCase,
-    ImportName, Stmt, FuncDef, ClassDef);
+    ImportName, Stmt, FuncDef, ClassDef, BodySource);
 from strutil import (floatRepr);
 from system.text import (toBytes);
+from parser import (staticAttrsOf);
 
 ## Changes whenever src/ast.loup does, so caches written for an older tree
 ## are not read.
@@ -231,6 +232,52 @@ pub class AstWriter {{
         }}
     }}
 
+    ## Puts a mode in front of what was written from start on: 1 and its
+    ## length in bytes when the reader may skip it (codecache.writeCode).
+    pub safe modifier func lengthFirst(start: int): void {{
+        var tail: list[int] = [];
+        while (this.out.len() > start) {{
+            tail.push(this.out.pop());
+        }}
+        this.u(1);
+        this.u(tail.len());
+        var k = tail.len() - 1;
+        while (k >= 0) {{
+            this.out.push(tail[k]);
+            k -= 1;
+        }}
+    }}
+
+    ## Puts the mode of the function body just written (from start) in
+    ## front of it: 1, its length in bytes and its docstring for a body
+    ## with no function or class in it, which the reader may leave
+    ## undecoded (AstReader.funcDef); 0 for any other, whose functions and
+    ## classes code objects refer to by number (cacheIdx).
+    pub safe modifier func bodyMode(start: int, funcs: int, classes: int, doc: Option[string]): void {{
+        var tail: list[int] = [];
+        while (this.out.len() > start) {{
+            tail.push(this.out.pop());
+        }}
+        if (this.nFuncs == funcs and this.nClasses == classes) {{
+            this.u(1);
+            this.u(tail.len());
+            match doc {{
+                Some(d) => {{
+                    this.flag(true);
+                    this.s(d);
+                }},
+                None => {{ this.flag(false); }},
+            }}
+        }} else {{
+            this.u(0);
+        }}
+        var k = tail.len() - 1;
+        while (k >= 0) {{
+            this.out.push(tail[k]);
+            k -= 1;
+        }}
+    }}
+
     ## The file: magic and format version, the key, the string table, then
     ## the encoded statements.
     pub safe func finish(key: string): bytes {{
@@ -249,7 +296,7 @@ pub class AstWriter {{
 
 READER_HEAD = """}}
 
-pub class AstReader {{
+pub class AstReader : BodySource {{
     let data: bytes;
     let n: int;
     var pos: int = 0;
@@ -259,10 +306,91 @@ pub class AstReader {{
     ## The FuncDef and ClassDef nodes read so far, by cacheIdx.
     pub var funcDefs: list[FuncDef] = [];
     pub var classDefs: list[ClassDef] = [];
+    ## Leave the function bodies written by length undecoded: their
+    ## FuncDefs decode them when first read (FuncDef.ensureBody), through
+    ## this reader (bodyAt), which they keep.
+    var lazyBodies: bool = false;
 
     new(data: bytes) {{
         this.data = data;
         this.n = data.length();
+    }}
+
+    pub modifier func setLazyBodies(b: bool): void {{
+        this.lazyBodies = b;
+    }}
+
+    ## Lets go of the FuncDef and ClassDef nodes once the file is read (the
+    ## FuncDefs whose bodies are left keep the reader).
+    pub modifier func releaseNodes(): void {{
+        this.funcDefs = [];
+        this.classDefs = [];
+    }}
+
+    ## A list of statements: its length, then each.
+    pub safe modifier func stmtList(): list[Stmt] {{
+        var out: list[Stmt] = [];
+        let count = this.u();
+        var k = 0;
+        while (k < count and !this.bad) {{
+            out.push(this.stmt());
+            k += 1;
+        }}
+        return out;
+    }}
+
+    ## A function body funcDef left undecoded, read from where it starts;
+    ## the reader's place is kept. One the file cannot give (only a damaged
+    ## file, read in full when it was loaded) raises SystemError when run.
+    pub safe modifier override func bodyAt(at: int): list[Stmt] {{
+        let saved = this.pos;
+        this.pos = at;
+        var body = this.stmtList();
+        let failed = this.bad;
+        this.pos = saved;
+        if (failed) {{
+            this.bad = false;
+            let msg = Expr.StrLit(s_ = "loup-python: a function body in the module cache cannot be read");
+            let call = Expr.Call(callee_ = Expr.Name(id_ = "SystemError", line_ = 0), args_ = [Arg.Pos(e_ = msg)], line_ = 0);
+            body = [Stmt.Raise(exc_ = Some(call), cause_ = None, line_ = 0)];
+        }}
+        return body;
+    }}
+
+    ## Whether parts the writer gave a length may be left undecoded
+    ## (setLazyBodies).
+    pub func lazyOn(): bool {{
+        return this.lazyBodies;
+    }}
+
+    pub func posNow(): int {{
+        return this.pos;
+    }}
+
+    ## Skips len bytes; false past the end.
+    pub safe modifier func skip(len: int): bool {{
+        if (len < 0 or this.pos + len > this.n) {{
+            this.bad = true;
+            return false;
+        }}
+        this.pos += len;
+        return true;
+    }}
+
+    ## Moves to at, for a part read out of order; returns where it was.
+    pub safe modifier func seek(at: int): int {{
+        let was = this.pos;
+        this.pos = at;
+        return was;
+    }}
+
+    ## Back to at after a part read out of order: whether that part failed
+    ## (the failure is not kept: the rest of the file is still good).
+    pub safe modifier func resume(at: int): bool {{
+        let failed = this.bad;
+        this.pos = at;
+        this.bad = false;
+        return failed;
     }}
 
     ## An unsigned varint.
@@ -773,7 +901,17 @@ def writer_methods(enums: dict) -> list:
     emitter = Emitter()
     lines.append("")
     lines.append("    pub safe modifier func funcDef(fd: FuncDef): void {")
+    lines.append("        let fdl = fd;")
+    lines.append("        fdl.ensureBody();")
     for fname, ftype, setter in FUNCDEF_FIELDS:
+        if fname == "body":
+            # The body, then its mode in front of it (bodyMode).
+            lines.append("        let lzAt = this.out.len();")
+            lines.append("        let lzFuncs = this.nFuncs;")
+            lines.append("        let lzClasses = this.nClasses;")
+            lines.extend(emitter.encode(expr="fd." + fname, ftype=ftype, signed=False, indent="        "))
+            lines.append("        this.bodyMode(lzAt, lzFuncs, lzClasses, fd.docString());")
+            continue
         lines.extend(emitter.encode(expr="fd." + fname, ftype=ftype, signed=False, indent="        "))
     lines.append("        let fdm = fd;")
     lines.append("        fdm.setCacheIdx(this.nFuncs);")
@@ -783,6 +921,13 @@ def writer_methods(enums: dict) -> list:
     lines.append("    pub safe modifier func classDef(cd: ClassDef): void {")
     for fname, ftype in CLASSDEF_FIELDS:
         lines.extend(emitter.encode(expr="cd." + fname, ftype=ftype, signed=False, indent="        "))
+    # __static_attributes__, worked out here so that making the class
+    # reads none of its methods' bodies.
+    lines.append("        let cds = cd;")
+    lines.append("        if (!cds.staticDone) {")
+    lines.append("            cds.setStaticAttrs(staticAttrsOf(cd.body));")
+    lines.append("        }")
+    lines.extend(emitter.encode(expr="cd.staticAttrs", ftype="list[string]", signed=False, indent="        "))
     lines.append("        let cdm = cd;")
     lines.append("        cdm.setCacheIdx(this.nClasses);")
     lines.append("        this.nClasses += 1;")
@@ -826,6 +971,37 @@ def reader_methods(enums: dict) -> list:
     lines.append("")
     lines.append("    pub safe modifier func funcDef(): FuncDef {")
     for fname, ftype, setter in FUNCDEF_FIELDS:
+        if fname == "body":
+            # Mode 1 (AstWriter.bodyMode): the length in bytes and the
+            # docstring, then the body, left for its loader when the
+            # reader's lazyBodies is set.
+            lines.append("        var v_body: list[Stmt] = [];")
+            lines.append("        var lzAt = -1;")
+            lines.append("        var lzDoc: Option[string] = None;")
+            lines.append("        let lzMode = this.u();")
+            lines.append("        if (lzMode == 1) {")
+            lines.append("            let lzLen = this.u();")
+            lines.append("            if (this.flag()) {")
+            lines.append("                lzDoc = Some(this.s());")
+            lines.append("            }")
+            lines.append("            let lzEnd = this.pos + lzLen;")
+            lines.append("            if (lzEnd > this.n) {")
+            lines.append("                this.bad = true;")
+            lines.append("            } else if (this.lazyBodies) {")
+            lines.append("                lzAt = this.pos;")
+            lines.append("                this.pos = lzEnd;")
+            lines.append("            } else {")
+            lines.append("                v_body = this.stmtList();")
+            lines.append("                if (this.pos != lzEnd) {")
+            lines.append("                    this.bad = true;")
+            lines.append("                }")
+            lines.append("            }")
+            lines.append("        } else if (lzMode == 0) {")
+            lines.append("            v_body = this.stmtList();")
+            lines.append("        } else {")
+            lines.append("            this.bad = true;")
+            lines.append("        }")
+            continue
         lines.extend(emitter.decode(target="v_" + fname, ftype=ftype, signed=False, indent="        "))
     ctor = ", ".join("{} = v_{}".format(fname, fname) for fname, ftype, setter in FUNCDEF_FIELDS if setter == "")
     lines.append("        var fd = FuncDef({});".format(ctor))
@@ -833,6 +1009,10 @@ def reader_methods(enums: dict) -> list:
     for fname, ftype, setter in FUNCDEF_FIELDS:
         if setter not in ("", "annotations"):
             lines.append("        fd.{}(v_{});".format(setter, fname))
+    lines.append("        if (lzAt >= 0 and !this.bad) {")
+    lines.append("            let rd = this;")
+    lines.append("            fd.setLazyBody(rd, lzAt, lzDoc);")
+    lines.append("        }")
     lines.append("        fd.setCacheIdx(this.funcDefs.len());")
     lines.append("        this.funcDefs.push(fd);")
     lines.append("        return fd;")
@@ -842,7 +1022,9 @@ def reader_methods(enums: dict) -> list:
     for fname, ftype in CLASSDEF_FIELDS:
         lines.extend(emitter.decode(target="v_" + fname, ftype=ftype, signed=False, indent="        "))
     ctor = ", ".join("{} = v_{}".format(fname, fname) for fname, ftype in CLASSDEF_FIELDS)
+    lines.extend(emitter.decode(target="v_staticAttrs", ftype="list[string]", signed=False, indent="        "))
     lines.append("        let cd = ClassDef({});".format(ctor))
+    lines.append("        cd.setStaticAttrs(v_staticAttrs);")
     lines.append("        cd.setCacheIdx(this.classDefs.len());")
     lines.append("        this.classDefs.push(cd);")
     lines.append("        return cd;")
@@ -874,7 +1056,8 @@ def check_classes(source: str) -> None:
 
         :raises: ValueError
     """
-    runtime_only = {"vmIdx", "codeIdx", "cacheIdx", "staticAttrs", "staticDone"}
+    runtime_only = {"vmIdx", "codeIdx", "cacheIdx", "staticAttrs", "staticDone", "starOnly", "bodySrc", "lazyAt", "lazyDoc", "codeSrc", "codeAt",
+                    "partsDone", "globalNames", "annNames", "annExprs", "annLines", "annotateDef"}
     known = {name for name, t, s in FUNCDEF_FIELDS} | {name for name, t in CLASSDEF_FIELDS}
     for match in re.finditer(r"^pub class (FuncDef|ClassDef) \{\n(.*?)^\}", source, re.M | re.S):
         for field in re.finditer(r"^    pub (?:let|var) (\w+):", match.group(2), re.M):

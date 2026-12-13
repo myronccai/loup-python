@@ -1,0 +1,10 @@
+diamond [['A0', 'C', 'B', 'D'], ['A1', 'C', 'B', 'D'], ['Ab', 'B'], ['Ac', 'C']]
+chains [['B', 'B done', 'D done'], 'SA-SC-SB-SD', 'SA+SC+SB+SD+x', 'SB', ['SA prop', 'SA plain', ('static', 1), ('classmethod', 'SD', 2), 'SD', 'SD', 'SD']]
+builtin next [[1, 2, [2, 4]], 'Obj:<__ma', ('TypeError', 'object.__init__() takes exactly one argument (the instance to initialize)')]
+class supers ['WithMeta', 'by __new__', ('no build_base', 'Sub')]
+replaced [('kid', 'first'), ('kid', 'second'), ('AttributeError', "'super' object has no attribute 'm'"), ('TypeError', "'str' object is not callable")]
+raised ['raised', 'boom', 'boom']
+generators [[0, 1, 2], 'frame_back']
+loops [[3, 1, 2, 3], [4, 1, 2, 3], [5, 1, 2, 3]]
+init subclass [('InitSubKid', {'flag': 1})]
+--- exit 0

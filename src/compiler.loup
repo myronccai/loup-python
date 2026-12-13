@@ -38,9 +38,137 @@
 ## functions: BUILD_CLASS, MATCH_CASE, the import instructions, ANNOTATE.
 
 from ast import (Expr, Stmt, Arg, DictItem, FuncDef, ClassDef, Param, Handler, WithItem, MatchCase, CompFor, Pattern,
-    ImportName, PARAM_NORMAL, UOP_NEG, UOP_NOT, UOP_POS, UOP_INVERT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN, exprPos);
+    ImportName, PARAM_NORMAL, UOP_NEG, UOP_NOT, UOP_POS, UOP_INVERT, COMP_LIST, COMP_SET, COMP_DICT, COMP_GEN, exprPos,
+    OP_ADD, OP_SUB, OP_MUL, OP_POW, OP_LSHIFT, OP_RSHIFT, OP_BITOR, OP_BITXOR, OP_BITAND);
 from values import (Value, CodeObj, PyTuple, constTupleId);
 from parser import (compIsAsync, compIter0, NameUses, sortStrings, docOf);
+
+## The value of a constant expression, as CPython's compiler folds it
+## (`1 << 20`, `60 * 60`, `'a' + 'b'`): an int or str literal, or an
+## operation on them whose result is an int that fits in 64 bits or a str
+## of at most 4096 characters. Ints fold `+ - * ** << >> & | ^` and the
+## unary `- + ~`, strs `+`. None for anything else, which runs as written
+## (so its errors, a big int and a float are made at run time).
+pub safe func foldConst(e: Expr): Option[Value] {
+    match e {
+        Expr.IntLit(v) => { return Some(Value.VInt(i_ = v)); },
+        Expr.StrLit(t) => { return Some(Value.VStr(s_ = t)); },
+        Expr.BinOp(op, l, r, _) => { return foldBinOp(op, l, r); },
+        Expr.UnaryOp(op, operand, _) => {
+            match foldConst(operand) {
+                Some(v) => {
+                    match v {
+                        Value.VInt(a) => {
+                            let lim = 4611686018427387904;
+                            if (op == UOP_NEG and a > 0 - lim and a < lim) {
+                                return Some(Value.VInt(i_ = 0 - a));
+                            }
+                            if (op == UOP_POS) {
+                                return Some(v);
+                            }
+                            if (op == UOP_INVERT) {
+                                return Some(Value.VInt(i_ = bnot a));
+                            }
+                        },
+                        _ => {},
+                    }
+                },
+                None => {},
+            }
+        },
+        _ => {},
+    }
+    return None;
+}
+
+## foldConst of a binary operation.
+pub safe func foldBinOp(op: int, l: Expr, r: Expr): Option[Value] {
+    let lo = foldConst(l);
+    if (lo.is_none()) {
+        return None;
+    }
+    let ro = foldConst(r);
+    if (ro.is_none()) {
+        return None;
+    }
+    let lv = lo.unwrap();
+    let rv = ro.unwrap();
+    match lv {
+        Value.VStr(a) => {
+            match rv {
+                Value.VStr(b) => {
+                    if (op == OP_ADD and a.len() + b.len() <= 4096) {
+                        return Some(Value.VStr(s_ = a + b));
+                    }
+                },
+                _ => {},
+            }
+            return None;
+        },
+        _ => {},
+    }
+    var a = 0;
+    var b = 0;
+    match lv {
+        Value.VInt(x) => { a = x; },
+        _ => { return None; },
+    }
+    match rv {
+        Value.VInt(y) => { b = y; },
+        _ => { return None; },
+    }
+    # Operands below 2**62 in size cannot overflow a sum or difference,
+    # and below 2**31 a product.
+    let half = 4611686018427387904;
+    let root = 2147483648;
+    let small = a > 0 - half and a < half and b > 0 - half and b < half;
+    if (op == OP_ADD and small) {
+        return Some(Value.VInt(i_ = a + b));
+    }
+    if (op == OP_SUB and small) {
+        return Some(Value.VInt(i_ = a - b));
+    }
+    if (op == OP_MUL and a > 0 - root and a < root and b > 0 - root and b < root) {
+        return Some(Value.VInt(i_ = a * b));
+    }
+    if (op == OP_BITAND) {
+        return Some(Value.VInt(i_ = a & b));
+    }
+    if (op == OP_BITOR) {
+        return Some(Value.VInt(i_ = a | b));
+    }
+    if (op == OP_BITXOR) {
+        return Some(Value.VInt(i_ = a ^ b));
+    }
+    if (op == OP_LSHIFT and b >= 0 and b < 64) {
+        let sh = a << b;
+        if ((sh >> b) == a) {
+            return Some(Value.VInt(i_ = sh));
+        }
+        return None;
+    }
+    if (op == OP_RSHIFT and b >= 0) {
+        if (b >= 63) {
+            return Some(Value.VInt(i_ = if (a < 0) { -1 } else { 0 }));
+        }
+        return Some(Value.VInt(i_ = a >> b));
+    }
+    if (op == OP_POW and b >= 0 and b <= 64 and a > 0 - half and a < half) {
+        # (Each step's product stays within 2**62.)
+        let m = if (a < 0) { 0 - a } else { a };
+        var res = 1;
+        var k = 0;
+        while (k < b) {
+            if (m > 1 and (res > half / m or res < 0 - half / m)) {
+                return None;
+            }
+            res = res * a;
+            k += 1;
+        }
+        return Some(Value.VInt(i_ = res));
+    }
+    return None;
+}
 
 # Opcodes. The VM matches the frequent ones first, in its own order.
 pub const OPC_LOAD_FAST: int = 1;
@@ -130,6 +258,9 @@ pub const OPC_END_EXCEPT: int = 55;
 pub const OPC_WITH_ENTER: int = 56;
 ## mgr -> (after mgr.__exit__(None, None, None)).
 pub const OPC_WITH_EXIT: int = 57;
+## (WITH_EXIT's argument: 1 leaves __exit__'s value on the stack, for the
+## POP_TOP the compiler puts after it; 0, in bytecode an earlier build
+## cached, drops it.)
 ## mgr, exc -> (jumping to arg) when mgr.__exit__ suppresses the
 ## exception, else raises it again.
 pub const OPC_WITH_EXIT_EXC: int = 58;
@@ -167,6 +298,10 @@ pub const OPC_DICT_SET_KW: int = 71;
 ## DICT_SET_KW's argument: the key's constant index plus KW_METH times the
 ## method's (cArgsEx).
 pub const KW_METH: int = 16777216;
+## Added to DICT_MERGE's argument when its mapping is the call's only
+## keywords (cArgsEx): no dict is below it, and it becomes the call's
+## keyword value itself (Interp.vmKwPlain) or is merged into a new one.
+pub const DM_SOLE: int = 16777216;
 ## list -> tuple (arg 1) or set (arg 2).
 pub const OPC_LIST_TO: int = 72;
 ## callee, args..., keyword values... -> result (arg: kwIndex * 256 +
@@ -200,6 +335,9 @@ pub const OPC_BUILD_CLASS: int = 81;
 pub const OPC_FORMAT_VALUE: int = 82;
 pub const OPC_BUILD_STRING: int = 83;
 pub const OPC_BUILD_SLICE: int = 84;
+## o[a:b] with no step: the object and both bounds (None for one left
+## out) on the stack, no slice object.
+pub const OPC_BINARY_SLICE: int = 119;
 ## seq -> items, the first on top (arg: n).
 pub const OPC_UNPACK_SEQUENCE: int = 85;
 ## seq -> items with a starred list (arg: before * 256 + after).
@@ -277,8 +415,24 @@ pub const OPC_FUSED_ARITH: int = 113;
 pub const OPC_FUSED_COMPARE: int = 114;
 ## LOAD_FAST; STORE_FAST.
 pub const OPC_FUSED_MOVE: int = 115;
+## LOAD_FAST; COMPARE_OP (; POP_JUMP_IF_FALSE), the left operand already on
+## the stack.
+pub const OPC_FUSED_COMPARE_LOCAL: int = 117;
+## LOAD_CONST of an int; COMPARE_OP (; POP_JUMP_IF_FALSE), the left operand
+## already on the stack.
+pub const OPC_FUSED_COMPARE_CONST: int = 118;
 ## LOAD_CONST; STORE_FAST.
 pub const OPC_FUSED_SETCONST: int = 116;
+## LOAD_FAST; LOAD_FAST, or LOAD_CONST of an int or str; BINARY_SUBSCR (; STORE_FAST).
+pub const OPC_FUSED_SUBSCR: int = 120;
+## LOAD_FAST; LOAD_FAST, or LOAD_CONST of an int or str; STORE_SUBSCR, the
+## value already on the stack.
+pub const OPC_FUSED_STORE_SUBSCR: int = 121;
+## LOAD_FAST; LOAD_ATTR (; STORE_FAST).
+pub const OPC_FUSED_LOAD_ATTR: int = 122;
+## An empty place under a method call's receiver (CALL_METHOD puts the
+## method there).
+pub const OPC_PUSH_NULL: int = 123;
 ## Never compiled: sys.monitoring puts it in place of an instruction that
 ## fires LINE, INSTRUCTION, JUMP or BRANCH events (CodeObj.monOrig keeps
 ## the instruction; Interp.monInstr). Every opcode is below it.
@@ -350,14 +504,15 @@ func stackEffect(op: int, arg: int): int {
         or op == OPC_LOAD_FAST_CHECK or op == OPC_LOAD_FREE or op == OPC_LOAD_NAME or op == OPC_LOAD_COMPCELL
         or op == OPC_LOAD_BIGINT or op == OPC_LOAD_CLASSCELL or op == OPC_COPY or op == OPC_GET_ITER
         or op == OPC_FOR_ITER or op == OPC_WITH_ENTER or op == OPC_ASYNC_WITH_ENTER or op == OPC_ASYNC_WITH_EXC
-        or op == OPC_GET_ANEXT or op == OPC_STAR_INIT or op == OPC_IMPORT_NAME or op == OPC_IMPORT_FROM_NAME) {
+        or op == OPC_GET_ANEXT or op == OPC_STAR_INIT or op == OPC_IMPORT_NAME or op == OPC_IMPORT_FROM_NAME
+        or op == OPC_PUSH_NULL) {
         return 1;
     }
     if (op == OPC_STORE_FAST or op == OPC_STORE_GLOBAL or op == OPC_STORE_DEREF or op == OPC_STORE_NONLOCAL
         or op == OPC_STORE_NAME or op == OPC_STORE_COMPCELL or op == OPC_STORE_WALRUS or op == OPC_POP_TOP
         or op == OPC_BINARY_OP or op == OPC_COMPARE_OP or op == OPC_POP_JUMP_IF_FALSE or op == OPC_POP_JUMP_IF_TRUE
         or op == OPC_POP_JUMP_IF_NONE or op == OPC_BINARY_SUBSCR or op == OPC_LIST_APPEND or op == OPC_SET_ADD
-        or op == OPC_WITH_EXIT or op == OPC_LIST_EXTEND or op == OPC_DICT_UPDATE or op == OPC_DICT_MERGE
+        or (op == OPC_WITH_EXIT and arg == 0) or op == OPC_LIST_EXTEND or op == OPC_DICT_UPDATE or (op == OPC_DICT_MERGE and arg < DM_SOLE)
         or op == OPC_DICT_SET_KW or op == OPC_END_EXCEPT or op == OPC_YIELD_FROM or op == OPC_RETURN_VALUE
         or op == OPC_JUMP_IF_FALSE_OR_POP or op == OPC_JUMP_IF_TRUE_OR_POP or op == OPC_DELETE_ATTR
         or op == OPC_STAR_RAISED or op == OPC_BUILD_CLASS) {
@@ -366,7 +521,7 @@ func stackEffect(op: int, arg: int): int {
     if (op == OPC_STORE_SUBSCR or op == OPC_ASYNC_WITH_EXC_END) {
         return -3;
     }
-    if (op == OPC_STORE_ATTR or op == OPC_DELETE_SUBSCR or op == OPC_MAP_ADD or op == OPC_CALL_EX
+    if (op == OPC_STORE_ATTR or op == OPC_DELETE_SUBSCR or op == OPC_MAP_ADD or op == OPC_CALL_EX or op == OPC_BINARY_SLICE
         or op == OPC_CALL_METHOD_EX or op == OPC_CALL_SCOPED or op == OPC_GETFRAME_CALL or op == OPC_END_ASYNC_FOR
         or op == OPC_STAR_RESULT or op == OPC_WITH_EXIT_EXC or op == OPC_IMPORT_STAR) {
         return -2;
@@ -384,7 +539,9 @@ func stackEffect(op: int, arg: int): int {
         return -arg;
     }
     if (op == OPC_CALL_METHOD) {
-        return -(arg % 256);
+        # (the place PUSH_NULL left, the receiver and the arguments; the
+        # value)
+        return -(arg % 256) - 1;
     }
     if (op == OPC_UNPACK_SEQUENCE) {
         return arg - 1;
@@ -405,14 +562,17 @@ func stackEffect(op: int, arg: int): int {
 ## apart (tracing.loup; CPython's frameobject.c Kind): an object (a `with`
 ## statement's manager), a `for` loop's iterator, an exception that an
 ## except or finally block handles (after PUSH_EXC_INFO), one that a
-## handler has not taken up yet (its dispatch code), except*'s state, and
-## an expression's value on its way.
+## handler has not taken up yet (its dispatch code), except*'s state, an
+## expression's value on its way, and the place PUSH_NULL keeps under a
+## method call's receiver (CPython's Null: anything may stand for it, and
+## it stands for no object).
 pub const SK_OBJECT: int = 1;
 pub const SK_ITER: int = 2;
 pub const SK_EXCEPT: int = 3;
 pub const SK_EXC_PENDING: int = 4;
 pub const SK_STAR: int = 5;
 pub const SK_TEMP: int = 6;
+pub const SK_NULL: int = 7;
 
 ## A function's code compiled again with the kinds of the stack entries
 ## before each instruction (stacks[i / 2] for ops index i; [-1] where the
@@ -492,6 +652,9 @@ pub class Compiler {
     pub var recStacks: bool = false;
     pub var stackLog: list[list[int]] = [];
     pub var excPos: list[int] = [];
+    ## (recStacks) The stack positions of the places PUSH_NULL keeps for
+    ## the method calls being compiled.
+    pub var nullPos: list[int] = [];
 
     ## The fblock stack: kind, the name an except block binds, a finally
     ## body, the handler outside the block, a loop's continue target and
@@ -572,6 +735,8 @@ pub class Compiler {
     ## not compile (no LINE event of its own); a body that is only a
     ## docstring returns on the def line, as CPython's.
     pub safe modifier func funcBody(fd: FuncDef): void {
+        let fdl = fd;
+        fdl.ensureBody();
         var start = 0;
         if (!fd.isLambda and docOf(fd.body) != None) {
             start = 1;
@@ -936,15 +1101,17 @@ pub class Compiler {
             },
             Stmt.Assign(targets, value, line) => {
                 this.setLine(line);
-                this.cExpr(value);
-                var i = 0;
-                let n = targets.len();
-                while (i < n) {
-                    if (i < n - 1) {
-                        this.emit(OPC_COPY, 1);
+                if (targets.len() != 1 or !this.cSwapAssign(targets[0], value)) {
+                    this.cExpr(value);
+                    var i = 0;
+                    let n = targets.len();
+                    while (i < n) {
+                        if (i < n - 1) {
+                            this.emit(OPC_COPY, 1);
+                        }
+                        this.storeTarget(targets[i]);
+                        i += 1;
                     }
-                    this.storeTarget(targets[i]);
-                    i += 1;
                 }
             },
             Stmt.AugAssign(target, op, value, line) => {
@@ -990,18 +1157,17 @@ pub class Compiler {
             },
             Stmt.If(test, body, orelse, line) => {
                 this.setLine(line);
-                this.cExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                let jfs = this.cTestFalse(test);
                 this.cBlock(body);
                 if (orelse.len() > 0) {
                     # (without a line: an inner `if` whose test fails may
                     # come here, from a line of its own)
                     let je = this.emitNoLine(OPC_JUMP, 0);
-                    this.patchHere(jf);
+                    this.patchAll(jfs);
                     this.cBlock(orelse);
                     this.patchHere(je);
                 } else {
-                    this.patchHere(jf);
+                    this.patchAll(jfs);
                 }
             },
             Stmt.While(test, body, orelse, line) => {
@@ -1012,20 +1178,17 @@ pub class Compiler {
                     Expr.TrueLit => true,
                     _ => false,
                 };
-                var jf = -1;
+                var jfs: list[int] = [];
                 if (always) {
                     this.emit(OPC_JUMP_NI, top + 2);
                 } else {
-                    this.cExpr(test);
-                    jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                    jfs = this.cTestFalse(test);
                 }
                 let id = this.pushFb(FB_WHILE, "", [], top);
                 this.cBlock(body);
                 this.backJump(top);
                 this.popFb();
-                if (jf >= 0) {
-                    this.patchHere(jf);
-                }
+                this.patchAll(jfs);
                 this.cBlock(orelse);
                 this.patchBreaks(id);
             },
@@ -1310,6 +1473,50 @@ pub class Compiler {
         }
     }
 
+    ## `a, b = x, y` (and three of each), no starred items: the values are
+    ## evaluated in order and SWAP puts the first on top, so the targets are
+    ## stored in order with no tuple built and unpacked (CPython's
+    ## compiler does the same). False, nothing emitted, for any other
+    ## assignment.
+    pub safe modifier func cSwapAssign(target: Expr, value: Expr): bool {
+        var tel: list[Expr] = [];
+        match target {
+            Expr.TupleLit(e) => { tel = e; },
+            Expr.ListLit(e) => { tel = e; },
+            _ => { return false; },
+        }
+        var vel: list[Expr] = [];
+        match value {
+            Expr.TupleLit(e) => { vel = e; },
+            Expr.ListLit(e) => { vel = e; },
+            _ => { return false; },
+        }
+        let n = tel.len();
+        if (n < 2 or n > 3 or vel.len() != n) {
+            return false;
+        }
+        var k = 0;
+        while (k < n) {
+            match tel[k] {
+                Expr.Starred(_) => { return false; },
+                _ => {},
+            }
+            match vel[k] {
+                Expr.Starred(_) => { return false; },
+                _ => {},
+            }
+            k += 1;
+        }
+        for (v in vel) {
+            this.cExpr(v);
+        }
+        this.emit(OPC_SWAP, n);
+        for (t in tel) {
+            this.storeTarget(t);
+        }
+        return true;
+    }
+
     pub safe modifier func storeUnpack(elts: list[Expr]): void {
         var star = -1;
         var i = 0;
@@ -1421,7 +1628,13 @@ pub class Compiler {
                     exc = true;
                 }
             }
-            kinds.push(if (exc) { SK_EXC_PENDING } else { SK_TEMP });
+            var isNull = false;
+            for (np in this.nullPos) {
+                if (np == at) {
+                    isNull = true;
+                }
+            }
+            kinds.push(if (exc) { SK_EXC_PENDING } else if (isNull) { SK_NULL } else { SK_TEMP });
         }
         return kinds;
     }
@@ -1496,7 +1709,8 @@ pub class Compiler {
             # __exit__ runs on the `with` line, and what follows has no line
             # (as in CPython: it seems to come after the statement leaving)
             this.setLine(this.fbStart[j]);
-            this.emit(OPC_WITH_EXIT, 0);
+            this.emit(OPC_WITH_EXIT, 1);
+            this.emit(OPC_POP_TOP, 0);
             this.lineNo = -1;
         } else if (k == FB_ASYNC_WITH) {
             this.setLine(this.fbStart[j]);
@@ -1858,7 +2072,8 @@ pub class Compiler {
                 this.cWith(items, idx + 1, body, line);
                 this.popFb();
                 this.setLine(wpos);
-                this.emit(OPC_WITH_EXIT, 0);
+                this.emit(OPC_WITH_EXIT, 1);
+                this.emit(OPC_POP_TOP, 0);
                 let jEnd = this.emit(OPC_JUMP_NI, 0);
                 this.setEhTarget(hW);
                 this.setLine(wpos);
@@ -2131,17 +2346,44 @@ pub class Compiler {
                 this.unsetPos(sp);
             },
             Expr.BinOp(op, l, r, p) => {
-                this.cExpr(l);
-                this.cExpr(r);
-                let sp = this.setPos(p);
-                this.emit(OPC_BINARY_OP, op);
-                this.unsetPos(sp);
+                match foldBinOp(op, l, r) {
+                    Some(v) => { this.constant(v); },
+                    None => {
+                        this.cExpr(l);
+                        this.cExpr(r);
+                        let sp = this.setPos(p);
+                        this.emit(OPC_BINARY_OP, op);
+                        this.unsetPos(sp);
+                    },
+                }
             },
             Expr.Subscript(objE, idxE, p) => {
                 this.cExpr(objE);
-                this.cExpr(idxE);
+                # `o[a:b]` with no step: BINARY_SLICE, with no slice
+                # object made (as CPython 3.12+ compiles it).
+                var bounds = false;
+                match idxE {
+                    Expr.Slice(lower, upper, step) => {
+                        match step {
+                            None => {
+                                this.cOpt(lower);
+                                this.cOpt(upper);
+                                bounds = true;
+                            },
+                            Some(_) => {},
+                        }
+                    },
+                    _ => {},
+                }
+                if (!bounds) {
+                    this.cExpr(idxE);
+                }
                 let sp = this.setPos(p);
-                this.emit(OPC_BINARY_SUBSCR, 0);
+                if (bounds) {
+                    this.emit(OPC_BINARY_SLICE, 0);
+                } else {
+                    this.emit(OPC_BINARY_SUBSCR, 0);
+                }
                 this.unsetPos(sp);
             },
             Expr.Compare(left, cops, rights, p) => { this.cCompare(left, cops, rights, p); },
@@ -2188,11 +2430,10 @@ pub class Compiler {
             Expr.IfExp(test, body, orelse) => {
                 let d = this.sdepth;
                 let savedDefinite = this.definite;
-                this.cExpr(test);
-                let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+                let jfs = this.cTestFalse(test);
                 this.cExpr(body);
                 let je = this.emit(OPC_JUMP, 0);
-                this.patchHere(jf);
+                this.patchAll(jfs);
                 this.sdepth = d;
                 this.cExpr(orelse);
                 this.patchHere(je);
@@ -2314,6 +2555,81 @@ pub class Compiler {
 
     ## A chained comparison: each operand is evaluated once, and the chain
     ## stops at the first false comparison (its value is the result).
+    ## Compiles the test of an if, a while or a conditional expression to
+    ## fall through when it is true; returns the jumps to patch to where it
+    ## is false. An `and` jumps out at its first false operand and a chained
+    ## comparison at its first false comparison, as CPython's
+    ## compiler_jump_if does: no bool of the whole test is made, and a
+    ## comparison of ints is fused with its POP_JUMP_IF_FALSE (COMPARE_OP).
+    ## Each operand is evaluated once, in order, as before.
+    pub safe modifier func cTestFalse(test: Expr): list[int] {
+        match test {
+            Expr.BoolOp(isAnd, values) => {
+                if (isAnd) {
+                    # (Names bound in the operands are not certainly bound
+                    # after the test, as for BoolOp in cExpr.)
+                    let savedDefinite = this.definite;
+                    var jumps: list[int] = [];
+                    for (v in values) {
+                        let inner = this.cTestFalse(v);
+                        for (j in inner) {
+                            jumps.push(j);
+                        }
+                    }
+                    this.definite = savedDefinite;
+                    return jumps;
+                }
+            },
+            Expr.Compare(left, cops, rights, p) => {
+                if (cops.len() > 1) {
+                    let jumps = this.cCompareTestFalse(left, cops, rights, p);
+                    return jumps;
+                }
+            },
+            _ => {},
+        }
+        this.cExpr(test);
+        let jf = this.emit(OPC_POP_JUMP_IF_FALSE, 0);
+        return [jf];
+    }
+
+    ## A chained comparison as a test (cTestFalse): each comparison but the
+    ## last keeps its right operand for the next and jumps to a cleanup
+    ## that drops it when false; the last jumps straight to false.
+    pub safe modifier func cCompareTestFalse(left: Expr, cops: list[int], rights: list[Expr], p: int): list[int] {
+        let d = this.sdepth;
+        let savedDefinite = this.definite;
+        this.cExpr(left);
+        var cleanups: list[int] = [];
+        var falses: list[int] = [];
+        let n = cops.len();
+        var i = 0;
+        while (i < n) {
+            this.cExpr(rights[i]);
+            let sp = this.setPos(p);
+            if (i < n - 1) {
+                this.emit(OPC_SWAP, 2);
+                this.emit(OPC_COPY, 2);
+                this.emit(OPC_COMPARE_OP, cops[i]);
+                cleanups.push(this.emit(OPC_POP_JUMP_IF_FALSE, 0));
+            } else {
+                this.emit(OPC_COMPARE_OP, cops[i]);
+                falses.push(this.emit(OPC_POP_JUMP_IF_FALSE, 0));
+            }
+            this.unsetPos(sp);
+            i += 1;
+        }
+        let jTrue = this.emit(OPC_JUMP, 0);
+        this.patchAll(cleanups);
+        this.sdepth = d + 1;
+        this.emit(OPC_POP_TOP, 0);
+        falses.push(this.emit(OPC_JUMP, 0));
+        this.patchHere(jTrue);
+        this.sdepth = d;
+        this.definite = savedDefinite;
+        return falses;
+    }
+
     pub safe modifier func cCompare(left: Expr, cops: list[int], rights: list[Expr], p: int): void {
         let d = this.sdepth;
         this.cExpr(left);
@@ -2420,28 +2736,35 @@ pub class Compiler {
         this.emit(OPC_BUILD_LIST, 0);
         # A call with no keyword arguments has None for its keyword dict:
         # no dict is made, and CALL_EX can run as a CALL (Interp.vmExArrange).
-        var anyKw = false;
+        # One whose only keywords are one **mapping (which comes last) has
+        # the mapping (DM_SOLE): no dict is made for the call either.
+        var nKw = 0;
+        var nDStar = 0;
         for (a in args) {
             match a {
-                Arg.Kw(_, _) => { anyKw = true; },
-                Arg.DStar(_) => { anyKw = true; },
+                Arg.Kw(_, _) => { nKw += 1; },
+                Arg.DStar(_) => { nDStar += 1; },
                 _ => {},
             }
         }
-        if (anyKw) {
-            this.emit(OPC_BUILD_MAP, 0);
-        } else {
+        let sole = nKw == 0 and nDStar == 1;
+        if (nKw + nDStar == 0) {
             this.constant(Value.VNone);
+        } else if (!sole) {
+            this.emit(OPC_BUILD_MAP, 0);
         }
+        # Where the list is below a value just pushed: under the keyword
+        # dict, or right under it when the mapping comes after the list.
+        let depth = if (sole) { 1 } else { 2 };
         for (a in args) {
             match a {
                 Arg.Pos(x) => {
                     this.cExpr(x);
-                    this.emit(OPC_LIST_APPEND, 2);
+                    this.emit(OPC_LIST_APPEND, depth);
                 },
                 Arg.Star(x) => {
                     this.cExpr(x);
-                    this.emit(OPC_LIST_EXTEND, 5);
+                    this.emit(OPC_LIST_EXTEND, depth * 2 + 1);
                 },
                 Arg.Kw(name, x) => {
                     this.cExpr(x);
@@ -2449,10 +2772,53 @@ pub class Compiler {
                 },
                 Arg.DStar(x) => {
                     this.cExpr(x);
-                    this.emit(OPC_DICT_MERGE, meth);
+                    this.emit(OPC_DICT_MERGE, if (sole) { meth + DM_SOLE } else { meth });
                 },
             }
         }
+    }
+
+    ## For CALL_EX and CALL_METHOD_EX of a call whose only arguments are *x,
+    ## or *x and then **y: pushes x where cArgsEx pushes the argument list,
+    ## and None or y for the keywords as cArgsEx does, and returns true. No
+    ## list is made: CALL_EX spreads an exact tuple or list as it is, and
+    ## checks and iterates anything else (Interp.vmStarItems) after **y was
+    ## evaluated, as CPython's CALL_FUNCTION_EX does. False, nothing
+    ## emitted, for other arguments.
+    pub safe modifier func cStarOnlyArgs(args: list[Arg], meth: int): bool {
+        if (args.len() < 1 or args.len() > 2) {
+            return false;
+        }
+        var only = false;
+        match args[0] {
+            Arg.Star(_) => { only = true; },
+            _ => {},
+        }
+        if (only and args.len() == 2) {
+            match args[1] {
+                Arg.DStar(_) => {},
+                _ => { only = false; },
+            }
+        }
+        if (!only) {
+            return false;
+        }
+        match args[0] {
+            Arg.Star(x) => { this.cExpr(x); },
+            _ => {},
+        }
+        if (args.len() == 1) {
+            this.constant(Value.VNone);
+        } else {
+            match args[1] {
+                Arg.DStar(y) => {
+                    this.cExpr(y);
+                    this.emit(OPC_DICT_MERGE, meth + DM_SOLE);
+                },
+                _ => {},
+            }
+        }
+        return true;
     }
 
     pub safe modifier func cCall(callee: Expr, args: list[Arg], p: int): void {
@@ -2504,6 +2870,19 @@ pub class Compiler {
                 }
             },
             Expr.Attribute(objE, name, ap) => {
+                # A plain call (CALL_METHOD) keeps a place for the method
+                # under the receiver, at the call's position (a line of its
+                # own starts there).
+                var nulled = false;
+                if (allPos and name != "_getframe") {
+                    if (this.recStacks) {
+                        this.nullPos.push(this.sdepth);
+                        nulled = true;
+                    }
+                    let sp0 = this.setPos(p);
+                    this.emit(OPC_PUSH_NULL, 0);
+                    this.unsetPos(sp0);
+                }
                 this.cExpr(objE);
                 if (name == "_getframe") {
                     this.cArgsEx(args, this.nameIndex(name) + 1);
@@ -2523,6 +2902,9 @@ pub class Compiler {
                     let at = this.emit(OPC_CALL_METHOD, this.nameIndex(name) * 256 + npos);
                     this.unsetPos(sp);
                     this.altPos(at, ap);
+                    if (nulled) {
+                        let _ = this.nullPos.pop();
+                    }
                     return;
                 }
                 if (kwOnly) {
@@ -2549,7 +2931,9 @@ pub class Compiler {
                     this.altPos(at, ap);
                     return;
                 }
-                this.cArgsEx(args, this.nameIndex(name) + 1);
+                if (!this.cStarOnlyArgs(args, this.nameIndex(name) + 1)) {
+                    this.cArgsEx(args, this.nameIndex(name) + 1);
+                }
                 let sp = this.setPos(p);
                 let at = this.emit(OPC_CALL_METHOD_EX, this.nameIndex(name));
                 this.unsetPos(sp);
@@ -2594,7 +2978,9 @@ pub class Compiler {
             this.unsetPos(sp);
             return;
         }
-        this.cArgsEx(args, 0);
+        if (!this.cStarOnlyArgs(args, 0)) {
+            this.cArgsEx(args, 0);
+        }
         let sp = this.setPos(p);
         this.emit(OPC_CALL_EX, 0);
         this.unsetPos(sp);
@@ -2796,6 +3182,18 @@ pub class Compiler {
         }
     }
 
+    ## Whether op and its argument a load a str constant.
+    func isStrConst(op: int, a: int): bool {
+        if (op != OPC_LOAD_CONST) {
+            return false;
+        }
+        match this.consts[a] {
+            Value.VStr(_) => { return true; },
+            _ => {},
+        }
+        return false;
+    }
+
     ## Marks the sequences the VM runs as one instruction (OPC_FUSED_*).
     safe modifier func fuse(): void {
         let n = this.ops.len();
@@ -2820,6 +3218,24 @@ pub class Compiler {
                     this.ops[i] = OPC_FUSED_ARITH;
                 } else if (intOperand and o3 == OPC_COMPARE_OP) {
                     this.ops[i] = OPC_FUSED_COMPARE;
+                    # (Its second load stays one: FUSED_COMPARE reads it.)
+                    i += 2;
+                } else if (o3 == OPC_BINARY_SUBSCR and (intOperand or this.isStrConst(nx, this.ops[i + 3]))) {
+                    this.ops[i] = OPC_FUSED_SUBSCR;
+                    # (Its second load stays one: FUSED_SUBSCR reads it.)
+                    i += 2;
+                } else if (o3 == OPC_STORE_SUBSCR and (intOperand or this.isStrConst(nx, this.ops[i + 3]))) {
+                    this.ops[i] = OPC_FUSED_STORE_SUBSCR;
+                    i += 2;
+                }
+            } else if (op == OPC_LOAD_FAST and nx == OPC_COMPARE_OP) {
+                this.ops[i] = OPC_FUSED_COMPARE_LOCAL;
+            } else if (op == OPC_LOAD_FAST and nx == OPC_LOAD_ATTR) {
+                this.ops[i] = OPC_FUSED_LOAD_ATTR;
+            } else if (op == OPC_LOAD_CONST and nx == OPC_COMPARE_OP) {
+                match this.consts[this.ops[i + 1]] {
+                    Value.VInt(_) => { this.ops[i] = OPC_FUSED_COMPARE_CONST; },
+                    _ => {},
                 }
             }
             i += 2;
@@ -2883,6 +3299,8 @@ pub class Compiler {
         }
         outer.push(fd.locals);
         let w = NameUses(outer);
+        let fdl = fd;
+        fdl.ensureBody();
         w.stmts(fd.body);
         var found: list[string] = [];
         for (n in fd.locals) {
@@ -3038,13 +3456,19 @@ func constTupleOf(elts: list[Expr]): Option[Value] {
             _ => { return None; },
         }
     }
-    let folded = Value.VTuple(o_ = PyTuple(constTupleId(), items));
+    var t = PyTuple(constTupleId());
+    safe { t.items = items; }
+    let folded = Value.VTuple(o_ = t);
     return Some(folded);
 }
 
 ## A tuple object of constants (CALL_KW's keyword names).
+## (A tuple constant's id is its own: Interp.vmKwPlace keys its memo of a
+## call's parameter order on the keyword names' tuple.)
 func tupleOfConsts(items: list[Value]): PyTuple {
-    return PyTuple(0, items);
+    var t = PyTuple(constTupleId());
+    safe { t.items = items; }
+    return t;
 }
 
 ## The names a comprehension's `for` clauses bind, in order.
@@ -3347,6 +3771,14 @@ pub safe func functionStacks(fd: FuncDef, filename: string, qual: string): Optio
 pub safe func compileFunction(fd: FuncDef, filename: string, qual: string): Option[CodeObj] {
     let prefix = if (fd.annScope) { qual.slice(0, qual.len() - fd.name.len()) } else { qual + ".<locals>." };
     return compileFuncBody(fd, filename, qual, prefix, [], true, CompileLog());
+}
+
+## compileFunction for a function whose closure is a module's namespace
+## (or a class body run directly in one): a name it does not bind is a
+## global, as in a module's own compilation (Interp.vmPrepare).
+pub safe func compileModuleFunction(fd: FuncDef, filename: string, qual: string): Option[CodeObj] {
+    let prefix = if (fd.annScope) { qual.slice(0, qual.len() - fd.name.len()) } else { qual + ".<locals>." };
+    return compileFuncBody(fd, filename, qual, prefix, [], false, CompileLog());
 }
 
 ## A class body: its names live in the class namespace (LOAD_NAME and

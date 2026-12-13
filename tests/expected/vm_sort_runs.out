@@ -1,0 +1,33 @@
+0 0 0 0 0 True
+1 0 0 0 0 True
+2 1 1 1 1 True
+3 2 2 2 2 True
+31 30 30 30 30 True
+32 31 31 31 31 True
+33 32 32 32 32 True
+63 62 62 62 62 True
+64 63 63 63 63 True
+65 64 64 64 64 True
+100 99 99 99 99 True
+129 128 128 128 128 True
+1000 999 999 999 999 True
+10 False True [0d, 0e, 0g, 0j, 1b, 2a]
+10 True True [4f, 4i, 3c, 2a, 2h, 1b]
+70 False True [0c, 0d, 0g, 0i, 0l, 0n]
+70 True True [4a, 4j, 4m, 4p, 4r, 4s]
+300 False True [0g, 0h, 0r, 0s, 0v, 0w]
+300 True True [4i, 4j, 4n, 4p, 4y, 4h]
+[1d, 2b, 2c, 2e, 3a]
+[3a, 2b, 2c, 2e, 1d]
+[(0, 'r000'), (0, 'r001'), (0, 'r003'), (0, 'r005'), (0, 'r006')] [(3, 'r100'), (3, 'r098'), (3, 'r097')] [(2, 'r000'), (1, 'r000'), (0, 'r000')]
+[False, 0.25, True, 1, 1.5, 2, 2.0, 3, 7] [7, 3, 2, 2.0, 1.5, True, 1, 0.25, False]
+True [(0, 28), (0, 83), (0, 99), (0, 187)] [(49, 82), (49, 188)]
+True 348 261
+True
+True [(0, 'a'), (1, 'b'), (2, 'a'), (3, 'b')] [(1199, 'c'), (1201, 'c')] 1200
+True [0a, 0a, 0b, 0b, 0c, 1a] [299c, 299c, 300c]
+['fig', 'fig', 'pear', 'kiwi', 'date', 'apple', 'apple', 'banana', 'cherry'] ['cherry', 'banana', 'apple', 'apple', 'pear', 'kiwi', 'date', 'fig', 'fig']
+TypeError '<' not supported between instances of 'int' and 'str'
+TypeError '<' not supported between instances of 'int' and 'K'
+TypeError '<' not supported between instances of 'tuple' and 'NoneType'
+--- exit 0

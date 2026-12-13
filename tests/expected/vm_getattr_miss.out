@@ -1,0 +1,32 @@
+dflt False 1 base
+method True True None
+[2, 3, 4, 5]
+gone False 4
+from Extra no kind now False
+gone again base
+hook:anything False dflt
+KeyError 'boom'
+KeyError 'boom'
+miss
+late hook x True
+miss False
+let in - True False
+good dflt False
+ValueError bad property
+1 unset False no slot False
+in the dict unset miss
+1 False miss
+None None 2 None None
+mod None miss True
+('x',) miss None
+5 miss True False
+True True True miss
+False False __main__ True
+cls miss 1 str miss True
+TypeError attribute name must be string, not 'int'
+TypeError attribute name must be string, not 'NoneType'
+True True miss
+True True True True False
+base miss False True False
+7 3 5
+--- exit 0

@@ -541,7 +541,12 @@ The same holds for a `for` loop over a list field whose body makes such a
 call: the list is copied before the loop starts. It was copied in
 `map`'s and `zip`'s steps (`for (s in it.subs)`, around `iterNext`), in a
 tuple's hash (`for (x in t.items)`, around `hashInt`), in `x in t` and
-`except (A, B)` (around `pyEq` and `excMatches`): `list(map(abs, l))` of
+`except (A, B)` (around `pyEq` and `excMatches`), and in a tuple's `==`
+and order comparisons and `isinstance(x, (A, B))`, which passed the
+tuple's `items` to `seqEq`, `seqCompare` and `isInstanceAny` (they take
+the `PyTuple` now: `t1 == t2` went from 380 ns to 92 ns), and in each
+`str.format` of a cached format, whose pieces a `dict[string,
+list[string]]` handed out as a copy (`FmtParts` now): `list(map(abs, l))` of
 ten items took 3.9 us and takes 2.9 us with the loops indexing the field
 in place (`while (k < n) { ... t.items[k] ... }`, 2026-12-10). A loop
 whose body calls nothing that may write, such as `classLookup`'s over

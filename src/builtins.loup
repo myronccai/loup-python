@@ -111,6 +111,38 @@ func doubleBits(x: float): int {
     return reinterpret[float, int](x);
 }
 
+## round(a, n) for a float 2^-10 <= a < 2^39 and 0 <= n <= 4; -1.0 for
+## any other. a == m * 2^e (floatParts, 2^52 <= m < 2^53), so a * 10^n is
+## m * 5^n * 2^(e + n): the product fits in 64 bits and the shift is
+## between 10 and 62. The integer q nearest it, ties to even, is below
+## 2^53, and q / 10^n is the quotient of two exact doubles, correctly
+## rounded: the float nearest q * 10^-n, which is what rounding the exact
+## decimal digits gives (roundFloat, CPython's double_round).
+pub func roundFloatSmall(a: float, n: int): float {
+    if (n < 0 or n > 4 or !(a >= 0.0009765625) or !(a < 549755813888.0)) {
+        return -1.0;
+    }
+    let (m, e) = floatParts(a);
+    var p5 = 1;
+    var p10 = 1;
+    var k = 0;
+    while (k < n) {
+        p5 = p5 * 5;
+        p10 = p10 * 10;
+        k += 1;
+    }
+    let prod = m * p5;
+    let sh = 0 - (e + n);
+    var q = prod >> sh;
+    let rest = prod - (q << sh);
+    let half = 1 << (sh - 1);
+    if (rest > half or (rest == half and q % 2 == 1)) {
+        q += 1;
+    }
+    let r = (q as float) / (p10 as float);
+    return r;
+}
+
 ## The float whose binary64 bit pattern is n (a signed 64-bit integer).
 @unsafe("a float from its bit pattern, as struct unpacks it")
 func bitsDouble(n: int): float {
@@ -144,6 +176,9 @@ func dlSum(a: float, b: float): (float, float) {
 
 pub class Builtins : TypeMethods {
     pub var regexes: list[RxProg] = [];
+    ## The VM of each program in regexes, made with it and used by every
+    ## call of it: no new VM and lists for each match (regexFunc).
+    pub var rxVms: list[RxVM] = [];
     pub var rxSubject: RxSubject = RxSubject();
     pub var dspFileMethod: dict[string, int] = {"__repr__": 1, "__enter__": 1, "__iter__": 1, "isatty": 1, "fileno": 1, "close": 1, "__exit__": 1, "write": 2, "writelines": 2, "flush": 2, "read": 2, "readline": 2, "readlines": 2, "__next__": 2, "seek": 2, "tell": 2, "truncate": 2, "readable": 2, "writable": 2};
     pub var dspMathFunc: dict[string, int] = {"floor": 1, "ceil": 1, "trunc": 1, "isqrt": 8, "factorial": 8, "comb": 8, "perm": 8, "gcd": 2, "lcm": 2, "isclose": 2, "prod": 2, "fsum": 2, "dist": 3, "hypot": 3, "frexp": 3, "ldexp": 3, "modf": 4, "isfinite": 4, "isinf": 4, "isnan": 4, "copysign": 4, "fmod": 4, "atan2": 5, "pow": 5, "log": 5, "nextafter": 6, "ulp": 6, "remainder": 6, "sumprod": 6, "fma": 7, "fmax": 7, "fmin": 7, "isnormal": 7, "issubnormal": 7, "signbit": 7};
@@ -473,6 +508,13 @@ pub class Builtins : TypeMethods {
         }
         if (!bound) {
             if (args.len() == 0) {
+                let owner = this.methodOwnerName(ownerKind);
+                if (owner != "" and !name.contains(".")) {
+                    if (name.len() > 4 and name.startsWith("__") and name.ends_with("__")) {
+                        return this.typeError(i"descriptor '{$ name $}' of '{$ owner $}' object needs an argument");
+                    }
+                    return this.typeError(i"unbound method {$ owner $}.{$ name $}() needs an argument");
+                }
                 return this.typeError(i"unbound method {$ name $}() needs an argument");
             }
             sv = args[0];
@@ -625,6 +667,9 @@ pub class Builtins : TypeMethods {
         }
         if (name.startsWith("slotget.") or name.startsWith("slotset.") or name.startsWith("slotdel.")) {
             return this.slotMemberCall(name, sv, args);
+        }
+        if (name.startsWith("tupleget.")) {
+            return this.tupleGetCall(name, sv);
         }
         if (name.startsWith("typeattrset.") or name.startsWith("typeattrdel.")) {
             # type.__dict__'s writable getsets: on a class only.
@@ -899,7 +944,7 @@ pub class Builtins : TypeMethods {
             return this.dunderNe(sv, args[0]);
         }
         if (name == "object.__hash__") {
-            return Value.VInt(i_ = this.identity(sv) / 16);
+            return Value.VInt(i_ = this.objHash(sv));
         }
         if (name == "object.__setattr__") {
             let attr = this.attrNameOf(args[0]);
@@ -1032,6 +1077,7 @@ pub class Builtins : TypeMethods {
         if (name == "BaseException.__init__") {
             match sv {
                 VInst(o) => {
+                    this.rejectExcKeywords(o.cls, kwargs);
                     this.initExcArgs(o, args);
                     this.initExcKwargs(o, kwargs);
                 },
@@ -1156,6 +1202,36 @@ pub class Builtins : TypeMethods {
         return false;
     }
 
+    ## A namedtuple field's value (tupleget.<index>, PyRuntime.tupleGetter):
+    ## the item of the tuple, as tuplegetter_descr_get gives it.
+    pub safe modifier func tupleGetCall(name: string, sv: Value): Value {
+        let index = name.slice(9).toInt();
+        # The item is read where the tuple keeps it: a local list would be
+        # a copy of every item, each call.
+        var tup: Option[PyTuple] = None;
+        match sv {
+            VTuple(t) => { tup = Some(t); },
+            VInst(o) => {
+                match o.native {
+                    VTuple(t) => { tup = Some(t); },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+        match tup {
+            Some(t) => {
+                if (index >= t.items.len()) {
+                    return this.raiseErr("IndexError", "tuple index out of range");
+                }
+                let found = t.items[index];
+                return found;
+            },
+            None => {},
+        }
+        return this.typeError(i"descriptor for index '{$ index $}' for tuple subclasses doesn't apply to '{$ this.typeName(sv) $}' object");
+    }
+
     ## A __slots__ member's value (slotget), assignment (slotset) and
     ## deletion (slotdel).
     pub safe modifier func slotMemberCall(name: string, sv: Value, args: list[Value]): Value {
@@ -1177,7 +1253,7 @@ pub class Builtins : TypeMethods {
         if (op == "slotget") {
             match vget(o.attrs, n) {
                 Some(val) => { return val; },
-                None => { return this.raiseErr("AttributeError", i"'{$ o.cls.name $}' object has no attribute '{$ n $}'"); },
+                None => { return this.raiseErr("AttributeError", i"'{$ this.typeFullName(sv) $}' object has no attribute '{$ n $}'"); },
             }
         }
         if (op == "slotset") {
@@ -1291,7 +1367,7 @@ pub class Builtins : TypeMethods {
     pub safe modifier func firstWeakref(v: Value): Value {
         match this.loadedModule("_weakref") {
             Some(wm) => {
-                let refs = this.toList(this.callValue(this.getAttr(wm, "getweakrefs"), [v], {}));
+                let refs = this.toList(this.callValue1(this.getAttr(wm, "getweakrefs"), v));
                 if (refs.len() > 0) {
                     return refs[0];
                 }
@@ -1338,7 +1414,7 @@ pub class Builtins : TypeMethods {
             if (this.excIs(excValue(e), "AttributeError")) {
                 return Value.VNone;
             }
-            throw PyExc(excValue(e), e.tb);
+            throw PyExc(excValue(e));
         }
     }
 
@@ -1367,7 +1443,7 @@ pub class Builtins : TypeMethods {
                     this.setAttr(sv, "__doc__", pdoc);
                 } catch (PyExc as e) {
                     if (w.getterDoc or !this.excIs(excValue(e), "AttributeError")) {
-                        throw PyExc(excValue(e), e.tb);
+                        throw PyExc(excValue(e));
                     }
                 }
             },
@@ -1440,7 +1516,7 @@ pub class Builtins : TypeMethods {
                         match w.fnv {
                             VNone => { this.propertyNoAccessor(w, this.typeOf(inst), "", "getter");
                             return Value.VNone; },
-                            _ => { return this.callValue(w.fnv, [inst], {}); },
+                            _ => { return this.callValue1(w.fnv, inst); },
                         }
                     }
                     if (name == "property.__set__") {
@@ -1454,7 +1530,7 @@ pub class Builtins : TypeMethods {
                     match w.fdel {
                         VNone => { this.propertyNoAccessor(w, this.typeOf(inst), "", "deleter");
                             return Value.VNone; },
-                        _ => { return this.callValue(w.fdel, [inst], {}); },
+                        _ => { return this.callValue1(w.fdel, inst); },
                     }
                 },
                 _ => {},
@@ -1704,13 +1780,13 @@ pub class Builtins : TypeMethods {
                 match this.iterNext(it) {
                     Some(v) => {
                         if (this.truthy(v) == want) {
-                            return Value.VBool(b_ = want);
+                            return if (want) { this.vTrue } else { this.vFalse };
                         }
                     },
                     None => { break; },
                 }
             }
-            return Value.VBool(b_ = !want);
+            return if (want) { this.vFalse } else { this.vTrue };
         }
         return this.callGlobalC3(name, args, kwargs);
     }
@@ -1723,17 +1799,7 @@ pub class Builtins : TypeMethods {
         if (name == "hasattr") {
             this.needArgs("hasattr", args, 2, 2);
             let attr = this.attrNameOf(args[1]);
-            try {
-                match this.getAttrOpt(args[0], attr) {
-                    Some(_) => { return Value.VBool(b_ = true); },
-                    None => { return Value.VBool(b_ = false); },
-                }
-            } catch (PyExc as e) {
-                if (this.excIs(excValue(e), "AttributeError")) {
-                    return Value.VBool(b_ = false);
-                }
-                throw PyExc(excValue(e), e.tb);
-            }
+            return Value.VBool(b_ = this.hasAttrNamed(args[0], attr));
         }
         if (name == "getattr") {
             this.needArgs("getattr", args, 2, 3);
@@ -1741,17 +1807,7 @@ pub class Builtins : TypeMethods {
             if (args.len() == 2) {
                 return this.getAttr(args[0], attr);
             }
-            try {
-                match this.getAttrOpt(args[0], attr) {
-                    Some(v) => { return v; },
-                    None => { return args[2]; },
-                }
-            } catch (PyExc as e) {
-                if (this.excIs(excValue(e), "AttributeError")) {
-                    return args[2];
-                }
-                throw PyExc(excValue(e), e.tb);
-            }
+            return this.getAttrOr(args[0], attr, args[2]);
         }
         if (name == "setattr") {
             this.needArgs("setattr", args, 3, 3);
@@ -1874,7 +1930,9 @@ pub class Builtins : TypeMethods {
         let na = this.nativeOf(a);
         let nb = this.nativeOf(b);
         if (this.isRealV(na) and this.isRealV(nb)) {
-            return this.mkTuple([this.binop(OP_FLOORDIV, na, nb), this.binop(OP_MOD, na, nb)]);
+            let q = this.binop(OP_FLOORDIV, na, nb);
+            let r = this.binop(OP_MOD, na, nb);
+            return this.mkPair(q, r);
         }
         return this.typeError(i"unsupported operand type(s) for divmod(): '{$ this.typeName(a) $}' and '{$ this.typeName(b) $}'");
     }
@@ -2068,7 +2126,7 @@ pub class Builtins : TypeMethods {
                 VClass(dc) => {
                     match this.metaDunder(dc, "__dir__") {
                         Some(h) => {
-                            let listed = this.toList(this.callValue(h, [], {}));
+                            let listed = this.toList(this.callValue0(h));
                             return this.callGlobal("sorted", [this.mkList(listed)], {});
                         },
                         None => {},
@@ -2104,7 +2162,7 @@ pub class Builtins : TypeMethods {
                     }
                     match dm.scope.vars.get("__dir__") {
                         Some(h) => {
-                            let listed = this.toList(this.callValue(h, [], {}));
+                            let listed = this.toList(this.callValue0(h));
                             return this.callGlobal("sorted", [this.mkList(listed)], {});
                         },
                         None => {},
@@ -2281,14 +2339,14 @@ pub class Builtins : TypeMethods {
         var best = items[0];
         var bestKey = match keyf {
             VNone => best,
-            _ => this.callValue(keyf, [best], {}),
+            _ => this.callValue1(keyf, best),
         };
         var i = 1;
         while (i < items.len()) {
             let x = items[i];
             let kx = match keyf {
                 VNone => x,
-                _ => this.callValue(keyf, [x], {}),
+                _ => this.callValue1(keyf, x),
             };
             let better = if (isMax) { this.greaterQuick(kx, bestKey) } else { this.lessThan(kx, bestKey) };
             if (better) {
@@ -2518,6 +2576,10 @@ pub class Builtins : TypeMethods {
             return if (neg) { -0.0 } else { 0.0 };
         }
         let a = if (neg) { -f } else { f };
+        let quick = roundFloatSmall(a, n);
+        if (quick >= 0.0) {
+            return if (neg) { -quick } else { quick };
+        }
         let (d0, p0) = exactDigits(a);
         let (digits, point) = roundDigits(d0, p0, n);
         let r = parseFloat("0." + digits + "e" + str(point)).unwrap_or(0.0);
@@ -3145,7 +3207,7 @@ pub class Builtins : TypeMethods {
         let prepared = this.callMethod(typesMod, "prepare_class", [nameV, bases, Value.VDict(o_ = kwds)], {});
         let parts = this.toList(prepared);
         let (meta, ns, metaKw) = (parts[0], parts[1], parts[2]);
-        this.callValue(bodyFn, [], {});
+        this.callValue0(bodyFn);
         if (!this.identical(bases, origBases)) {
             this.setItem(ns, Value.VStr(s_ = "__orig_bases__"), origBases);
         }
@@ -3318,7 +3380,7 @@ pub class Builtins : TypeMethods {
         # cls.__slotnames__ (as CPython's object_getstate_default has it do).
         let names = match vget(o.cls.attrs, "__slotnames__") {
             Some(x) => x,
-            None => this.callValue(this.getAttr(copyreg, "_slotnames"), [Value.VClass(o_ = o.cls)], {}),
+            None => this.callValue1(this.getAttr(copyreg, "_slotnames"), Value.VClass(o_ = o.cls)),
         };
         match names {
             VList(nl) => {
@@ -3375,7 +3437,7 @@ pub class Builtins : TypeMethods {
             },
             _ => {},
         }
-        return this.mkTuple([first, Value.VDict(o_ = slots)]);
+        return this.mkPair(first, Value.VDict(o_ = slots));
     }
 
     ## Calls a function of lib/_reduce.py.
@@ -3537,7 +3599,7 @@ pub class Builtins : TypeMethods {
                     let owner = if (parts.len() > 1) { parts[0] } else { this.kindName(b.ownerKind) };
                     target = vget(this.builtinsDict, owner) ?? Value.VNone;
                 }
-                return this.mkTuple([this.builtinRef("getattr"), this.mkTuple([target, short])]);
+                return this.mkTuple([this.builtinRef("getattr"), this.mkPair(target, short)]);
             },
             VMethod(m) => {
                 return this.mkTuple([this.builtinRef("getattr"), this.mkTuple([m.selfv, this.getAttr(m.fnv, "__name__")])]);
@@ -3587,7 +3649,11 @@ pub class Builtins : TypeMethods {
                     return Value.VInt(i_ = 0);
                 }
                 if (k == IT_SEQ) {
-                    let left = it.items.len() - it.pos;
+                    let n = match it.tup {
+                        Some(t) => t.items.len(),
+                        None => it.items.len(),
+                    };
+                    let left = n - it.pos;
                     return Value.VInt(i_ = if (left > 0) { left } else { 0 });
                 }
                 if (k == IT_SEQREV) {
@@ -3669,7 +3735,7 @@ pub class Builtins : TypeMethods {
             let zt = this.mkTuple(it.subs);
             match it.fnv {
                 VBool(_) => { return this.mkTuple([this.builtinRef("zip"), zt, Value.VBool(b_ = true)]); },
-                _ => { return this.mkTuple([this.builtinRef("zip"), zt]); },
+                _ => { return this.mkPair(this.builtinRef("zip"), zt); },
             }
         }
         if (tn == "map") {
@@ -3680,7 +3746,7 @@ pub class Builtins : TypeMethods {
             if (it.strict) {
                 return this.mkTuple([this.builtinRef("map"), this.mkTuple(margs), Value.VBool(b_ = true)]);
             }
-            return this.mkTuple([this.builtinRef("map"), this.mkTuple(margs)]);
+            return this.mkPair(this.builtinRef("map"), this.mkTuple(margs));
         }
         if (tn == "filter") {
             return this.mkTuple([this.builtinRef("filter"), this.mkTuple([it.fnv, it.subs[0]])]);
@@ -4831,7 +4897,7 @@ pub class Builtins : TypeMethods {
                     Some(m) => {
                         var r = Value.VNone;
                         try {
-                            r = this.callValue(this.bindAttr(m, v, o.cls), [], {});
+                            r = this.callValue0(this.bindAttr(m, v, o.cls));
                         } catch (PyExc as e) {
                             if (this.excIs(excValue(e), "TypeError")) {
                                 return;
@@ -4956,9 +5022,9 @@ pub class Builtins : TypeMethods {
         }
         if (k == BK_RANGE) {
             this.needArgs("range", args, 1, 3);
-            var start = Value.VInt(i_ = 0);
-            var stop = Value.VInt(i_ = 0);
-            var step = Value.VInt(i_ = 1);
+            var start = this.smallInts[0];
+            var stop = this.smallInts[0];
+            var step = this.smallInts[1];
             if (args.len() == 1) {
                 stop = this.intValueOf(args[0]);
             } else {
@@ -4968,7 +5034,7 @@ pub class Builtins : TypeMethods {
                     step = this.intValueOf(args[2]);
                 }
             }
-            if (this.pyEq(step, Value.VInt(i_ = 0))) {
+            if (this.pyEq(step, this.smallInts[0])) {
                 return this.raiseErr("ValueError", "range() arg 3 must not be zero");
             }
             return this.mkRangeValue(start, stop, step);
@@ -5116,11 +5182,13 @@ pub class Builtins : TypeMethods {
             return Value.VIter(o_ = it);
         }
         if (k == BK_REVERSED) {
-            this.needArgs("reversed", args, 1, 1);
+            if (args.len() != 1) {
+                return this.typeError(i"reversed expected 1 argument, got {$ args.len() $}");
+            }
             match args[0] {
                 Value.VClass(rc) => {
                     match this.metaDunder(rc, "__reversed__") {
-                        Some(h) => { return this.getIter(this.callValue(h, [], {})); },
+                        Some(h) => { return this.getIter(this.callValue0(h)); },
                         None => {},
                     }
                 },
@@ -6133,16 +6201,15 @@ pub class Builtins : TypeMethods {
         if (plainFloatText(text)) {
             # Most text is a plain number: parsed as parseFloatText would,
             # without first quoting the text for its error message.
+            # (to_float, as the parser reads float literals: Loup's
+            # parseFloat trims, lower-cases and checks the text again
+            # before it, 700 ns against 30.)
             let c0 = text.byteAt(0);
             let signed = c0 == 45 or c0 == 43;
             let digits = if (signed) { text.slice(1) } else { text };
-            match parseFloat(digits) {
-                Ok(f) => {
-                    let value = if (c0 == 45) { -f } else { f };
-                    return value;
-                },
-                Err(_) => {},
-            }
+            let f = digits.to_float();
+            let value = if (c0 == 45) { -f } else { f };
+            return value;
         }
         let parsed = this.parseFloatShown(text, strRepr(text));
         return parsed;
@@ -6308,7 +6375,7 @@ pub class Builtins : TypeMethods {
         }
         match this.getAttrOpt(ns, "keys") {
             Some(km) => {
-                for (k in this.toList(this.callValue(km, [], {}))) {
+                for (k in this.toList(this.callValue0(km))) {
                     match this.strKeyOf(k) {
                         Some(kn) => {
                             names.push(kn);
@@ -6499,7 +6566,7 @@ pub class Builtins : TypeMethods {
                     made = this.mroFor(c);
                 } catch (PyExc as e) {
                     this.mroPending.remove(c.id);
-                    throw PyExc(excValue(e), e.tb);
+                    throw PyExc(excValue(e));
                 }
                 this.mroPending.remove(c.id);
                 c.setMro(made);
@@ -6524,7 +6591,7 @@ pub class Builtins : TypeMethods {
                             } catch (PyExc as e) {
                                 let note = i"Error calling __set_name__ on '{$ o.cls.name $}' instance {$ strRepr(names[i]) $} in '{$ c.name $}'";
                                 this.callMethod(excValue(e), "add_note", [Value.VStr(s_ = note)], {});
-                                throw PyExc(excValue(e), e.tb);
+                                throw PyExc(excValue(e));
                             }
                         },
                         None => {
@@ -6751,7 +6818,7 @@ pub class Builtins : TypeMethods {
             },
             None => {},
         }
-        let l = PyList(this.newId(), []);
+        let l = PyList(this.newId());
         o.setAttr(key, Value.VList(o_ = l));
         return l;
     }
@@ -7411,34 +7478,40 @@ pub class Builtins : TypeMethods {
     ## runs the Loup implementation and turns a Loup exception escaping it
     ## into the matching Python exception.
     pub safe modifier func callExt(name: string, selfv: Value, bound: bool, args: list[Value], kwargs: dict[string, Value]): Value {
-        if (!this.extFuncs.contains_key(name)) {
+        let fo = this.extFuncs.get(name);
+        if (fo.is_none()) {
             return this.raiseErr("SystemError", "unknown Loup extension function " + name);
         }
-        let f = this.extFuncs[name];
-        var sv = Value.VNone;
-        var rest = args;
-        var shown = f.short;
-        var sc = 0;
-        if (f.kind != EXT_FUNC) {
-            let cls = this.extTypes[f.owner];
-            if (bound) {
-                sv = selfv;
-            } else {
-                if (args.len() == 0) {
-                    return this.typeError(i"unbound method {$ cls.name $}.{$ f.short $}() needs an argument");
-                }
-                sv = args[0];
-                rest = args.slice(1);
-            }
-            if (!this.isInstanceOf(sv, cls)) {
-                return this.typeError(i"descriptor '{$ f.short $}' for '{$ f.owner $}' objects doesn't apply to a '{$ this.typeName(sv) $}' object");
-            }
-            shown = cls.name + "." + f.short;
-            sc = 1;
+        let f = fo.unwrap();
+        if (f.kind == EXT_FUNC) {
+            let c = ExtCall(this, f.short, "", Value.VNone, 0, f.params, f.qualname, args);
+            c.bind(kwargs);
+            return this.runExt(f, c);
         }
-        let c = ExtCall(this, shown, sv, sc);
-        c.setQualname(f.qualname);
-        c.bind(f.params, rest, kwargs);
+        let cls = this.extTypes[f.owner];
+        var sv = selfv;
+        if (!bound) {
+            if (args.len() == 0) {
+                return this.typeError(i"unbound method {$ cls.name $}.{$ f.short $}() needs an argument");
+            }
+            sv = args[0];
+        }
+        if (!this.isInstanceOf(sv, cls)) {
+            return this.typeError(i"descriptor '{$ f.short $}' for '{$ f.owner $}' objects doesn't apply to a '{$ this.typeName(sv) $}' object");
+        }
+        if (bound) {
+            let c = ExtCall(this, f.short, cls.name, sv, 1, f.params, f.qualname, args);
+            c.bind(kwargs);
+            return this.runExt(f, c);
+        }
+        let c = ExtCall(this, f.short, cls.name, sv, 1, f.params, f.qualname, args.slice(1));
+        c.bind(kwargs);
+        return this.runExt(f, c);
+    }
+
+    ## Runs a bound extension call, turning a Loup exception escaping it
+    ## into the matching Python exception.
+    pub safe modifier func runExt(f: ExtFunc, c: ExtCall): Value {
         try {
             return f.impl(c);
         } catch (PyExc as e) {
@@ -7926,12 +7999,12 @@ pub class Builtins : TypeMethods {
                 "single_bits", "bits_single", "pickle_dict", "pickle_layout", "pickle_c_type", "import_module", "create_builtin",
                 "embedded_origin", "library_code", "module_code", "stdlib_dir", "decode_source", "import_bootstrap", "machinery", "compile_report",
                 "frame_local_items", "frame_local_get", "frame_local_set", "frame_local_del", "frame_local_has",
-                "frame_local_check", "unraisable", "type_layout"]);
+                "frame_local_check", "unraisable", "type_layout", "tuplegetter", "vm_class"]);
             return Some(Value.VModule(o_ = m));
         }
         if (name == "_regex") {
             let m = this.mkModule("_regex");
-            this.addFuncs(m, "_regex", ["compile", "info", "exec", "scan", "subst"]);
+            this.addFuncs(m, "_regex", ["compile", "info", "exec", "scan", "subst", "match", "matchobj", "findall", "matchlist", "split"]);
             return Some(Value.VModule(o_ = m));
         }
         return None;
@@ -7971,7 +8044,7 @@ pub class Builtins : TypeMethods {
         var envar = "";
         if (this.cfg.ignoreEnvironment == 0) {
             let environ = this.getAttr(this.importNamed("os"), "environ");
-            match this.callValue(this.getAttr(environ, "get"), [Value.VStr(s_ = "PYTHONBREAKPOINT")], {}) {
+            match this.callValue1(this.getAttr(environ, "get"), Value.VStr(s_ = "PYTHONBREAKPOINT")) {
                 Value.VStr(ev) => { envar = ev; },
                 _ => {},
             }
@@ -8024,6 +8097,10 @@ pub class Builtins : TypeMethods {
     }
 
     pub safe modifier func moduleFunc(name: string, args: list[Value], kwargs: dict[string, Value]): Value {
+        # (First: re calls it once per match.)
+        if (name.startsWith("_regex.")) {
+            return this.regexFunc(name.slice(7), args);
+        }
         if (name.startsWith("math.integer.")) {
             return this.mathFunc(name.slice(13), args, kwargs);
         }
@@ -8102,6 +8179,38 @@ pub class Builtins : TypeMethods {
         if (name.startsWith("_loup.pickle_")) {
             return this.pickleNative(name.slice(6), args);
         }
+        if (name == "_loup.vm_class") {
+            # _functools registers its lru_cache wrapper and partial
+            # classes: vm_class("lru_cache_wrapper" or "partial", cls).
+            this.needArgs("vm_class", args, 2, 2);
+            var what = "";
+            match args[0] {
+                VStr(s) => { what = s; },
+                _ => { return this.typeError("vm_class() argument 1 must be str"); },
+            }
+            match args[1] {
+                VClass(c) => {
+                    let callv = this.classLookup(c, "__call__") ?? Value.VNone;
+                    if (what == "lru_cache_wrapper") {
+                        this.lruClassId = c.id;
+                        this.lruCall = callv;
+                    } else if (what == "partial") {
+                        this.partialClassId = c.id;
+                        this.partialCall = callv;
+                    } else {
+                        return this.raiseErr("ValueError", i"vm_class() does not know {$ what $}");
+                    }
+                },
+                _ => { return this.typeError("vm_class() argument 2 must be a class"); },
+            }
+            return Value.VNone;
+        }
+        if (name == "_loup.tuplegetter") {
+            # _collections._tuplegetter(index, doc)
+            this.needArgs("_tuplegetter", args, 2, 2);
+            let index = this.toIndex(args[0]);
+            return this.tupleGetter(index, args[1]);
+        }
         if (name == "_loup.type_layout") {
             # (whether instances have a __dict__, whether they take weak
             # references), as the class's layout gives them
@@ -8112,7 +8221,7 @@ pub class Builtins : TypeMethods {
                 _ => { return this.typeError("type_layout() argument must be a class"); },
             };
             let (_key, hasDict, hasWeak) = this.layoutOf(c);
-            return this.mkTuple([Value.VBool(b_ = hasDict), Value.VBool(b_ = hasWeak)]);
+            return this.mkPair(Value.VBool(b_ = hasDict), Value.VBool(b_ = hasWeak));
         }
         if (name == "_loup.compile_report") {
             return this.compileReportOf(args);
@@ -8163,10 +8272,39 @@ pub class Builtins : TypeMethods {
             }
             return Value.VFloat(f_ = bitsSingle(n));
         }
-        if (name.startsWith("_regex.")) {
-            return this.regexFunc(name.slice(7), args);
-        }
         return this.raiseErr("AttributeError", i"unknown builtin '{$ name $}'");
+    }
+
+    ## hasattr(obj, attr): whether reading the attribute gives a value; an
+    ## AttributeError it raises is False, any other exception propagates.
+    ## getattr(obj, attr, dflt): dflt when the attribute is missing or its
+    ## lookup raises AttributeError.
+    pub safe modifier func getAttrOr(obj: Value, attr: string, dflt: Value): Value {
+        try {
+            match this.getAttrOpt(obj, attr) {
+                Some(v) => { return v; },
+                None => { return dflt; },
+            }
+        } catch (PyExc as e) {
+            if (this.excIs(excValue(e), "AttributeError")) {
+                return dflt;
+            }
+            throw PyExc(excValue(e));
+        }
+    }
+
+    pub safe modifier func hasAttrNamed(obj: Value, attr: string): bool {
+        try {
+            match this.getAttrOpt(obj, attr) {
+                Some(_) => { return true; },
+                None => { return false; },
+            }
+        } catch (PyExc as e) {
+            if (this.excIs(excValue(e), "AttributeError")) {
+                return false;
+            }
+            throw PyExc(excValue(e));
+        }
     }
 
     ## All non-overlapping matches from pos as tuples of flat spans, at most
@@ -8183,11 +8321,7 @@ pub class Builtins : TypeMethods {
             if (!found) {
                 break;
             }
-            var xs: list[Value] = [];
-            for (c in vmm.caps) {
-                xs.push(Value.VInt(i_ = c));
-            }
-            out.push(this.mkTuple(xs));
+            out.push(this.regexSpans(vmm));
             let s = vmm.caps[0];
             let e = vmm.caps[1];
             notEmptyAt = if (e == s) { e } else { -1 };
@@ -8196,39 +8330,414 @@ pub class Builtins : TypeMethods {
         return out;
     }
 
-    ## Replaces up to count matches (0 = all) with a parsed template: a list
-    ## of strings and group numbers. Returns (new string, replacements).
-    pub safe modifier func regexSubst(vm: RxVM, text: string, endpos: int, parts: Value, count: int): Value {
-        let matches = this.regexScan(vm, 0, endpos, count);
-        let items = this.toList(parts);
-        var out: list[string] = [];
-        var last = 0;
-        for (m in matches) {
-            match m {
-                Value.VTuple(t) => {
-                    let s = this.toIndex(t.items[0]);
-                    let e = this.toIndex(t.items[1]);
-                    out.push(text.slice(last, s));
-                    for (part in items) {
-                        match part {
-                            Value.VStr(lit) => { out.push(lit); },
-                            _ => {
-                                let g = this.toIndex(part);
-                                let gs = this.toIndex(t.items[g * 2]);
-                                let ge = this.toIndex(t.items[g * 2 + 1]);
-                                if (gs >= 0 and ge >= 0) {
-                                    out.push(text.slice(gs, ge));
+    ## _regex.match(pattern, string, pos, endpos, mode, Match): what
+    ## lib/_sre.py's Pattern._exec does for a str pattern and an exact str
+    ## with int bounds, the commonest call, without its Python frames: the
+    ## Match instance is made here with the attributes Match.__init__ gives
+    ## it, in its order. NotImplemented for any other call (bytes, a str
+    ## subclass, a bound needing __index__ or out of range, a pattern
+    ## without its attributes), which _exec then makes.
+    pub safe modifier func regexMatchObject(args: list[Value]): Value {
+        if (args.len() != 6) {
+            return Value.VNotImpl;
+        }
+        let hidx = this.regexStrHandle(args[0]);
+        if (hidx < 0) {
+            return Value.VNotImpl;
+        }
+        var text = "";
+        match args[1] {
+            Value.VStr(s) => { text = s; },
+            _ => { return Value.VNotImpl; },
+        }
+        var pos = 0;
+        var endpos = 0;
+        var mode = 0;
+        match args[2] {
+            Value.VInt(n) => { pos = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[3] {
+            Value.VInt(n) => { endpos = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[4] {
+            Value.VInt(n) => { mode = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        var mcls: Option[PyClass] = None;
+        match args[5] {
+            Value.VClass(c) => { mcls = Some(c); },
+            _ => { return Value.VNotImpl; },
+        }
+        var subj = this.rxSubject;
+        safe { subj.load(text); }
+        let n = subj.codes.len();
+        if (pos < 0) {
+            pos = 0;
+        } else if (pos > n) {
+            pos = n;
+        }
+        if (endpos > n) {
+            endpos = n;
+        }
+        if (pos > endpos) {
+            return Value.VNone;
+        }
+        var vm = this.rxVms[hidx];
+        vm.useSubject(subj);
+        var found = false;
+        safe { found = vm.exec(pos, endpos, mode, -1); }
+        if (!found) {
+            return Value.VNone;
+        }
+        let nsmall = this.smallInts.len();
+        let pv = if (pos < nsmall) { this.smallInts[pos] } else { Value.VInt(i_ = pos) };
+        let ev = if (endpos < nsmall) { this.smallInts[endpos] } else { Value.VInt(i_ = endpos) };
+        return this.newMatch(mcls.unwrap(), args[0], args[1], pv, ev, this.regexSpans(vm), args[1]);
+    }
+
+    ## The engine handle of a str Pattern (lib/_sre.py), or -1 for a bytes
+    ## one or anything else.
+    pub safe modifier func regexStrHandle(pv: Value): int {
+        match pv {
+            Value.VInst(po) => {
+                match vget(po.attrs, "_bytes") {
+                    Some(bv) => {
+                        match bv {
+                            Value.VBool(b) => {
+                                if (b) {
+                                    return -1;
                                 }
                             },
+                            _ => { return -1; },
                         }
-                    }
-                    last = e;
+                    },
+                    None => { return -1; },
+                }
+                match vget(po.attrs, "_handle") {
+                    Some(hv) => {
+                        match hv {
+                            Value.VInt(h) => {
+                                if (h >= 0 and h < this.rxVms.len()) {
+                                    return h;
+                                }
+                            },
+                            _ => {},
+                        }
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+        return -1;
+    }
+
+    ## _regex.findall(pattern, string, pos, endpos): lib/_sre.py's
+    ## Pattern.findall for a str pattern and an exact str with int bounds:
+    ## the matches' text, of group 1 with one group, as tuples of the
+    ## groups' text with more ("" for a group that did not take part).
+    ## NotImplemented for any other call, which findall then makes.
+    ## _regex.matchlist(pattern, string, pos, endpos, Match): a list of the
+    ## Match of each non-overlapping match, made as regexMatchObject makes
+    ## one (finditer). NotImplemented for anything but a str pattern on an
+    ## exact str with int bounds.
+    pub safe modifier func regexMatchList(args: list[Value]): Value {
+        if (args.len() != 5) {
+            return Value.VNotImpl;
+        }
+        let hidx = this.regexStrHandle(args[0]);
+        if (hidx < 0) {
+            return Value.VNotImpl;
+        }
+        var text = "";
+        var pos = 0;
+        var endpos = 0;
+        match args[1] {
+            Value.VStr(s) => { text = s; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[2] {
+            Value.VInt(n) => { pos = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[3] {
+            Value.VInt(n) => { endpos = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        var mcls: Option[PyClass] = None;
+        match args[4] {
+            Value.VClass(c) => { mcls = Some(c); },
+            _ => { return Value.VNotImpl; },
+        }
+        var subj = this.rxSubject;
+        safe { subj.load(text); }
+        let n = subj.codes.len();
+        if (pos < 0) {
+            pos = 0;
+        } else if (pos > n) {
+            pos = n;
+        }
+        if (endpos > n) {
+            endpos = n;
+        }
+        var o = PyList(this.newId());
+        if (pos > endpos) {
+            return Value.VList(o_ = o);
+        }
+        var vm = this.rxVms[hidx];
+        vm.useSubject(subj);
+        let cls = mcls.unwrap();
+        let nsmall = this.smallInts.len();
+        let pv = if (pos < nsmall) { this.smallInts[pos] } else { Value.VInt(i_ = pos) };
+        let ev = if (endpos < nsmall) { this.smallInts[endpos] } else { Value.VInt(i_ = endpos) };
+        var p = pos;
+        var notEmptyAt = -1;
+        while (p <= endpos) {
+            var found = false;
+            safe { found = vm.exec(p, endpos, 0, notEmptyAt); }
+            if (!found) {
+                break;
+            }
+            let s = vm.caps[0];
+            let e = vm.caps[1];
+            o.items.push(this.newMatch(cls, args[0], args[1], pv, ev, this.regexSpans(vm), args[1]));
+            notEmptyAt = if (e == s) { e } else { -1 };
+            p = e;
+        }
+        return Value.VList(o_ = o);
+    }
+
+    pub safe modifier func regexFindall(args: list[Value]): Value {
+        if (args.len() != 4) {
+            return Value.VNotImpl;
+        }
+        let hidx = this.regexStrHandle(args[0]);
+        if (hidx < 0) {
+            return Value.VNotImpl;
+        }
+        var text = "";
+        var pos = 0;
+        var endpos = 0;
+        match args[1] {
+            Value.VStr(s) => { text = s; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[2] {
+            Value.VInt(n) => { pos = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[3] {
+            Value.VInt(n) => { endpos = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        var subj = this.rxSubject;
+        safe { subj.load(text); }
+        let n = subj.codes.len();
+        if (pos < 0) {
+            pos = 0;
+        } else if (pos > n) {
+            pos = n;
+        }
+        if (endpos > n) {
+            endpos = n;
+        }
+        var o = PyList(this.newId());
+        if (pos > endpos) {
+            return Value.VList(o_ = o);
+        }
+        var vm = this.rxVms[hidx];
+        vm.useSubject(subj);
+        let ng = this.regexes[hidx].ngroups;
+        var p = pos;
+        var notEmptyAt = -1;
+        while (p <= endpos) {
+            var found = false;
+            safe { found = vm.exec(p, endpos, 0, notEmptyAt); }
+            if (!found) {
+                break;
+            }
+            let s = vm.caps[0];
+            let e = vm.caps[1];
+            if (ng == 0) {
+                o.items.push(Value.VStr(s_ = text.slice(s, e)));
+            } else if (ng == 1) {
+                let gs = vm.caps[2];
+                let ge = vm.caps[3];
+                o.items.push(Value.VStr(s_ = if (gs >= 0 and ge >= 0) { text.slice(gs, ge) } else { "" }));
+            } else {
+                var t = PyTuple(this.newId());
+                var k = 1;
+                while (k <= ng) {
+                    let gs = vm.caps[2 * k];
+                    let ge = vm.caps[2 * k + 1];
+                    t.items.push(Value.VStr(s_ = if (gs >= 0 and ge >= 0) { text.slice(gs, ge) } else { "" }));
+                    k += 1;
+                }
+                o.items.push(Value.VTuple(o_ = t));
+            }
+            notEmptyAt = if (e == s) { e } else { -1 };
+            p = e;
+        }
+        return Value.VList(o_ = o);
+    }
+
+    ## _regex.split(pattern, string, maxsplit): what lib/_sre.py's
+    ## Pattern.split does for a str pattern on an exact str with an int
+    ## maxsplit of 0 or more, the commonest call: the pieces between the
+    ## matches, and each match's groups (None for one that did not take
+    ## part), sliced as the matches are found (the scan is regexScan's).
+    ## NotImplemented for any other call, which split then makes.
+    pub safe modifier func regexSplit(args: list[Value]): Value {
+        if (args.len() != 3) {
+            return Value.VNotImpl;
+        }
+        let hidx = this.regexStrHandle(args[0]);
+        if (hidx < 0) {
+            return Value.VNotImpl;
+        }
+        var text = "";
+        var maxsplit = 0;
+        match args[1] {
+            Value.VStr(s) => { text = s; },
+            _ => { return Value.VNotImpl; },
+        }
+        match args[2] {
+            Value.VInt(n) => { maxsplit = n; },
+            _ => { return Value.VNotImpl; },
+        }
+        if (maxsplit < 0) {
+            return Value.VNotImpl;
+        }
+        var subj = this.rxSubject;
+        safe { subj.load(text); }
+        let n = subj.codes.len();
+        var o = PyList(this.newId());
+        var vm = this.rxVms[hidx];
+        vm.useSubject(subj);
+        let ng = this.regexes[hidx].ngroups;
+        var p = 0;
+        var last = 0;
+        var count = 0;
+        var notEmptyAt = -1;
+        while (p <= n and (maxsplit == 0 or count < maxsplit)) {
+            var found = false;
+            safe { found = vm.exec(p, n, 0, notEmptyAt); }
+            if (!found) {
+                break;
+            }
+            let s = vm.caps[0];
+            let e = vm.caps[1];
+            o.items.push(Value.VStr(s_ = text.slice(last, s)));
+            var k = 1;
+            while (k <= ng) {
+                let gs = vm.caps[2 * k];
+                let ge = vm.caps[2 * k + 1];
+                if (gs >= 0 and ge >= 0) {
+                    o.items.push(Value.VStr(s_ = text.slice(gs, ge)));
+                } else {
+                    o.items.push(Value.VNone);
+                }
+                k += 1;
+            }
+            last = e;
+            count += 1;
+            notEmptyAt = if (e == s) { e } else { -1 };
+            p = e;
+        }
+        o.items.push(Value.VStr(s_ = text.slice(last, n)));
+        return Value.VList(o_ = o);
+    }
+
+    ## A new instance of lib/_sre.py's Match class with the attributes
+    ## Match.__init__ gives it, in its order, without running it
+    ## (_regex.matchobj, and _regex.match's result).
+    pub safe modifier func newMatch(cls: PyClass, pattern: Value, text: Value, pos: Value, endpos: Value, spans: Value, subject: Value): Value {
+        let inst = PyInstance(this.newId(), cls);
+        inst.setAttr("re", pattern);
+        inst.setAttr("string", text);
+        inst.setAttr("pos", pos);
+        inst.setAttr("endpos", endpos);
+        inst.setAttr("_spans", spans);
+        inst.setAttr("_subject", subject);
+        return Value.VInst(o_ = inst);
+    }
+
+    ## The flat spans of the match vm found, as a tuple of ints pushed into
+    ## the tuple's own list (a list given to mkTuple would be copied in).
+    pub safe modifier func regexSpans(vm: RxVM): Value {
+        var o = PyTuple(this.newId());
+        let nsmall = this.smallInts.len();
+        var k = 0;
+        while (k < vm.caps.len()) {
+            let c = vm.caps[k];
+            o.items.push(if (c >= 0 and c < nsmall) { this.smallInts[c] } else { Value.VInt(i_ = c) });
+            k += 1;
+        }
+        return Value.VTuple(o_ = o);
+    }
+
+    ## Replaces up to count matches (0 = all) with a parsed template: a list
+    ## of strings and group numbers. Returns (new string, replacements).
+    ## Scans as regexScan does, reading each match's spans from vm.caps.
+    pub safe modifier func regexSubst(vm: RxVM, text: string, endpos: int, parts: Value, count: int): Value {
+        let items = this.toList(parts);
+        # The template's parts: a literal, or -1 and the group's number.
+        var lits: list[string] = [];
+        var groups: list[int] = [];
+        for (part in items) {
+            match part {
+                Value.VStr(lit) => {
+                    lits.push(lit);
+                    groups.push(-1);
                 },
-                _ => {},
+                _ => {
+                    lits.push("");
+                    groups.push(this.toIndex(part));
+                },
             }
         }
+        var out: list[string] = [];
+        var last = 0;
+        var done = 0;
+        var p = 0;
+        var notEmptyAt = -1;
+        var vmm = vm;
+        while (p <= endpos and (count <= 0 or done < count)) {
+            var found = false;
+            safe { found = vmm.exec(p, endpos, 0, notEmptyAt); }
+            if (!found) {
+                break;
+            }
+            let s = vmm.caps[0];
+            let e = vmm.caps[1];
+            out.push(text.slice(last, s));
+            var k = 0;
+            while (k < groups.len()) {
+                let g = groups[k];
+                if (g < 0) {
+                    out.push(lits[k]);
+                } else {
+                    if (g * 2 + 1 >= vmm.caps.len()) {
+                        # (_parse_template checks the group numbers first)
+                        return this.raiseErr("IndexError", "no such group");
+                    }
+                    let gs = vmm.caps[g * 2];
+                    let ge = vmm.caps[g * 2 + 1];
+                    if (gs >= 0 and ge >= 0) {
+                        out.push(text.slice(gs, ge));
+                    }
+                }
+                k += 1;
+            }
+            last = e;
+            done += 1;
+            notEmptyAt = if (e == s) { e } else { -1 };
+            p = e;
+        }
         out.push(text.slice(last, text.len()));
-        return this.mkTuple([Value.VStr(s_ = out.join("")), Value.VInt(i_ = matches.len())]);
+        return this.mkPair(Value.VStr(s_ = out.join("")), Value.VInt(i_ = done));
     }
 
     ## _regex.compile(pattern, flags) -> handle, or (message, position) for an
@@ -8242,12 +8751,38 @@ pub class Builtins : TypeMethods {
             try {
                 let prog = rxCompile(pat, flags);
                 this.regexes.push(prog);
+                this.rxVms.push(RxVM(prog, this.rxSubject));
                 return Value.VInt(i_ = this.regexes.len() - 1);
             } catch (RegexSyntaxError as e) {
-                return this.mkTuple([Value.VStr(s_ = e.message), Value.VInt(i_ = rxErrorPos(e))]);
+                return this.mkPair(Value.VStr(s_ = e.message), Value.VInt(i_ = rxErrorPos(e)));
             }
         }
-        let prog = this.regexes[this.toIndex(args[0])];
+        if (fname == "match") {
+            return this.regexMatchObject(args);
+        }
+        if (fname == "findall") {
+            return this.regexFindall(args);
+        }
+        if (fname == "split") {
+            return this.regexSplit(args);
+        }
+        if (fname == "matchlist") {
+            return this.regexMatchList(args);
+        }
+        if (fname == "matchobj") {
+            # (Match, pattern, string, pos, endpos, spans, subject)
+            if (args.len() != 7) {
+                return this.typeError(i"matchobj() takes 7 arguments ({$ args.len() $} given)");
+            }
+            match args[0] {
+                Value.VClass(c) => {
+                    return this.newMatch(c, args[1], args[2], args[3], args[4], args[5], args[6]);
+                },
+                _ => { return this.typeError("matchobj() needs the Match class"); },
+            }
+        }
+        let hidx = this.toIndex(args[0]);
+        let prog = this.regexes[hidx];
         if (fname == "info") {
             var d = this.newDict();
             for ((k, v) in prog.names.entries()) {
@@ -8256,18 +8791,32 @@ pub class Builtins : TypeMethods {
             return this.mkTuple([Value.VInt(i_ = prog.ngroups), Value.VDict(o_ = d), Value.VInt(i_ = prog.flags)]);
         }
         let text = this.strOf(args[1], "string");
-        var subj = this.rxSubject;
-        safe { subj.load(text); }
-        let n = subj.codes.len();
         # pos and endpos are Py_ssize_t parameters in CPython.
-        for (bound in [args[2], args[3]]) {
-            match bound {
-                VBig(_) => { this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t"); },
-                _ => {},
-            }
+        match args[2] {
+            VBig(_) => { this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t"); },
+            _ => {},
+        }
+        match args[3] {
+            VBig(_) => { this.raiseErr("OverflowError", "Python int too large to convert to C ssize_t"); },
+            _ => {},
         }
         var pos = this.toIndex(args[2]);
         var endpos = this.toIndex(args[3]);
+        # Every int argument is read before the subject is loaded and the
+        # VM runs: an __index__ is Python code, which may match too.
+        var arg4 = 0;
+        var arg5 = 0;
+        if (fname == "subst") {
+            arg5 = this.toIndex(args[5]);
+        } else {
+            arg4 = this.toIndex(args[4]);
+            if (fname != "scan") {
+                arg5 = this.toIndex(args[5]);
+            }
+        }
+        var subj = this.rxSubject;
+        safe { subj.load(text); }
+        let n = subj.codes.len();
         # SRE's state_init: both bounds are clamped to the string.
         if (pos < 0) {
             pos = 0;
@@ -8283,23 +8832,20 @@ pub class Builtins : TypeMethods {
             }
             return Value.VNone;
         }
-        let vm = RxVM(prog, subj);
+        var vm = this.rxVms[hidx];
+        vm.useSubject(subj);
         if (fname == "scan") {
-            return this.mkList(this.regexScan(vm, pos, endpos, this.toIndex(args[4])));
+            return this.mkList(this.regexScan(vm, pos, endpos, arg4));
         }
         if (fname == "subst") {
-            return this.regexSubst(vm, text, endpos, args[4], this.toIndex(args[5]));
+            return this.regexSubst(vm, text, endpos, args[4], arg5);
         }
         var found = false;
-        safe { found = vm.exec(pos, endpos, this.toIndex(args[4]), this.toIndex(args[5])); }
+        safe { found = vm.exec(pos, endpos, arg4, arg5); }
         if (!found) {
             return Value.VNone;
         }
-        var xs: list[Value] = [];
-        for (c in vm.caps) {
-            xs.push(Value.VInt(i_ = c));
-        }
-        return this.mkTuple(xs);
+        return this.regexSpans(vm);
     }
 
     pub safe modifier func domainError(): Value {
@@ -8491,12 +9037,12 @@ pub class Builtins : TypeMethods {
             this.needArgs(fname, args, 1, 1);
             let f = this.mathFloatArg(args[0]);
             if (f == 0.0 or f != f or f - f != 0.0) {
-                return this.mkTuple([Value.VFloat(f_ = f), Value.VInt(i_ = 0)]);
+                return this.mkPair(Value.VFloat(f_ = f), Value.VInt(i_ = 0));
             }
             let a = if (f < 0.0) { -f } else { f };
             let (m, e) = floatParts(a);
             let mant = (m as float) / 9007199254740992.0;
-            return this.mkTuple([Value.VFloat(f_ = if (f < 0.0) { -mant } else { mant }), Value.VInt(i_ = e + 53)]);
+            return this.mkPair(Value.VFloat(f_ = if (f < 0.0) { -mant } else { mant }), Value.VInt(i_ = e + 53));
         }
         if (fname == "ldexp") {
             this.needArgs(fname, args, 2, 2);
@@ -8534,7 +9080,7 @@ pub class Builtins : TypeMethods {
             let f = this.mathFloatArg(args[0]);
             if (f - f != 0.0 and f == f) {
                 let z = if (f < 0.0) { -0.0 } else { 0.0 };
-                return this.mkTuple([Value.VFloat(f_ = z), Value.VFloat(f_ = f)]);
+                return this.mkPair(Value.VFloat(f_ = z), Value.VFloat(f_ = f));
             }
             # C's modf: zero parts keep the sign of the argument.
             var ip = trunc(f);
@@ -8545,7 +9091,7 @@ pub class Builtins : TypeMethods {
             if (fr == 0.0) {
                 fr = if (mSignbit(f)) { -0.0 } else { 0.0 };
             }
-            return this.mkTuple([Value.VFloat(f_ = fr), Value.VFloat(f_ = ip)]);
+            return this.mkPair(Value.VFloat(f_ = fr), Value.VFloat(f_ = ip));
         }
         if (fname == "isfinite" or fname == "isinf" or fname == "isnan") {
             this.needArgs(fname, args, 1, 1);
@@ -10430,7 +10976,7 @@ pub class Builtins : TypeMethods {
                 } else {
                     kind = if (isDir(full)) { 1 } else if (isFile(full)) { 0 } else { 3 };
                 }
-                out.push(this.mkTuple([Value.VStr(s_ = n), Value.VInt(i_ = kind)]));
+                out.push(this.mkPair(Value.VStr(s_ = n), Value.VInt(i_ = kind)));
             }
             return Some(this.mkList(out));
         }
@@ -10658,7 +11204,7 @@ pub class Builtins : TypeMethods {
             let (out, r, code) = this.pn.controlBuffer(this.toIndex(args[0]), this.toIndex(args[1]),
                 this.loupBytesOf(args[2]), this.truthy(args[3]));
             match out {
-                Some(b) => { return Some(this.mkTuple([Value.VInt(i_ = r), Value.VBytes(b_ = latin1FromLoupBytes(b))])); },
+                Some(b) => { return Some(this.mkPair(Value.VInt(i_ = r), Value.VBytes(b_ = latin1FromLoupBytes(b)))); },
                 None => { return Some(this.osErrnoBare(code)); },
             }
         }
@@ -10825,7 +11371,7 @@ pub class Builtins : TypeMethods {
             if (fd < 0) {
                 return this.osErrnoBare(-fd);
             }
-            return this.mkTuple([Value.VInt(i_ = fd), this.pyBytes(addr)]);
+            return this.mkPair(Value.VInt(i_ = fd), this.pyBytes(addr));
         }
         if (fname == "sock_send") {
             # sock_send(fd, data, flags, address bytes or b""): the bytes sent.
@@ -10837,7 +11383,7 @@ pub class Builtins : TypeMethods {
             let (data, code, addr) = this.pn.sockRecv(this.toIndex(args[0]), this.toIndex(args[1]), this.toIndex(args[2]),
                 this.truthy(args[3]));
             match data {
-                Some(b) => { return this.mkTuple([this.pyBytes(b), this.pyBytes(addr)]); },
+                Some(b) => { return this.mkPair(this.pyBytes(b), this.pyBytes(addr)); },
                 None => { return this.osErrnoBare(code); },
             }
         }
@@ -10883,7 +11429,7 @@ pub class Builtins : TypeMethods {
             if (code != 0) {
                 return Value.VInt(i_ = code);
             }
-            return this.mkTuple([Value.VStr(s_ = host), Value.VStr(s_ = serv)]);
+            return this.mkPair(Value.VStr(s_ = host), Value.VStr(s_ = serv));
         }
         if (fname == "sock_hostname") {
             let (name, code) = this.pn.hostName();
@@ -11010,7 +11556,7 @@ pub class Builtins : TypeMethods {
                 # threads (and makes a new GIL) before running Python code.
                 this.afterForkChild();
                 try {
-                    let r = this.callValue(preexec, [], {});
+                    let r = this.callValue0(preexec);
                 } catch (Exception as e) {
                     this.pn.childReport(report[2], 4, codes);
                     this.pn.exitNow(255);
@@ -11070,7 +11616,7 @@ pub class Builtins : TypeMethods {
         if (pid < 0) {
             return this.osErrnoBare(-pid);
         }
-        return this.mkTuple([Value.VInt(i_ = pid), this.mkList(reports)]);
+        return this.mkPair(Value.VInt(i_ = pid), this.mkList(reports));
     }
 
     pub safe modifier func osFunc(fname: string, args: list[Value]): Value {
@@ -11238,11 +11784,6 @@ pub class Builtins : TypeMethods {
     pub safe modifier func afterForkChild(): void {
     }
 
-    ## The traceback lines of exception v when it is being handled (Interp).
-    pub safe modifier func excTracebackLines(v: Value): list[string] {
-        return [];
-    }
-
     ## sys._current_frames(): each thread's top frame by ident (Interp).
     pub safe modifier func currentFrames(): Value {
         return this.mkDict();
@@ -11263,7 +11804,7 @@ pub class Builtins : TypeMethods {
         let limit = this.recursionLimit;
         this.recursionLimit = limit + 50;
         try {
-            let r = this.callValue(dispatch, [this.mkList(xs)], {});
+            let r = this.callValue1(dispatch, this.mkList(xs));
         } finally {
             this.recursionLimit = limit;
         }

@@ -1,0 +1,19 @@
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] True 78
+True 13 13
+True
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+[False, False, False, False, False]
+absent 1 4 9 10
+0 26
+4 ['four', 'one', 'three', 'two'] 0 2 1
+3 true H a true
+KeyError 'from hash'
+TypeError cannot use 'Bad' as a dict key (__hash__ method should return an integer)
+TypeError cannot use 'Bad' as a dict key (__hash__ method should return an integer)
+TypeError cannot use 'Bad' as a dict key (__hash__ method should return an integer)
+2 c b
+TypeError cannot use 'Builtin' as a dict key (descriptor '__hash__' requires a 'int' object but received a 'Builtin')
+TypeError cannot use 'Later' as a dict key (unhashable type: 'Later')
+7 [0, 1, 2, 3, 4, 5, 6] False
+[False, False, False]
+--- exit 0

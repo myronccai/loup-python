@@ -1,0 +1,76 @@
+--- functions
+(1, 2, 3) (1, 2, 3) (1, 8, 9) (1, 2, 0) (5, 6, 7)
+TypeError: f() got multiple values for argument 'a'
+TypeError: f() missing 1 required positional argument: 'b'
+TypeError: f() got an unexpected keyword argument 'd'
+TypeError: f() missing 1 required positional argument: 'a'
+TypeError: f() got multiple values for argument 'c'
+--- methods
+(1, 2, 2) (1, 4, 3) (1, 5, 6) (1, 7, 2) (1, 8, 2) (1, 0, 1)
+TypeError: Box.m() got multiple values for argument 'self'
+TypeError: Box.m() got an unexpected keyword argument 'c'
+TypeError: Box.m() got multiple values for argument 'a'
+TypeError: Box.m() missing 1 required positional argument: 'a'
+ok (1, 5)
+TypeError: Box.tail() got an unexpected keyword argument 'j'
+('st', 1, 5) ('st', 3, 2) ('st', 4, 5) ('Box', 1, 6) ('Box', 3, 2)
+('own', 1, 2) ('own', 6, 5)
+(1, 1, 2)
+--- constructors
+Box(1, 10, None) Box(3, 2, None) Box(4, 10, 5) Box(8, 7, 6) Box(Box(0, 10, None), 10, None)
+TypeError: Box.__init__() missing 1 required positional argument: 'x'
+TypeError: Box.__init__() got multiple values for argument 'x'
+TypeError: Box.__init__() got an unexpected keyword argument 'w'
+TypeError: Box.__init__() got multiple values for argument 'self'
+TypeError: Box.__init__() missing 1 required positional argument: 'x'
+Box(1, 10, 0) Box(3, 10, 2) (4, 5, 2)
+new () {'a': 1, 'b': 3}
+1 3
+meta call () {'b': 4, 'a': 5}
+5 4
+Point(x=1, y=0) Point(x=3, y=2) Opts(level=1, name='a') Opts(level=4, name='b')
+TypeError: Point.__init__() got an unexpected keyword argument 'z'
+TypeError: Opts.__init__() takes 1 positional argument but 2 were given
+Err('bad') 3 {'a': 1, 'b': 2} 255 [3, 2, 1]
+--- one site, several functions
+('g1', 1, 2) ('g1', 4, 3)
+('g2', 1, 2) ('g2', 4, 3)
+('g1', 1, 2) ('g1', 4, 3)
+('g2', 1, 2) ('g2', 4, 3)
+TypeError: g3() missing 1 required positional argument: 'x'
+TypeError: g3() missing 1 required positional argument: 'x'
+--- defaults changed after a call
+(0, 1, 2) (1, 1, 5)
+(0, 1, 2) (1, 1, 5)
+(0, 10, 20) (1, 10, 5)
+(0, 1, 30)
+TypeError: h() missing 1 required positional argument: 'b'
+TypeError: h() missing 2 required positional arguments: 'b' and 'c'
+TypeError: h() missing 1 required positional argument: 'c'
+(0, 1, 2)
+--- positional-only and other kinds
+(1, 2, 3) (1, 5, 4) (1, 2, 3) (1, 9, 0) (1, (), 2, {}) (1, (2,), 3, {'d': 4})
+TypeError: po() got some positional-only arguments passed as keyword arguments: 'a'
+TypeError: kw() takes 1 positional argument but 2 were given
+TypeError: kw() missing 1 required keyword-only argument: 'b'
+--- methods the class does not give
+('anything', {'a': 1}) (3, 4) ['a', 'b'] 1 1
+TypeError: split() got an unexpected keyword argument 'bad'
+TypeError: Slotted.__init__() got an unexpected keyword argument 'w'
+--- recursion, tracebacks and frames
+1275 7
+('t', 'where', 'caller')
+ZeroDivisionError ['<module>', 'raiser']
+--- re.sub and friends
+'alpha beta gamma delta ' ('alpha_beta_gamma_delta_', 4) ('alpha_beta_gamma \n delta   ', 2)
+'lphaa  etab\tammag \n eltad   ' '<alpha>  <beta>\t<gamma> \n <delta>   '
+-a-b--d- ('+a+b+', 3) [a][]
+a2b4c6 b'cAb'
+[('a', '1'), ('b', ''), ('c', '3')] ['a', ' ', 'b', ' ', '', ' ', 'c'] [(0, 5), (7, 11), (12, 17), (20, 25)]
+me@host ('me', 'host') (9, 13) <re.Match object; span=(0, 4), match='me@x'> me None
+PatternError: invalid group reference 2 at position 1
+TypeError: decoding to str: need a bytes-like object, int found
+TypeError: decoding to str: need a bytes-like object, int found
+TypeError: decoding to str: need a bytes-like object, NoneType found
+TypeError: decoding to str: need a bytes-like object, float found
+--- exit 0

@@ -40,6 +40,11 @@ pub class ExtParams {
     pub var names: list[string] = [];
     pub var defaults: list[Value] = [];
     pub var hasDefault: list[bool] = [];
+    ## Per parameter: whether it has no default (Argument Clinic's check
+    ## takes them so).
+    pub var required: list[bool] = [];
+    ## Bit k is set when parameter k has a default.
+    pub var defaultMask: int = 0;
     ## Parameters before this index are positional-only.
     pub var posOnly: int = 0;
     ## Parameters from this index on are keyword-only.
@@ -50,9 +55,17 @@ pub class ExtParams {
     pub var clinic: bool = false;
 
     pub modifier func add(name: string, dflt: Value, has: bool): void {
+        # (A call keeps which parameters it was given as bits of an int.)
+        if (this.names.len() >= 62) {
+            throw ValueError("an extension function takes at most 62 parameters: " + name);
+        }
         this.names.push(name);
         this.defaults.push(dflt);
         this.hasDefault.push(has);
+        this.required.push(!has);
+        if (has) {
+            this.defaultMask = this.defaultMask | (1 << (this.names.len() - 1));
+        }
     }
 
     pub modifier func setPosOnly(n: int): void {
@@ -354,67 +367,68 @@ pub class ExtModule {
 ## One call of an extension function, bound against its parameters.
 pub class ExtCall {
     pub let rt: PyRuntime;
-    ## The function's name, for error messages.
-    pub let fname: string;
+    ## The function's name ("crc32"), or the method's without its type's.
+    pub let short: string;
+    ## The name of the type a method or constructor belongs to ("" for a
+    ## module function).
+    pub let typeName: string;
     ## The instance a method or constructor runs on (None otherwise).
     pub let selfv: Value;
-    ## Per named parameter: its value (the default when not passed).
-    pub var vals: list[Value] = [];
-    ## Per named parameter: whether the caller passed it.
-    pub var given: list[bool] = [];
-    ## The extra positional arguments (`*args`).
-    pub var extra: list[Value] = [];
+    ## Per named parameter: its value (the default when not passed); then
+    ## the extra positional arguments (`*args`).
+    pub var vals: list[Value];
+    ## Bit k is set when the caller passed parameter k.
+    pub var givenMask: int = 0;
     ## The extra keyword arguments (`**kwargs`), as a Python dict (None
     ## when there are none: extraKwargs() makes an empty dict then).
     pub var extraKw: Value = Value.VNone;
     ## The number of keyword arguments the caller passed.
     pub var kwCount: int = 0;
-    pub var params: ExtParams = ExtParams();
+    pub let params: ExtParams;
     ## 1 for a method or constructor: error messages count `self`, as
     ## CPython's do for a method defined in Python.
     pub let selfCount: int;
     ## The function's qualified name ("binascii.a2b_uu"), which some of
     ## Argument Clinic's messages give.
-    pub var qualname: string = "";
+    pub let qualname: string;
 
-    new(rt: PyRuntime, fname: string, selfv: Value, selfCount: int) {
+    ## `args` are the positional arguments (without `self`): they become
+    ## the start of `vals`, which bind() completes. Nothing here allocates
+    ## but the object and that list, since every extension call makes one.
+    new(rt: PyRuntime, short: string, typeName: string, selfv: Value, selfCount: int, params: ExtParams, qualname: string, args: list[Value]) {
         this.rt = rt;
-        this.fname = fname;
+        this.short = short;
+        this.typeName = typeName;
         this.selfv = selfv;
         this.selfCount = selfCount;
+        this.params = params;
+        this.qualname = qualname;
+        this.vals = args;
+    }
+
+    ## The name error messages give: "crc32", or "Type.method" for a method.
+    pub func fname(): string {
+        if (this.typeName == "") {
+            return this.short;
+        }
+        return this.typeName + "." + this.short;
     }
 
     ## Binds positional and keyword arguments to the parameters, as CPython
-    ## binds a call to a Python function, with its error messages.
-    pub safe modifier func bind(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+    ## binds a call to a Python function, with its error messages. The
+    ## positional arguments are already in `vals`.
+    pub safe modifier func bind(kwargs: dict[string, Value]): void {
+        let p = this.params;
         if (p.clinic) {
-            this.bindClinic(p, args, kwargs);
+            this.bindClinic(p, kwargs);
             return;
         }
         let r = this.rt;
-        this.params = p;
         let n = p.names.len();
-        var i = 0;
-        while (i < n) {
-            this.vals.push(p.defaults[i]);
-            this.given.push(false);
-            i += 1;
-        }
         let npos = p.kwOnly;
-        let nargs = args.len();
-        var ai = 0;
-        while (ai < nargs and ai < npos) {
-            this.vals[ai] = args[ai];
-            this.given[ai] = true;
-            ai += 1;
-        }
-        if (ai < nargs) {
-            if (p.varArgs != "") {
-                while (ai < nargs) {
-                    this.extra.push(args[ai]);
-                    ai += 1;
-                }
-            } else {
+        let nargs = this.vals.len();
+        if (nargs > npos) {
+            if (p.varArgs == "") {
                 var nreq = 0;
                 var j = 0;
                 while (j < npos) {
@@ -428,9 +442,32 @@ pub class ExtCall {
                 let was = if (shown == 1) { "was" } else { "were" };
                 if (nreq == npos) {
                     let plural = if (npos + sc == 1) { "" } else { "s" };
-                    r.typeError(i"{$ this.fname $}() takes {$ npos + sc $} positional argument{$ plural $} but {$ shown $} {$ was $} given");
+                    r.typeError(i"{$ this.fname() $}() takes {$ npos + sc $} positional argument{$ plural $} but {$ shown $} {$ was $} given");
                 }
-                r.typeError(i"{$ this.fname $}() takes from {$ nreq + sc $} to {$ npos + sc $} positional arguments but {$ shown $} {$ was $} given");
+                r.typeError(i"{$ this.fname() $}() takes from {$ nreq + sc $} to {$ npos + sc $} positional arguments but {$ shown $} {$ was $} given");
+            }
+            this.givenMask = (1 << npos) - 1;
+            if (n > npos) {
+                # The keyword-only parameters go before the extra arguments.
+                let ex = this.vals.slice(npos, nargs);
+                while (this.vals.len() > npos) {
+                    let _ = this.vals.pop();
+                }
+                var k = npos;
+                while (k < n) {
+                    this.vals.push(p.defaults[k]);
+                    k += 1;
+                }
+                for (x in ex) {
+                    this.vals.push(x);
+                }
+            }
+        } else {
+            this.givenMask = (1 << nargs) - 1;
+            var k = nargs;
+            while (k < n) {
+                this.vals.push(p.defaults[k]);
+                k += 1;
             }
         }
         this.kwCount = kwargs.len();
@@ -442,11 +479,11 @@ pub class ExtCall {
             for ((k, v) in kwargs.entries()) {
                 let at = p.names.indexOf(k);
                 if (at >= p.posOnly and at >= 0) {
-                    if (this.given[at]) {
-                        r.typeError(i"{$ this.fname $}() got multiple values for argument '{$ k $}'");
+                    if (this.has(at)) {
+                        r.typeError(i"{$ this.fname() $}() got multiple values for argument '{$ k $}'");
                     }
                     this.vals[at] = v;
-                    this.given[at] = true;
+                    this.givenMask = this.givenMask | (1 << at);
                 } else if (p.varKw != "") {
                     r.dictSet(edits: kwd, Value.VStr(s_ = k), v);
                 } else if (at >= 0) {
@@ -458,40 +495,41 @@ pub class ExtCall {
                         keywords.push(p.names[kk]);
                         kk += 1;
                     }
-                    r.typeError(r.unexpectedKeywordText(this.fname, k, keywords));
+                    r.typeError(r.unexpectedKeywordText(this.fname(), k, keywords));
                 }
             }
             if (posAsKw.len() > 0) {
-                r.typeError(i"{$ this.fname $}() got some positional-only arguments passed as keyword arguments: '{$ posAsKw.join(", ") $}'");
+                r.typeError(i"{$ this.fname() $}() got some positional-only arguments passed as keyword arguments: '{$ posAsKw.join(", ") $}'");
             }
             if (p.varKw != "") {
                 this.extraKw = Value.VDict(o_ = kwd);
             }
         }
+        # (Every parameter given or with a default: nothing is missing.)
+        let all = (1 << n) - 1;
+        if ((this.givenMask | p.defaultMask) == all) {
+            return;
+        }
         var missing: list[string] = [];
         var j = 0;
         while (j < npos) {
-            if (!this.given[j] and !p.hasDefault[j]) {
+            if (!this.has(j) and !p.hasDefault[j]) {
                 missing.push(p.names[j]);
             }
             j += 1;
         }
         if (missing.len() > 0) {
-            r.typeError(i"{$ this.fname $}() missing {$ missing.len() $} required positional argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
+            r.typeError(i"{$ this.fname() $}() missing {$ missing.len() $} required positional argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
         }
         while (j < n) {
-            if (!this.given[j] and !p.hasDefault[j]) {
+            if (!this.has(j) and !p.hasDefault[j]) {
                 missing.push(p.names[j]);
             }
             j += 1;
         }
         if (missing.len() > 0) {
-            r.typeError(i"{$ this.fname $}() missing {$ missing.len() $} required keyword-only argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
+            r.typeError(i"{$ this.fname() $}() missing {$ missing.len() $} required keyword-only argument{$ if (missing.len() == 1) { "" } else { "s" } $}: {$ nameList(missing) $}");
         }
-    }
-
-    pub modifier func setQualname(q: string): void {
-        this.qualname = q;
     }
 
     ## Binds positional and keyword arguments as the code Argument Clinic
@@ -504,12 +542,12 @@ pub class ExtCall {
     ##   arguments (5 given)", "f() missing required argument 'x' (pos 2)",
     ##   "argument for f() given by name ('x') and position (2)", and an
     ##   unexpected keyword with a suggestion.
-    pub safe modifier func bindClinic(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+    pub safe modifier func bindClinic(p: ExtParams, kwargs: dict[string, Value]): void {
         if (p.posOnly == p.names.len()) {
-            this.bindPositionalOnly(p, args, kwargs);
+            this.bindPositionalOnly(p, kwargs);
             return;
         }
-        this.bindKeywords(p, args, kwargs);
+        this.bindKeywords(p, kwargs);
         return;
     }
 
@@ -517,15 +555,14 @@ pub class ExtCall {
     ## (none for METH_NOARGS: "m.f() takes no arguments (1 given)"). A
     ## module function's messages give its module ("binascii.a2b_uu()"), a
     ## method's its type ("SHA256Type.digest()").
-    pub safe modifier func bindPositionalOnly(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+    pub safe modifier func bindPositionalOnly(p: ExtParams, kwargs: dict[string, Value]): void {
         let r = this.rt;
-        this.params = p;
-        let shown = if (this.selfCount == 0 and this.qualname != "") { this.qualname } else { this.fname };
+        let shown = if (this.selfCount == 0 and this.qualname != "") { this.qualname } else { this.fname() };
         if (kwargs.len() > 0) {
             r.typeError(i"{$ shown $}() takes no keyword arguments");
         }
         let n = p.names.len();
-        let nargs = args.len();
+        let nargs = this.vals.len();
         if (n == 0) {
             if (nargs > 0) {
                 r.typeError(i"{$ shown $}() takes no arguments ({$ nargs $} given)");
@@ -541,7 +578,7 @@ pub class ExtCall {
                 r.typeError(i"{$ shown $}() takes exactly one argument ({$ nargs $} given)");
             }
         } else {
-            let f = this.fname;
+            let f = this.fname();
             if (nargs < required) {
                 let bound = if (required == n) { "" } else { "at least " };
                 let plural = if (required == 1) { "" } else { "s" };
@@ -553,15 +590,10 @@ pub class ExtCall {
                 r.typeError(i"{$ f $} expected {$ bound $}{$ n $} argument{$ plural $}, got {$ nargs $}");
             }
         }
-        var i = 0;
+        this.givenMask = (1 << nargs) - 1;
+        var i = nargs;
         while (i < n) {
-            if (i < nargs) {
-                this.vals.push(args[i]);
-                this.given.push(true);
-            } else {
-                this.vals.push(p.defaults[i]);
-                this.given.push(false);
-            }
+            this.vals.push(p.defaults[i]);
             i += 1;
         }
         return;
@@ -569,38 +601,26 @@ pub class ExtCall {
 
     ## bindClinic for a function with keyword parameters
     ## (_PyArg_UnpackKeywords, as PyRuntime.clinicCheck checks).
-    pub safe modifier func bindKeywords(p: ExtParams, args: list[Value], kwargs: dict[string, Value]): void {
+    pub safe modifier func bindKeywords(p: ExtParams, kwargs: dict[string, Value]): void {
         let r = this.rt;
-        this.params = p;
         let n = p.names.len();
-        var required: list[bool] = [];
-        var i = 0;
-        while (i < n) {
-            required.push(!p.hasDefault[i]);
-            i += 1;
-        }
-        r.clinicCheck(this.fname, args.len(), kwargs, p.names, required, p.posOnly, p.kwOnly);
+        let nargs = this.vals.len();
+        r.clinicCheck(this.fname(), nargs, kwargs, p.names, p.required, p.posOnly, p.kwOnly);
         this.kwCount = kwargs.len();
-        i = 0;
+        this.givenMask = (1 << nargs) - 1;
+        var i = nargs;
         while (i < n) {
-            if (i < args.len()) {
-                this.vals.push(args[i]);
-                this.given.push(true);
-            } else {
-                var v = p.defaults[i];
-                var passed = false;
-                if (i >= p.posOnly) {
-                    match vget(kwargs, p.names[i]) {
-                        Some(kv) => {
-                            v = kv;
-                            passed = true;
-                        },
-                        None => {},
-                    }
+            var v = p.defaults[i];
+            if (i >= p.posOnly and kwargs.len() > 0) {
+                match vget(kwargs, p.names[i]) {
+                    Some(kv) => {
+                        v = kv;
+                        this.givenMask = this.givenMask | (1 << i);
+                    },
+                    None => {},
                 }
-                this.vals.push(v);
-                this.given.push(passed);
             }
+            this.vals.push(v);
             i += 1;
         }
         return;
@@ -622,7 +642,7 @@ pub class ExtCall {
     ## Whether the caller passed parameter k (rather than it taking its
     ## default).
     pub func has(k: int): bool {
-        return this.given[k];
+        return ((this.givenMask >> k) & 1) == 1;
     }
 
     pub func isNone(k: int): bool {
@@ -715,7 +735,7 @@ pub class ExtCall {
             },
             _ => {},
         }
-        r.typeError(i"{$ this.fname $}() argument {$ which $} must be str, not {$ r.typeName(v) $}");
+        r.typeError(i"{$ this.fname() $}() argument {$ which $} must be str, not {$ r.typeName(v) $}");
         return "";
     }
 
@@ -758,10 +778,20 @@ pub class ExtCall {
         return out;
     }
 
+    ## The number of extra positional arguments (`*args`).
+    pub func extraLen(): int {
+        return this.vals.len() - this.params.names.len();
+    }
+
+    ## Extra positional argument k (from 0).
+    pub func extraAt(k: int): Value {
+        return this.vals[this.params.names.len() + k];
+    }
+
     ## The extra positional arguments, as a Python tuple.
     pub safe func extraArgs(): Value {
         let r = this.rt;
-        return r.mkTuple(this.extra);
+        return r.mkTuple(this.vals.slice(this.params.names.len()));
     }
 
     ## The extra keyword arguments, as a Python dict.
@@ -825,7 +855,7 @@ pub class ExtCall {
             },
             _ => {},
         }
-        r.typeError(i"{$ this.fname $}() argument {$ this.which(k) $} must be {$ qual $}, not {$ r.typeName(v) $}");
+        r.typeError(i"{$ this.fname() $}() argument {$ this.which(k) $} must be {$ qual $}, not {$ r.typeName(v) $}");
         throw ValueError("unreachable");
     }
 

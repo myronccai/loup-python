@@ -1,0 +1,25 @@
+set 1
+set, in a method 1
+unset AttributeError 'S' object has no attribute 'b'
+unset, in a method AttributeError 'S' object has no attribute 'b'
+then set 2
+deleted AttributeError 'S' object has no attribute 'b'
+in a loop 0
+in a loop 1
+in a loop 2
+inherited 1
+own 3
+inherited unset AttributeError 'Sub' object has no attribute 'b'
+with a __dict__ (1, 5, ['extra'])
+__dict__ entry of a slot's name 1
+unset, __getattr__ getattr x
+set, __getattr__ 1
+a property over the slot property
+a class attribute over the slot class attribute
+the member under another name (7, 7)
+a non-data descriptor over the slot 1
+another class's member TypeError descriptor 'a' for 'S' objects doesn't apply to a 'Other' object
+member repr ("<member 'a' of 'S' objects>", 'member_descriptor')
+after __class__ assignment ((1, 4), 'Same')
+the member replaced on the class ('replaced', 'replaced')
+--- exit 0

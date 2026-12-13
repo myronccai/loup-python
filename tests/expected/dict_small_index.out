@@ -1,0 +1,36 @@
+0 0 True [False, False, None, 'none']
+1 2 True [False, False, None, 'none']
+2 4 True [False, False, None, 'none']
+3 6 True [False, False, None, 'none']
+4 8 True [False, False, None, 'none']
+5 10 True [False, False, None, 'none']
+6 12 True [False, False, None, 'none']
+7 14 True [False, False, None, 'none']
+8 16 True [False, False, None, 'none']
+9 18 True [False, False, None, 'none']
+10 20 True [False, False, None, 'none']
+11 22 True [False, False, None, 'none']
+1 [(1, 'float')]
+3 True False
+3 [('a', 1), ('b', 2), (1, 'num')]
+2 1 True False
+key str 2
+9 1 True False
+key str 9
+3 1 back True 3
+6 1 back True 6
+40 1 back True 40
+133 1 False False ['x1', 'x2', 'x4', 'x5']
+200 0 -198 ['x195', 'x198']
+{'x1': 1, 'x2': 2, 'x4': 4} 1 False
+3 [(47, 47), (48, 48), (49, 49)]
+9 47 105 False
+{'a': 1} True False
+22 1 19 False True
+3 1 {'a': 1, 'b': 2, 'c': 3}
+5 False gone
+20 True True False True True
+['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] True
+{} {'a': 1} {'x': 1, 'y': 2, 'z': 3, 'w': 4, 'v': 5}
+9
+--- exit 0

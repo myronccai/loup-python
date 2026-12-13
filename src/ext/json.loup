@@ -151,7 +151,7 @@ safe func ssizeOf(c: ExtCall, v: Value): int {
 safe func parseArgs(c: ExtCall, fname: string, names: list[string], codes: string): list[Value] {
     let r = c.rt;
     let n = names.len();
-    let nargs = c.extra.len();
+    let nargs = c.extraLen();
     var nkw = c.kwCount;
     if (nargs + nkw > n) {
         let kwWord = if (nargs == 0) { "keyword " } else { "" };
@@ -169,7 +169,7 @@ safe func parseArgs(c: ExtCall, fname: string, names: list[string], codes: strin
         var have = false;
         var v = Value.VNone;
         if (i < nargs) {
-            v = c.extra[i];
+            v = c.extraAt(i);
             have = true;
         } else if (nkw > 0) {
             let slot = kwd.findStr(names[i]);
@@ -235,7 +235,7 @@ safe func positional(c: ExtCall, qual: string, short: string, lo: int, hi: int):
     if (c.kwCount > 0) {
         r.typeError(qual + "() takes no keyword arguments");
     }
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n < lo) {
         r.typeError(i"{$ short $} expected at least {$ lo $} argument{$ if (lo == 1) { "" } else { "s" } $}, got {$ n $}");
     }
@@ -250,15 +250,15 @@ safe func oneStrArg(c: ExtCall, short: string): string {
     if (c.kwCount > 0) {
         r.typeError("_json." + short + "() takes no keyword arguments");
     }
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n != 1) {
         r.typeError(i"_json.{$ short $}() takes exactly one argument ({$ n $} given)");
     }
-    match strOf(c.extra[0]) {
+    match strOf(c.extraAt(0)) {
         Some(s) => { return s; },
         None => {},
     }
-    r.typeError(i"{$ short $}() argument must be str, not {$ r.typeName(c.extra[0]) $}");
+    r.typeError(i"{$ short $}() argument must be str, not {$ r.typeName(c.extraAt(0)) $}");
     return "";
 }
 
@@ -1037,7 +1037,8 @@ pub class Encoding {
         let r = this.rt;
         r.enterNative(" while encoding a JSON object");
         try {
-            let l = PyList(0, items);
+            var l = PyList(0);
+            l.items = items;
             this.encodeList(obj, l, level);
         } finally {
             r.leaveNative();
@@ -1413,15 +1414,15 @@ safe func scannerCall(c: ExtCall): Value {
 safe func scanstringCall(c: ExtCall): Value {
     let r = c.rt;
     positional(c, "_json.scanstring", "scanstring", 2, 3);
-    let doc = c.extra[0];
+    let doc = c.extraAt(0);
     let text = match strOf(doc) {
         Some(t) => t,
         None => { return r.typeError("scanstring() argument 1 must be str, not " + r.typeName(doc)); },
     };
-    let end = ssizeOf(c, c.extra[1]);
+    let end = ssizeOf(c, c.extraAt(1));
     var strict = true;
-    if (c.extra.len() > 2) {
-        strict = r.truthy(c.extra[2]);
+    if (c.extraLen() > 2) {
+        strict = r.truthy(c.extraAt(2));
     }
     let sc = ScannerObject(strict, Value.VNone, Value.VNone, Value.VNone, Value.VNone, Value.VNone, Value.VNone, false, false);
     let dec = Decoding(r, doc, text, sc);

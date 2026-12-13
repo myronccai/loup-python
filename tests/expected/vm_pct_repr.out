@@ -1,0 +1,45 @@
+'' 2 True
+'a' 3 True
+'plain words' 13 True
+"it's" 6 True
+'say "hi"' 10 True
+'both \' and "' 15 True
+'back\\slash' 13 True
+'tab\there' 11 True
+'new\nline' 11 True
+'cr\r' 6 True
+'bell\x07' 10 True
+'del\x7f' 9 True
+'nul\x00' 9 True
+'~ and space ' 14 True
+'é' 3 True
+'naïve' 7 True
+'日本' 4 True
+'emoji 😀' 9 True
+'\u200b zero width' 19 True
+'\x80\x9f' 10 True
+"'" 3 True
+'"' 3 True
+'\'"' 5 True
+'\\' 4 True
+"\\'" 5 True
+'aaaaaaaaaaaaaaaaaaa...aaaaaaaaa' 302 True
+['', 'a', 'plain words', "it's", 'say "hi"', 'both \' and "'] {"k'": 'v"'} ('x',) "na\xefve 'q'" "it's"
+S.__repr__ [S.__repr__] S.__repr__ w
+Val <Val Val> <Val> Val <Val>
+'Val' <'Val'> 42 [-7] 42 42 1208925819614629174706176 1208925819614629174706176
+1.24 x=1.2e+04 0.5! 1.5 1.5 None None True
+1 3 3.00 [1, 'a'] [1, 'a'] 5% %5
+s| |'s' TypeError format argument: %d requires a real number, not str
+1| |1 1
+2.5| |2.5 2
+None| |None TypeError format argument: %d requires a real number, not NoneType
+(1,)| |(1,) 1
+[2]| |[2] TypeError format argument: %d requires a real number, not list
+t| |S.__repr__ TypeError format argument: %d requires a real number, not S
+300 a0 b299 #9!!!
+'a b' 'a 1' TypeError: not enough arguments for format string (got 1) TypeError: not enough arguments for format string (got 1) TypeError: not enough arguments for format string (got 1) 
+TypeError: format argument 2: %d requires a real number, not str 'a-1' TypeError: not enough arguments for format string (got 1) TypeError: not enough arguments for format string (got 1) TypeError: not enough arguments for format string (got 1) 
+"'a'/'b'" "'a'/1" TypeError: not enough arguments for format string (got 1) TypeError: not enough arguments for format string (got 1) TypeError: not enough arguments for format string (got 1) 
+TypeError: not all arguments converted during string formatting (required 1, got 2) TypeError: not all arguments converted during string formatting (required 1, got 2) 'a' 'a' '3' 
+--- exit 0

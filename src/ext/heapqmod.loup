@@ -66,36 +66,36 @@ safe func oneHeapArg(c: ExtCall, short: string): PyList {
     if (c.kwCount > 0) {
         r.typeError("_heapq." + short + "() takes no keyword arguments");
     }
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n != 1) {
         r.typeError(i"_heapq.{$ short $}() takes exactly one argument ({$ n $} given)");
     }
-    match heapListOf(c.extra[0]) {
+    match heapListOf(c.extraAt(0)) {
         Some(l) => { return l; },
         None => {},
     }
-    r.typeError(i"{$ short $}() argument must be list, not {$ argTypeName(r, c.extra[0]) $}");
-    let none = PyList(0, []);
+    r.typeError(i"{$ short $}() argument must be list, not {$ argTypeName(r, c.extraAt(0)) $}");
+    let none = PyList(0);
     return none;
 }
 
 ## The heap of a function that takes a heap and an item (CPython's
-## METH_FASTCALL); the item is c.extra[1].
+## METH_FASTCALL); the item is c.extraAt(1).
 safe func heapItemArgs(c: ExtCall, short: string): PyList {
     let r = c.rt;
     if (c.kwCount > 0) {
         r.typeError("_heapq." + short + "() takes no keyword arguments");
     }
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (n != 2) {
         r.typeError(i"{$ short $} expected 2 arguments, got {$ n $}");
     }
-    match heapListOf(c.extra[0]) {
+    match heapListOf(c.extraAt(0)) {
         Some(l) => { return l; },
         None => {},
     }
-    r.typeError(i"{$ short $}() argument 1 must be list, not {$ argTypeName(r, c.extra[0]) $}");
-    let none = PyList(0, []);
+    r.typeError(i"{$ short $}() argument 1 must be list, not {$ argTypeName(r, c.extraAt(0)) $}");
+    let none = PyList(0);
     return none;
 }
 
@@ -313,7 +313,7 @@ pub safe func register(m: ExtModule): void {
 
     let push = mm.function("heappush", ["*args", "**kwargs"], func(c: ExtCall): Value {
         let heap = heapItemArgs(c, "heappush");
-        return heapPush(c.rt, heap, c.extra[1], false);
+        return heapPush(c.rt, heap, c.extraAt(1), false);
     });
     describe(push, HEAPPUSH_DOC, twoSig);
     let pop = mm.function("heappop", ["*args", "**kwargs"], func(c: ExtCall): Value {
@@ -323,12 +323,12 @@ pub safe func register(m: ExtModule): void {
     describe(pop, HEAPPOP_DOC, oneSig);
     let replace = mm.function("heapreplace", ["*args", "**kwargs"], func(c: ExtCall): Value {
         let heap = heapItemArgs(c, "heapreplace");
-        return heapReplace(c.rt, heap, c.extra[1], false);
+        return heapReplace(c.rt, heap, c.extraAt(1), false);
     });
     describe(replace, HEAPREPLACE_DOC, twoSig);
     let pushpop = mm.function("heappushpop", ["*args", "**kwargs"], func(c: ExtCall): Value {
         let heap = heapItemArgs(c, "heappushpop");
-        return heapPushPop(c.rt, heap, c.extra[1], false);
+        return heapPushPop(c.rt, heap, c.extraAt(1), false);
     });
     describe(pushpop, HEAPPUSHPOP_DOC, twoSig);
     let hfy = mm.function("heapify", ["*args", "**kwargs"], func(c: ExtCall): Value {
@@ -339,7 +339,7 @@ pub safe func register(m: ExtModule): void {
 
     let pushMax = mm.function("heappush_max", ["*args", "**kwargs"], func(c: ExtCall): Value {
         let heap = heapItemArgs(c, "heappush_max");
-        return heapPush(c.rt, heap, c.extra[1], true);
+        return heapPush(c.rt, heap, c.extraAt(1), true);
     });
     describe(pushMax, HEAPPUSH_MAX_DOC, twoSig);
     let popMax = mm.function("heappop_max", ["*args", "**kwargs"], func(c: ExtCall): Value {
@@ -349,12 +349,12 @@ pub safe func register(m: ExtModule): void {
     describe(popMax, HEAPPOP_MAX_DOC, oneSig);
     let replaceMax = mm.function("heapreplace_max", ["*args", "**kwargs"], func(c: ExtCall): Value {
         let heap = heapItemArgs(c, "heapreplace_max");
-        return heapReplace(c.rt, heap, c.extra[1], true);
+        return heapReplace(c.rt, heap, c.extraAt(1), true);
     });
     describe(replaceMax, HEAPREPLACE_MAX_DOC, twoSig);
     let pushpopMax = mm.function("heappushpop_max", ["*args", "**kwargs"], func(c: ExtCall): Value {
         let heap = heapItemArgs(c, "heappushpop_max");
-        return heapPushPop(c.rt, heap, c.extra[1], true);
+        return heapPushPop(c.rt, heap, c.extraAt(1), true);
     });
     describe(pushpopMax, HEAPPUSHPOP_MAX_DOC, twoSig);
     let hfyMax = mm.function("heapify_max", ["*args", "**kwargs"], func(c: ExtCall): Value {

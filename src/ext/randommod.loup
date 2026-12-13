@@ -66,7 +66,7 @@ safe func checkArgs(c: ExtCall, name: string, lo: int, hi: int): void {
     if (r.toList(kw).len() > 0) {
         r.typeError(i"Random.{$ name $}() takes no keyword arguments");
     }
-    let n = c.extra.len();
+    let n = c.extraLen();
     if (hi == 0 and n > 0) {
         r.typeError(i"Random.{$ name $}() takes no arguments ({$ n $} given)");
     }
@@ -307,11 +307,11 @@ pub safe func register(m: ExtModule): void {
         if (exact and r.toList(c.extraKwargs()).len() > 0) {
             r.typeError("Random() takes no keyword arguments");
         }
-        if (c.extra.len() > 1) {
-            r.typeError(i"Random expected at most 1 argument, got {$ c.extra.len() $}");
+        if (c.extraLen() > 1) {
+            r.typeError(i"Random expected at most 1 argument, got {$ c.extraLen() $}");
         }
         let ro = RandomObj();
-        seedWith(c, ro.st, if (c.extra.len() == 1) { c.extra[0] } else { Value.VNone });
+        seedWith(c, ro.st, if (c.extraLen() == 1) { c.extraAt(0) } else { Value.VNone });
         return ro;
     });
     let tt = t;
@@ -324,7 +324,7 @@ pub safe func register(m: ExtModule): void {
     tt.method("seed", ["*args", "**kwargs"], func(c: ExtCall): Value {
         checkArgs(c, "seed", 0, 1);
         let s = stateOf(c);
-        seedWith(c, s, if (c.extra.len() == 1) { c.extra[0] } else { Value.VNone });
+        seedWith(c, s, if (c.extraLen() == 1) { c.extraAt(0) } else { Value.VNone });
         return Value.VNone;
     });
     tt.method("getstate", ["*args", "**kwargs"], func(c: ExtCall): Value {
@@ -342,7 +342,7 @@ pub safe func register(m: ExtModule): void {
         checkArgs(c, "setstate", 1, 1);
         let r = c.rt;
         let s = stateOf(c);
-        let state = c.extra[0];
+        let state = c.extraAt(0);
         var items: list[Value] = [];
         var isTuple = false;
         match state {
@@ -387,7 +387,7 @@ pub safe func register(m: ExtModule): void {
     tt.method("getrandbits", ["*args", "**kwargs"], func(c: ExtCall): Value {
         checkArgs(c, "getrandbits", 1, 1);
         let s = stateOf(c);
-        let k = bitsArg(c, c.extra[0]);
+        let k = bitsArg(c, c.extraAt(0));
         return randBits(c, s, k);
     });
 }

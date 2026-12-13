@@ -1,0 +1,9 @@
+True True Child ['Plain', 'Child', 'Plain']
+True True True
+Plain
+<class 'int'> Pretend True <class 'str'> Fixed
+['LateChild', 'Late', 'a plain value', 'Late', 'LateChild', 'from HasProp', 'Late', 'LateChild']
+True
+gated
+MyList True False False True
+--- exit 0

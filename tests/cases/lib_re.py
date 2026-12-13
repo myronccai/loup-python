@@ -52,3 +52,50 @@ print(_sre.ascii_iscased(ord("a")), _sre.unicode_iscased(ord("é")), _sre.unicod
       _sre.ascii_tolower(ord("A")), _sre.unicode_tolower(ord("É")))
 cp = re.compile("(a+)(b)?", re.I)
 print(cp, cp.match("AAb").groups(), type(cp).__module__, type(cp).__qualname__, type(cp.match("a")).__qualname__)
+# Single-character repeats, greedy and lazy (the engine's REPEAT_ONE), and
+# bounded repeats of a body that can match empty, whose empty iteration
+# past the least count ends the repeat (fuzzer seed 13).
+for pat, s in [(r"a*?b", "aaab"), (r"a+?", "aaa"), (r"<.*?>", "<a><b>"), (r"a{2,3}?", "aaaa"), (r"a{2,}?b", "aaab"),
+               (r"x??y", "xy"), (r"[ab]{1,2}?c", "abc"), (r"\d*?$", "123"), (r"(?i:A+?)", "aAa"), (r".*?x", "ab\nx"),
+               (r"(?s).*?x", "ab\nx"), (r"\w+?\b", "ab cd"), (r"a{0}?", "a"), (r"(a*?)(a*)", "aaa"), (r"(?:a+?)+?b", "aab"),
+               (r"(?i:[ab]*\s??){,2}", "bbbaaAa b"), (r"(a|)*?b", "aab"), (r"(a?){2,3}b", "ab"), (r"(?:x*)*y", "xxy"),
+               (r"(?:x?){3}", "xx"), (r"(?:a|b?){1,3}c", "abc"), (r"\s*\w+\s*", " ab  cd "), (r"[^,]*,?", "a,,b"),
+               (r"é+?\d{2,4}", "éé12345"), (r"(?:ab)*?c", "ababc"), (r"a{3,5}", "aaaaaaa"), (r"a{3,5}?", "aaaaaaa")]:
+    print(pat, [m.span() for m in re.finditer(pat, s)], re.fullmatch(pat, s) is not None, re.sub(pat, "-", s),
+          [m.groups() for m in re.finditer(pat, s)])
+
+# --- Pattern.split: one native call for a str and an int maxsplit, the
+# Python code for anything else
+class SplitStr(str):
+    pass
+
+
+class SplitIndex:
+    def __index__(self):
+        return 1
+
+
+for pat, s in [(r"\s+", "alpha  beta\tgamma \n delta   "), (r"(\s+)", "a b  c"), (r"(\s)|(,)", "a,b c"),
+               (r"x*", "axbxxc"), (r"\b", "a b"), (r"", "abc"), (r"(?=b)", "abab"), (r"(a)(b)?", "abacad"),
+               (r"z", "abc"), (r"a", ""), (r"", ""), (r"^", "a\nb\nc"), (r"(?m)^", "a\nb\nc"), (r"é|ü", "aébücé"),
+               (r"(\W+)", "Words, words, words."), (r"[0-9]", "a1b22c333")]:
+    p = re.compile(pat)
+    print("split", repr(pat), p.split(s), p.split(s, 1), p.split(s, 2), p.split(s, maxsplit=99))
+print("split module", re.split(r"\W+", "Words, words, words.", maxsplit=1), re.split(r"[a-f]+", "0a3B9", flags=re.I))
+parts = re.compile(r"-").split(SplitStr("a-b-c"))
+print("split subclass", parts, type(parts[0]).__name__)
+print("split bytes", re.compile(rb"-").split(b"a-b-c"), re.compile(rb"(-)").split(bytearray(b"a-b")))
+print("split maxsplit", re.compile(r"-").split("a-b-c", -1), re.compile(r"-").split("a-b-c", SplitIndex()),
+      re.compile(r"-").split("a-b-c", True), re.compile(r"-").split("a-b-c", False))
+for bad in (None, 1.5, "2"):
+    try:
+        re.compile(r"-").split("a-b", bad)
+    except TypeError as e:
+        print("split TypeError", e)
+for bad in (b"a-b", 123):
+    try:
+        re.compile(r"-").split(bad)
+    except TypeError as e:
+        print("split TypeError", e)
+s = "abc"
+print("split whole", re.compile(r"z").split(s)[0] is s, re.compile(r"z").split(s, -1)[0] is s)

@@ -1,0 +1,10 @@
+False True K make.<locals>.K
+['C', 'C', 'C'] 3 False
+0 ValueError: body 0 5 File "<string>", line 2, in C
+1 ValueError: body 1 5 File "<string>", line 3, in C
+2 ValueError: body 2 5 File "<string>", line 4, in C
+3 ValueError: body 3 5 File "<string>", line 5, in C
+0 [('<module>', 39), ('<module>', 5), ('f', 2), ('C', 3)]
+1 [('<module>', 39), ('<module>', 6), ('f', 2), ('C', 4)]
+2 [('<module>', 39), ('<module>', 7), ('f', 2), ('C', 5)]
+--- exit 0

@@ -729,6 +729,8 @@ pub class CodeNames {
 ## The CodeNames walk of a function's body, its locals (fast, cell and free
 ## variables) left out.
 pub safe func functionCodeNames(fd: FuncDef, locals: set[string], docstring: bool): CodeNames {
+    let fdl = fd;
+    fdl.ensureBody();
     let w = CodeNames(locals, false);
     if (fd.isLambda and fd.body.len() == 1) {
         # A lambda's body is its return value.
@@ -783,6 +785,8 @@ safe func collectGlobals(body: list[Stmt], deep: bool, edits out: set[string]): 
                 for (n in fd.globalsDecl) {
                     out.add(n);
                 }
+                let fdl = fd;
+                fdl.ensureBody();
                 collectGlobals(fd.body, deep, edits: out);
             },
             Stmt.ClassDefS(cd, _, _) => {

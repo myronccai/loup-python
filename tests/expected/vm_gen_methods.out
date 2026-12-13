@@ -1,0 +1,35 @@
+0 1 2 3
+echo finally ['a', 'b', None, 'closed']
+None None
+StopIteration None
+TypeError can't send non-None value to a just-started generator
+None
+returned
+RuntimeError generator ignored GeneratorExit
+caught one waiting caught  waiting
+StopIteration done
+IndexError at start
+IndexError at start
+TypeError after the end
+TypeError exceptions must be classes or instances deriving from BaseException, not int
+TypeError exceptions must be classes or instances deriving from BaseException, not type
+TypeError exceptions must be classes or instances deriving from BaseException, not str
+exhausted
+ValueError generator already executing
+coroutine returned 42
+RuntimeError cannot reuse already awaited coroutine
+None
+ValueError into a coroutine
+paused
+StopIteration resumed
+wrapper StopIteration 10
+AttributeError 'async_generator' object has no attribute 'send'
+AttributeError 'async_generator' object has no attribute 'close'
+AttributeError 'async_generator' object has no attribute 'throw'
+1 2 channel closed threw KeyError
+None True
+AttributeError 'str' object has no attribute 'close'
+AttributeError 'list' object has no attribute 'close'
+AttributeError 'dict' object has no attribute 'close'
+AttributeError 'set' object has no attribute 'close'
+--- exit 0

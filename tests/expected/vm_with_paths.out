@@ -1,0 +1,12 @@
+plain [('enter', 'b'), 'truthy exit, no exception', ('exit', 'b', None, False), ('enter', 'c'), ('self', 'c'), ('exit', 'c', None, False)]
+returns ['returned', 'after loop', [('enter', 'r'), ('exit', 'r', None, False), ('enter', 'loop0'), ('exit', 'loop0', None, False), ('enter', 'loop1'), ('exit', 'loop1', None, False)]]
+exceptions [('caught', 'inside'), 'after suppressed', ('enter raised', 'enter failed'), 'body ran', ('exit raised', 'exit failed', None), [('enter', 'x'), ('exit', 'x', 'ValueError', True), ('enter', 's'), ('exit', 's', 'KeyError', True)]]
+signatures [('TypeError', "signatures.<locals>.TwoArgEnter.__enter__() missing 1 required positional argument: 'extra'"), ('body', 'FewExit', 1), ('TypeError', 'signatures.<locals>.FewExit.__exit__() takes 1 positional argument but 4 were given'), ('defaults', 7)]
+other callables ['static enter', {'a': 1}, ('callable obj', 0), [('classmethod exit', 'Static'), 'lambda exit']]
+lookup rules [('TypeError', "'lookup_rules.<locals>.OnlyInstance' object does not support the context manager protocol (missed __exit__ method)"), ('TypeError', "'lookup_rules.<locals>.NoExit' object does not support the context manager protocol (missed __exit__ method)"), 'special lookup', 'first', 'second', ['first exit', 'first exit']]
+frames [('enter caller', 'frames', 1), ('exit caller', 'frames', 1), ('exit stack', ['<module>', 'frames'])]
+nested [('enter', 'outer'), ('enter', 'inner'), ('enter', 'deepest'), ('inner is', 'inner'), ('exit', 'deepest', None, False), ('exit', 'inner', None, False), ('exit', 'outer', None, False)]
+generators ['one', 'cm passed it on', 'suppressed by contextlib', [1, 2], [('cm before', 'one'), ('cm after', 'one'), ('cm before', 'two'), ('cm after', 'two'), ('enter', 'in gen'), ('exit', 'in gen', None, False)]]
+recursion 3 [('enter', 'rec3'), ('enter', 'rec2'), ('enter', 'rec1'), ('enter', 'rec0'), ('exit', 'rec0', None, False), ('exit', 'rec1', None, False), ('exit', 'rec2', None, False), ('exit', 'rec3', None, False)]
+tracebacks ['tracebacks', 'run', '__exit__']
+--- exit 0

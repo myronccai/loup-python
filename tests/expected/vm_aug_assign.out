@@ -1,0 +1,16 @@
+7 ab [1, 2, 3] True (1, 2) 11 10 10 [1, 2] [1, 2] True
+15 1
+9 ['get', 'set 3', 'get', 'set 9', 'get'] 5 301 ['n'] 6 {'x': 6}
+101 {'v': 2, 'd': 8, 'got': 101}
+AttributeError 'Late' object has no attribute 'missing'
+AttributeError 'Slotted' object has no attribute 'a'
+[0, 12, 6] {'a': 2, 2: 'xy', (1, 2): 3} {'n': 2} Counter({'w': 2}) {'l': [0, 5]} [('get', 'k'), ('set', 'k', 2)] {'k': 2} [1, 2, 3, 9, 4]
+IndexError list index out of range
+KeyError 'missing'
+TypeError 'tuple' object does not support item assignment (1, 2)
+TypeError 'frozendict' object does not support item assignment
+['obj', 'key', 'value', 'obj', 'value'] {'k': 2} 1
+[10] 16 25 ['zl', 'zp', 'zp', 'zl']
+{'a': 3, 'b': 2, 'c': 1} 4951 [[0, 0, 0], [0, 1, 2], [0, 2, 4]]
+[1, 2, 3, 4, 5] (2, [2])
+--- exit 0

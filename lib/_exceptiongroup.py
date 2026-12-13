@@ -62,7 +62,7 @@ class BaseExceptionGroup(BaseException):
         return self
 
     def __init__(self, *args, **kwargs):
-        BaseException.__init__(self, *args)
+        BaseException.__init__(self, *args, **kwargs)
 
     @property
     def message(self):

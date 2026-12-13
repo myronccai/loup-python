@@ -1,0 +1,12 @@
+4 CacheInfo(hits=8, misses=4, maxsize=None, currsize=4)
+(True, 1) (True, 1) (True, 1) ((1, 2), 'x') ((1, 2), 'x') 2
+[('small', <class 'int'>, 1), ('small', <class 'str'>, 2), ('small', <class 'float'>, 3), ('small', <class 'str'>, 2)] CacheInfo(hits=2, misses=4, maxsize=2, currsize=2)
+4 CacheInfo(hits=4, misses=4, maxsize=None, currsize=4)
+3 1 True
+(<class '__main__.E1'>, 0) (<class '__main__.E1'>, 0) 1
+3 1
+True [<class 'int'>, <class 'str'>]
+True True
+True typing.Dict[str, int] int | str
+True __main__.Box[int] (~T,) (<class 'int'>,)
+--- exit 0

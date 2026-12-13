@@ -90,7 +90,7 @@ safe func threadCall2(edits it: Builtins, fname: string, args: list[Value]): Val
         # rinfo(rlock): (owner ident, count), the owner 0 when unlocked.
         let lk = lockOf(edits: it, args[0]);
         let owner = if (lk.count > 0) { lk.owner } else { 0 };
-        return it.mkTuple([Value.VInt(i_ = owner), Value.VInt(i_ = lk.count)]);
+        return it.mkPair(Value.VInt(i_ = owner), Value.VInt(i_ = lk.count));
     }
     if (fname == "release_save") {
         # release_save(rlock): releases it fully; (count, owner).
@@ -98,7 +98,7 @@ safe func threadCall2(edits it: Builtins, fname: string, args: list[Value]): Val
         if (lk.count == 0 or lk.owner != gilSelfIdent()) {
             return it.raiseErr("RuntimeError", "cannot release un-acquired lock");
         }
-        let saved = it.mkTuple([Value.VInt(i_ = lk.count), Value.VInt(i_ = lk.owner)]);
+        let saved = it.mkPair(Value.VInt(i_ = lk.count), Value.VInt(i_ = lk.owner));
         lk.count = 0;
         lk.owner = 0;
         lockRelease(edits: it, lk);

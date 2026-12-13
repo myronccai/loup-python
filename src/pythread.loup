@@ -44,7 +44,6 @@ pub class PyThreadState {
     pub var altPos: int = 0;
     pub var altFor: int = 0;
     pub var handling: list[Value] = [];
-    pub var handlingTb: list[list[string]] = [];
     pub var traceFunc: Value = Value.VNone;
     pub var profileFunc: Value = Value.VNone;
     pub var nativeDepth: int = 0;
