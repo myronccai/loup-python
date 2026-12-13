@@ -134,7 +134,7 @@ pub const GK_ATHROW: int = 5;
 ## anext(aiter, default): awaits `inner`, giving `default` at the end.
 pub const GK_ANEXT_DEFAULT: int = 6;
 
-# Iterator kinds (PyIter.kind).
+# Iterator kinds (PyIter.itKind).
 pub const IT_LIST: int = 1;
 pub const IT_SEQ: int = 2;
 pub const IT_RANGE: int = 3;
@@ -146,25 +146,25 @@ pub const IT_CALLABLE: int = 8;
 pub const IT_COUNT: int = 9;
 pub const IT_DONE: int = 10;
 pub const IT_SENTINEL: int = 11;
-## A range with a bound past 64 bits: subs holds the next value, the stop
+## A range with a bound past 64 bits: itSubs holds the next value, the stop
 ## and the step as Python ints.
 pub const IT_LONGRANGE: int = 12;
-## reversed(list): lst is the list and pos the index of the next item,
+## reversed(list): itSrc is the list and itPos the index of the next item,
 ## counting down (CPython's list_reverseiterator, which reads the list live).
 pub const IT_LISTREV: int = 13;
 ## A dict's or set's iterator over its live slots (CPython's dictiter and
-## setiter): srcDict is the table and srcSize its size when the iterator
-## was made, pos the next slot to look at, stop the items it may still
-## give (di_len) and step what it gives (DI_KEYS, DI_VALUES, DI_ITEMS).
+## setiter): itSrc is the table and itSrcSize its size when the iterator
+## was made, itPos the next slot to look at, itStop the items it may still
+## give (di_len) and itStep what it gives (DI_KEYS, DI_VALUES, DI_ITEMS).
 pub const IT_DICT: int = 14;
 ## The same, counting down from the last slot (CPython's dictreviter).
 pub const IT_DICTREV: int = 15;
 ## reversed() of a mutable or user sequence, read live as CPython's
-## reversed: fnv is the sequence and pos the index of the next item,
+## reversed: itFn is the sequence and itPos the index of the next item,
 ## counting down.
 pub const IT_SEQREV: int = 16;
-## An iterator over a str of ASCII characters, read where it is: fnv the
-## str, pos the next byte and stop its length. When more than the next
+## An iterator over a str of ASCII characters, read where it is: itFn the
+## str, itPos the next byte and itStop its length. When more than the next
 ## item is asked of it (__length_hint__, __reduce__, __setstate__),
 ## PyRuntime.strIterItems makes it an IT_SEQ of its characters.
 pub const IT_STRA: int = 17;
@@ -178,13 +178,13 @@ pub const WR_CLASS: int = 2;
 pub const WR_PROPERTY: int = 3;
 
 pub class PyList {
-    pub let id: int;
+    pub let addr: int;
     ## Filled in place by whoever makes the list (a list given to a
     ## constructor would be copied in).
     pub var items: list[Value] = [];
 
     new(id: int) {
-        this.id = id;
+        this.addr = id;
     }
 
     pub func push(v: Value): void {
@@ -210,11 +210,11 @@ pub class PyList {
 
 ## A bytearray: its bytes as ints from 0 to 255.
 pub class PyByteArray {
-    pub let id: int;
+    pub let addr: int;
     pub var data: list[int];
 
     new(id: int, data: list[int]) {
-        this.id = id;
+        this.addr = id;
         this.data = data;
     }
 
@@ -236,7 +236,7 @@ pub class PyByteArray {
 }
 
 pub class PyTuple {
-    pub let id: int;
+    pub let addr: int;
     ## Changed only while the tuple is made (Interp.vmPopTuple pushes its
     ## items here, as a list made first would be copied in and dropped): a
     ## tuple's items never change once it is seen.
@@ -248,7 +248,7 @@ pub class PyTuple {
     pub var hashKnown: bool = false;
 
     new(id: int) {
-        this.id = id;
+        this.addr = id;
     }
 
     pub modifier func setKeyCache(k: string): void {
@@ -351,15 +351,20 @@ pub class PyDictRare {
     }
 }
 
+## PyDict.dictFlags.
+pub const DF_SET: int = 1;
+pub const DF_FROZEN: int = 2;
+
 pub class PyDict {
-    pub let id: int;
+    pub let addr: int;
     ## globals() and a module's __dict__: a copy of the namespace that
     ## writes through to it (stores and deletes of str keys).
     pub var linked: Option[Scope] = None;
-    ## The dict behind a set: unhashable-key errors say "set element".
-    pub var isSet: bool = false;
-    ## A frozendict (PEP 814): its type, and no item assignment or deletion.
-    pub var frozen: bool = false;
+    ## DF_SET: the dict behind a set (unhashable-key errors say "set
+    ## element"). DF_FROZEN: a frozendict (PEP 814): its type, and no item
+    ## assignment or deletion. (One field for both keeps the object within
+    ## 128 bytes: usersguide/loup-notes.md.)
+    pub var dictFlags: int = 0;
     pub var keys: list[Value] = [];
     pub var vals: list[Value] = [];
     ## Per slot: its DK_* kind, the text of a DK_STR key or the hash key of a
@@ -373,24 +378,34 @@ pub class PyDict {
     ## most dicts have none, and each empty index is an allocation when a
     ## dict is made.
     pub var rare: Option[PyDictRare] = None;
+    ## Live keys; the slots past them (kinds.len() - size) are DK_DEAD.
     pub var size: int = 0;
-    pub var dead: int = 0;
     ## Bumped by every change to the slots (a new key, a removal, a
     ## compaction, a clear), so a lookup whose __eq__ changed the table can
     ## start again (Runtime.dictFindSlow).
     pub var version: int = 0;
 
     new(id: int) {
-        this.id = id;
+        this.addr = id;
     }
 
     ## Slot of the str key `s`, or -1.
     pub modifier func markSet(): void {
-        this.isSet = true;
+        this.dictFlags = this.dictFlags | DF_SET;
     }
 
     pub modifier func markFrozen(): void {
-        this.frozen = true;
+        this.dictFlags = this.dictFlags | DF_FROZEN;
+    }
+
+    ## The dict behind a set (markSet).
+    pub func isSetTable(): bool {
+        return (this.dictFlags & DF_SET) != 0;
+    }
+
+    ## A frozendict (markFrozen).
+    pub func isFrozen(): bool {
+        return (this.dictFlags & DF_FROZEN) != 0;
     }
 
     pub modifier func setLinked(sc: Scope): void {
@@ -606,8 +621,8 @@ pub class PyDict {
         this.keys[slot] = Value.VNone;
         this.vals[slot] = Value.VNone;
         this.size = this.size - 1;
-        this.dead = this.dead + 1;
-        if (this.dead > 32 and this.dead > this.size) {
+        let dead = this.kinds.len() - this.size;
+        if (dead > 32 and dead > this.size) {
             this.compact();
         }
     }
@@ -645,7 +660,6 @@ pub class PyDict {
             this.reindex(j);
             j += 1;
         }
-        this.dead = 0;
     }
 
     pub modifier func clearAll(): void {
@@ -658,7 +672,6 @@ pub class PyDict {
         this.idx = None;
         this.rare = None;
         this.size = 0;
-        this.dead = 0;
     }
 
     ## Indices of live slots in insertion order.
@@ -700,7 +713,7 @@ pub class PyDict {
 }
 
 pub class PySet {
-    pub let id: int;
+    pub let addr: int;
     pub let d: PyDict;
     pub let frozen: bool;
     ## A frozenset's dict key (Runtime.hashKeySlow), kept while d.version is
@@ -714,7 +727,7 @@ pub class PySet {
     }
 
     new(id: int, d: PyDict, frozen: bool) {
-        this.id = id;
+        this.addr = id;
         this.d = d;
         this.frozen = frozen;
         let dd = d;
@@ -1033,7 +1046,7 @@ pub class KwMemo {
 }
 
 pub class PyFunction {
-    pub let id: int;
+    pub let addr: int;
     pub let fd: FuncDef;
     pub let closure: Scope;
     pub let globals: Scope;
@@ -1067,7 +1080,7 @@ pub class PyFunction {
     pub var pdefs: list[Value] = [];
 
     new(id: int, fd: FuncDef, closure: Scope, globals: Scope, defaults: dict[string, Value], filename: string, qualname: string) {
-        this.id = id;
+        this.addr = id;
         this.fd = fd;
         this.closure = closure;
         this.globals = globals;
@@ -1164,7 +1177,7 @@ pub func isFuncSpecialAttr(name: string): bool {
         or name == "__type_params__" or name == "__closure__";
 }
 
-## PyBuiltin.fid: the builtin functions the VM calls itself, with their
+## PyBuiltin.bFid: the builtin functions the VM calls itself, with their
 ## arguments read where they are on its stack (Interp.vmBuiltinFast); 0
 ## for the others.
 pub const FN_LEN: int = 1;
@@ -1333,28 +1346,28 @@ pub func fastMethodId(name: string): int {
 ## `fid` is its FN_* number when the VM calls it itself (set by
 ## PyRuntime.mkBuiltin for plain functions and object.__setattr__).
 pub class PyBuiltin {
-    pub let id: int;
-    pub let name: string;
+    pub let addr: int;
+    pub let bName: string;
     pub let selfv: Value;
     pub let bound: bool;
     pub let ownerKind: int;
-    pub var fid: int = 0;
+    pub var bFid: int = 0;
 
     new(id: int, name: string, selfv: Value, bound: bool, ownerKind: int) {
-        this.id = id;
-        this.name = name;
+        this.addr = id;
+        this.bName = name;
         this.selfv = selfv;
         this.bound = bound;
         this.ownerKind = ownerKind;
     }
 
     pub modifier func setFid(f: int): void {
-        this.fid = f;
+        this.bFid = f;
     }
 }
 
 pub class PyClass {
-    pub let id: int;
+    pub let addr: int;
     pub var name: string;
     pub var bases: list[PyClass] = [];
     pub var mro: list[PyClass] = [];
@@ -1450,7 +1463,7 @@ pub class PyClass {
     pub var idHashVer: list[int] = [-1];
 
     new(id: int, name: string, kind: int) {
-        this.id = id;
+        this.addr = id;
         this.name = name;
         this.kind = kind;
     }
@@ -1709,7 +1722,7 @@ pub class PyClass {
     pub modifier func removeSubclass(c: PyClass): void {
         var kept: list[PyClass] = [];
         for (k in this.subclassList) {
-            if (k.id != c.id) {
+            if (k.addr != c.addr) {
                 kept.push(k);
             }
         }
@@ -1791,9 +1804,17 @@ pub class VmStack {
     ## The frame Interp.vmRunCall starts vmExec with, kept for the stack's
     ## next call (entryAt).
     pub var entry: Option[VmFrame] = None;
+    ## A paused generator's stack: the frame's entries of the interpreter's
+    ## handling stack (except blocks it is inside), taken off while it is
+    ## paused (PyGen.saveHandling).
+    pub var withheldHs: Option[SavedHandling] = None;
 
     pub modifier func setStart(i: int): void {
         this.startFrame = i;
+    }
+
+    pub modifier func setWithheldHs(saved: Option[SavedHandling]): void {
+        this.withheldHs = saved;
     }
 
     ## The entry frame of a call of code at base 1, with scopes fs and g
@@ -2118,15 +2139,15 @@ pub class PyFuncCode : ExtObject {
 ## reads and sets the owner class of the method fnObj (dataclasses swaps it
 ## for the slots=True copy).
 pub class PyCell : ExtObject {
-    pub let scope: Option[Scope];
-    pub let name: string;
+    pub let cellScope: Option[Scope];
+    pub let cellName: string;
     pub var value: Value = Value.VNone;
     pub var full: bool = false;
     pub var fnObj: Option[PyFunction] = None;
 
     new(scope: Option[Scope], name: string) {
-        this.scope = scope;
-        this.name = name;
+        this.cellScope = scope;
+        this.cellName = name;
     }
 
     pub modifier func setFnObj(f: Option[PyFunction]): void {
@@ -2144,8 +2165,8 @@ pub class PyCell : ExtObject {
             },
             None => {},
         }
-        match this.scope {
-            Some(s) => { return vget(s.vars, this.name); },
+        match this.cellScope {
+            Some(s) => { return vget(s.vars, this.cellName); },
             None => {},
         }
         if (this.full) {
@@ -2170,9 +2191,9 @@ pub class PyCell : ExtObject {
             },
             None => {},
         }
-        match this.scope {
+        match this.cellScope {
             Some(s) => {
-                s.setVar(this.name, v);
+                s.setVar(this.cellName, v);
                 return;
             },
             None => {},
@@ -2182,9 +2203,9 @@ pub class PyCell : ExtObject {
     }
 
     pub modifier func clear(): void {
-        match this.scope {
+        match this.cellScope {
             Some(s) => {
-                s.delVar(this.name);
+                s.delVar(this.cellName);
                 return;
             },
             None => {},
@@ -2285,7 +2306,7 @@ pub class PyTb : ExtObject {
 }
 
 pub class PyInstance {
-    pub let id: int;
+    pub let addr: int;
     ## Assignable: `obj.__class__ = Other` (PyRuntime.setInstSpecial).
     pub var cls: PyClass;
     pub var attrs: dict[string, Value] = {};
@@ -2302,15 +2323,15 @@ pub class PyInstance {
     ## The instance's key in dicts and sets ("o<id>;") once made, for a
     ## class that keys its instances by identity (PyRuntime.hashKeySlow,
     ## PyClass.idHashVer).
-    pub var keyStr: string = "";
+    pub var instKey: string = "";
 
     new(id: int, cls: PyClass) {
-        this.id = id;
+        this.addr = id;
         this.cls = cls;
     }
 
     pub modifier func setKeyStr(k: string): void {
-        this.keyStr = k;
+        this.instKey = k;
     }
 
     pub modifier func setExt(o: ExtObject): void {
@@ -2350,19 +2371,19 @@ pub class PyInstance {
 }
 
 pub class PyMethod {
-    pub let id: int;
+    pub let addr: int;
     pub let selfv: Value;
     pub let fnv: Value;
 
     new(id: int, selfv: Value, fnv: Value) {
-        this.id = id;
+        this.addr = id;
         this.selfv = selfv;
         this.fnv = fnv;
     }
 }
 
 pub class PyModule {
-    pub let id: int;
+    pub let addr: int;
     ## Set again by module.__init__ (an instance of a ModuleType subclass).
     pub var name: string;
     pub let scope: Scope;
@@ -2372,7 +2393,7 @@ pub class PyModule {
     pub var cls: Option[PyClass] = None;
 
     new(id: int, name: string, scope: Scope) {
-        this.id = id;
+        this.addr = id;
         this.name = name;
         this.scope = scope;
     }
@@ -2387,7 +2408,7 @@ pub class PyModule {
 }
 
 pub class PyRange {
-    pub let id: int;
+    pub let addr: int;
     pub let start: int;
     pub let stop: int;
     pub let step: int;
@@ -2404,7 +2425,7 @@ pub class PyRange {
     pub var cur: int = 0;
 
     new(id: int, start: int, stop: int, step: int) {
-        this.id = id;
+        this.addr = id;
         this.start = start;
         this.stop = stop;
         this.step = step;
@@ -2437,112 +2458,114 @@ pub class PyRange {
 }
 
 pub class PyIter {
-    pub let id: int;
-    pub var kind: int;
-    pub var items: list[Value] = [];
-    pub var lst: Option[PyList] = None;
-    pub var pos: int = 0;
-    pub var stop: int = 0;
-    pub var step: int = 1;
-    pub var fnv: Value = Value.VNone;
-    pub var subs: list[Value] = [];
-    pub var typeName: string = "iterator";
+    pub let addr: int;
+    pub var itKind: int;
+    pub var itItems: list[Value] = [];
+    pub var itPos: int = 0;
+    pub var itStop: int = 0;
+    pub var itStep: int = 1;
+    pub var itFn: Value = Value.VNone;
+    pub var itSubs: list[Value] = [];
+    pub var itTypeName: string = "iterator";
     ## map(..., strict=True): the iterables must be of the same length.
-    pub var strict: bool = false;
-    ## An iterator over a dict, a dict view or a set (IT_DICT, IT_DICTREV):
-    ## the table and its size then, so that a change of size raises
-    ## RuntimeError as in CPython (-1 once it has).
-    pub var srcDict: Option[PyDict] = None;
-    pub var srcSize: int = 0;
-    ## An IT_SEQ iterator over a tuple: the tuple, whose items it reads
-    ## where they are (items stays empty until ensureItems).
-    pub var tup: Option[PyTuple] = None;
+    pub var itStrict: bool = false;
+    ## What it reads where it is: the list of an IT_LIST or IT_LISTREV
+    ## iterator, the tuple of an IT_SEQ iterator over a tuple (items stays
+    ## empty until ensureItems), or the table of an iterator over a dict, a
+    ## dict view or a set (IT_DICT, IT_DICTREV); VNone for the others. (One
+    ## field for the three keeps the object within 128 bytes, the largest
+    ## block the Loup runtime takes from its free lists: usersguide/
+    ## loup-notes.md.)
+    pub var itSrc: Value = Value.VNone;
+    ## The table's size when a dict or set iterator was made, so that a
+    ## change of size raises RuntimeError as in CPython (-1 once it has).
+    pub var itSrcSize: int = 0;
 
     new(id: int, kind: int) {
-        this.id = id;
-        this.kind = kind;
+        this.addr = id;
+        this.itKind = kind;
     }
 
     pub modifier func setItems(xs: list[Value]): void {
-        this.items = xs;
+        this.itItems = xs;
     }
 
     pub modifier func setTuple(t: PyTuple): void {
-        this.tup = Some(t);
+        this.itSrc = Value.VTuple(o_ = t);
     }
 
     pub modifier func dropTuple(): void {
-        this.tup = None;
+        this.itSrc = Value.VNone;
     }
 
     ## An iterator over a tuple (tup) takes a copy of the tuple's items, for
     ## the code that reads the items list; any other is left as it is.
     pub modifier func ensureItems(): void {
-        match this.tup {
-            Some(t) => {
-                this.items = t.items;
-                this.tup = None;
+        match this.itSrc {
+            Value.VTuple(t) => {
+                this.itItems = t.items;
+                this.itSrc = Value.VNone;
             },
-            None => {},
+            _ => {},
         }
     }
 
     pub modifier func setList(l: PyList): void {
-        this.lst = Some(l);
+        this.itSrc = Value.VList(o_ = l);
     }
 
     pub modifier func setRange(start: int, stop: int, step: int): void {
-        this.pos = start;
-        this.stop = stop;
-        this.step = step;
+        this.itPos = start;
+        this.itStop = stop;
+        this.itStep = step;
     }
 
     pub modifier func setFn(f: Value): void {
-        this.fnv = f;
+        this.itFn = f;
     }
 
     pub modifier func setSubs(xs: list[Value]): void {
-        this.subs = xs;
+        this.itSubs = xs;
     }
 
     pub modifier func setPos(p: int): void {
-        this.pos = p;
+        this.itPos = p;
     }
 
     pub modifier func setKind(k: int): void {
-        this.kind = k;
+        this.itKind = k;
     }
 
     pub modifier func setStop(n: int): void {
-        this.stop = n;
+        this.itStop = n;
     }
 
     pub modifier func setStrict(b: bool): void {
-        this.strict = b;
+        this.itStrict = b;
     }
 
     pub modifier func watch(d: PyDict): void {
-        this.srcDict = Some(d);
-        this.srcSize = d.size;
+        this.itSrc = Value.VDict(o_ = d);
+        this.itSrcSize = d.size;
     }
 
     pub modifier func setSrcSize(n: int): void {
-        this.srcSize = n;
+        this.itSrcSize = n;
     }
 
     pub modifier func setTypeName(n: string): void {
-        this.typeName = n;
+        this.itTypeName = n;
     }
 }
 
 pub class PySlice {
-    pub let id: int;
+    pub let addr: int;
     pub let start: Value;
     pub let stop: Value;
     pub let step: Value;
 
     new(id: int, start: Value, stop: Value, step: Value) {
-        this.id = id;
+        this.addr = id;
         this.start = start;
         this.stop = stop;
         this.step = step;
@@ -2578,7 +2601,7 @@ pub func sliceIsWhole(s: PySlice, length: int): bool {
 
 ## staticmethod, classmethod and property objects.
 pub class PyWrapper {
-    pub let id: int;
+    pub let addr: int;
     pub let kind: int;
     pub let fnv: Value;
     pub let fset: Value;
@@ -2596,7 +2619,7 @@ pub class PyWrapper {
     pub var pyd: Option[PyDict] = None;
 
     new(id: int, kind: int, fnv: Value, fset: Value, fdel: Value, doc: Value) {
-        this.id = id;
+        this.addr = id;
         this.kind = kind;
         this.fnv = fnv;
         this.fset = fset;
@@ -2632,13 +2655,13 @@ pub class PyWrapper {
 }
 
 pub class PySuper {
-    pub let id: int;
+    pub let addr: int;
     pub let cls: PyClass;
     pub let obj: Value;
     pub let objCls: PyClass;
 
     new(id: int, cls: PyClass, obj: Value, objCls: PyClass) {
-        this.id = id;
+        this.addr = id;
         this.cls = cls;
         this.obj = obj;
         this.objCls = objCls;
@@ -2822,160 +2845,273 @@ pub class SavedHandling {
     }
 }
 
+## PyGen.genFlags.
+pub const GF_ITER_CORO: int = 1;
+pub const GF_LAST_YIELDED: int = 2;
+pub const GF_STEPPING: int = 4;
+pub const GF_AG_CLOSED: int = 8;
+pub const GF_HOOKS_CALLED: int = 16;
+pub const GF_IS_CLOSE: int = 32;
+pub const GF_STARTED: int = 64;
+pub const GF_FINISHED: int = 128;
+pub const GF_RUNNING: int = 256;
+pub const GF_RESUMED: int = 512;
+pub const GF_MON_DELEG: int = 1024;
+
+## What only a step object (GK_CWRAP up) has: the coroutine or async
+## generator driven, the value sent or exception thrown first, the state
+## (0 not started, 1 running, 2 done), and anext()'s awaitable and default.
+pub class GenStep {
+    pub var stepTarget: Option[PyGen] = None;
+    pub var stepFirst: Value = Value.VNone;
+    pub var stepNow: int = 0;
+    pub var stepInner: Value = Value.VNone;
+
+    new() {}
+
+    pub modifier func setParts(target: Option[PyGen], arg: Value, inner: Value): void {
+        this.stepTarget = target;
+        this.stepFirst = arg;
+        this.stepInner = inner;
+    }
+
+    pub modifier func setNow(st: int): void {
+        this.stepNow = st;
+    }
+}
+
 ## A generator, coroutine or async generator: a paused bytecode frame, as
 ## in CPython. The frame's registers and its value stack stay here between
 ## runs (Interp.vmExec works on them in place), with the entries of the
-## interpreter's handling stack that belong to it while it is paused.
+## interpreter's handling stack that belong to it while it is paused (in
+## the value stack, VmStack.withheldHs).
+##
+## A generator is made at each call of a generator function, so it is kept
+## within 128 bytes, the largest block the Loup runtime takes from its free
+## lists (usersguide/loup-notes.md): at most twelve fields, each named as no
+## other class's field is, its yes-or-no state in one int (genFlags, GF_*),
+## the code and the instruction it is paused at read from its frame, and
+## what only a step object needs in a GenStep.
 pub class PyGen {
-    pub let id: int;
-    pub let name: string;
+    pub let addr: int;
+    pub let genName: string;
     ## GK_GEN, GK_CORO, GK_AGEN or a step kind.
-    pub var kind: int = GK_GEN;
-    pub var qualname: string = "";
-    ## A generator made awaitable by types.coroutine.
-    pub var iterCoro: bool = false;
-    ## Async generators: the frame last paused at a `yield` of its own (not
-    ## inside an `await`), and an asend/athrow step is in progress.
-    pub var lastYielded: bool = false;
-    pub var stepping: bool = false;
-    ## Async generators: aclose() was called (a later aclose() or athrow()
-    ## raises StopAsyncIteration without resuming it, as in CPython).
-    pub var agClosed: bool = false;
-    ## Async generators: sys.set_asyncgen_hooks()'s firstiter was called for it.
-    pub var hooksCalled: bool = false;
-    ## Step kinds: the coroutine or async generator driven, the value sent or
-    ## exception thrown first, whether it is aclose(), the state (0 not
-    ## started, 1 running, 2 done), and anext()'s awaitable and default.
-    pub var target: Option[PyGen] = None;
-    pub var stepArg: Value = Value.VNone;
-    pub var isClose: bool = false;
-    pub var stepState: int = 0;
-    pub var inner: Value = Value.VNone;
-    pub var started: bool = false;
-    pub var finished: bool = false;
-    pub var running: bool = false;
-    pub var retval: Value = Value.VNone;
-    ## The paused frame: its code, registers and value stack (the stack also
-    ## holds the exceptions its except and finally blocks are handling).
-    pub var code: Option[CodeObj] = None;
-    pub var frame: Option[VmFrame] = None;
-    pub var vs: VmStack;
-    ## The instruction the frame is paused at, and its line (for tracebacks).
-    pub var ip: int = 0;
-    pub var line: int = 0;
-    ## True once the frame has paused at a yield (resuming pushes the sent
-    ## value).
-    pub var resumed: bool = false;
-    ## The frame's entries of the interpreter's `handling` stack (except
-    ## blocks it is inside), taken off while it is paused.
-    pub var saved: Option[SavedHandling] = None;
+    pub var genKind: int = GK_GEN;
+    pub var genQual: string = "";
+    ## GF_* bits: GF_ITER_CORO a generator made awaitable by
+    ## types.coroutine; async generators: GF_LAST_YIELDED the frame last
+    ## paused at a `yield` of its own (not inside an `await`), GF_STEPPING
+    ## an asend/athrow step in progress, GF_AG_CLOSED aclose() was called (a
+    ## later aclose() or athrow() raises StopAsyncIteration without resuming
+    ## it, as in CPython), GF_HOOKS_CALLED sys.set_asyncgen_hooks()'s
+    ## firstiter was called for it; GF_IS_CLOSE a step that is aclose();
+    ## GF_RESUMED once the frame has paused at a yield (resuming pushes the
+    ## sent value); GF_MON_DELEG (sys.monitoring) set while throw() is passed
+    ## on to the iterator its paused `yield from` delegates to, which fires
+    ## none of this frame's events unless that iterator raises
+    ## (Interp.monEntry).
+    pub var genFlags: int = 0;
+    pub var genStep: Option[GenStep] = None;
+    pub var genRet: Value = Value.VNone;
+    ## The paused frame: its code and registers (the instruction it is
+    ## paused at among them), and its value stack.
+    pub var genFrame: Option[VmFrame] = None;
+    pub var genVs: VmStack;
+    ## The line the frame is paused at (for tracebacks).
+    pub var genLine: int = 0;
     ## The function whose call made it (gi_code), VNone for the step kinds.
-    pub var fnv: Value = Value.VNone;
+    pub var genFn: Value = Value.VNone;
     ## Its frame object (gi_frame), once one has been made.
-    pub var frameObj: Value = Value.VNone;
-    ## sys.monitoring: set while throw() is passed on to the iterator its
-    ## paused `yield from` delegates to, which fires none of this frame's
-    ## events unless that iterator raises (Interp.monEntry).
-    pub var monDeleg: bool = false;
+    pub var genFrameObject: Value = Value.VNone;
 
     ## vs: the value stack (a shared empty one for a generator whose frame
     ## comes later, and for the step kinds).
     new(id: int, name: string, vs: VmStack) {
-        this.id = id;
-        this.name = name;
-        this.vs = vs;
+        this.addr = id;
+        this.genName = name;
+        this.genVs = vs;
+    }
+
+    pub func hasFlag(f: int): bool {
+        return (this.genFlags & f) != 0;
+    }
+
+    pub modifier func setFlag(f: int, on: bool): void {
+        if (on) {
+            this.genFlags = this.genFlags | f;
+        } else {
+            this.genFlags = this.genFlags - (this.genFlags & f);
+        }
+    }
+
+    pub func iterCoro(): bool { return this.hasFlag(GF_ITER_CORO); }
+    pub func lastYielded(): bool { return this.hasFlag(GF_LAST_YIELDED); }
+    pub func stepping(): bool { return this.hasFlag(GF_STEPPING); }
+    pub func agClosed(): bool { return this.hasFlag(GF_AG_CLOSED); }
+    pub func hooksCalled(): bool { return this.hasFlag(GF_HOOKS_CALLED); }
+    pub func isClose(): bool { return this.hasFlag(GF_IS_CLOSE); }
+    pub func started(): bool { return this.hasFlag(GF_STARTED); }
+    pub func finished(): bool { return this.hasFlag(GF_FINISHED); }
+    pub func running(): bool { return this.hasFlag(GF_RUNNING); }
+    pub func resumed(): bool { return this.hasFlag(GF_RESUMED); }
+    pub func monDeleg(): bool { return this.hasFlag(GF_MON_DELEG); }
+
+    ## The frame's code, while it has one.
+    pub func code(): Option[CodeObj] {
+        match this.genFrame {
+            Some(fr) => { return Some(fr.code); },
+            None => { return None; },
+        }
+    }
+
+    ## The instruction the frame is paused at (0 before it starts and once
+    ## it has finished).
+    pub func ip(): int {
+        match this.genFrame {
+            Some(fr) => { return fr.ip; },
+            None => { return 0; },
+        }
+    }
+
+    ## The frame's entries of the interpreter's handling stack while it is
+    ## paused.
+    pub func saved(): Option[SavedHandling] {
+        return this.genVs.withheldHs;
+    }
+
+    ## Step objects: the coroutine or async generator driven.
+    pub func target(): Option[PyGen] {
+        match this.genStep {
+            Some(st) => { return st.stepTarget; },
+            None => { return None; },
+        }
+    }
+
+    ## Step objects: the value sent or exception thrown first.
+    pub func stepArg(): Value {
+        match this.genStep {
+            Some(st) => { return st.stepFirst; },
+            None => { return Value.VNone; },
+        }
+    }
+
+    ## Step objects: 0 not started, 1 running, 2 done.
+    pub func stepState(): int {
+        match this.genStep {
+            Some(st) => { return st.stepNow; },
+            None => { return 0; },
+        }
+    }
+
+    ## anext()'s awaitable.
+    pub func inner(): Value {
+        match this.genStep {
+            Some(st) => { return st.stepInner; },
+            None => { return Value.VNone; },
+        }
     }
 
     pub modifier func setMonDeleg(b: bool): void {
-        this.monDeleg = b;
+        this.setFlag(GF_MON_DELEG, b);
     }
 
     pub modifier func setFrame(frame: VmFrame, vs: VmStack, line: int): void {
-        this.code = Some(frame.code);
-        this.frame = Some(frame);
-        this.vs = vs;
-        this.line = line;
+        this.genFrame = Some(frame);
+        this.genVs = vs;
+        this.genLine = line;
     }
 
     ## Saves the frame state when it pauses (Interp.vmExec works on the
-    ## frame's VmStack in place).
-    pub modifier func pause(ip: int, line: int): void {
-        this.ip = ip;
-        this.line = line;
-        this.resumed = true;
+    ## frame's VmStack in place; Interp.genPause has set the frame's ip).
+    pub modifier func pause(line: int): void {
+        this.genLine = line;
+        this.setFlag(GF_RESUMED, true);
     }
 
     pub modifier func setFnv(v: Value): void {
-        this.fnv = v;
+        this.genFn = v;
     }
 
     ## Keeps the frame's entries of the interpreter's handling stack while
     ## it is paused.
-    pub modifier func saveHandling(saved: Option[SavedHandling]): void {
-        this.saved = saved;
+    pub safe modifier func saveHandling(saved: Option[SavedHandling]): void {
+        var vs = this.genVs;
+        vs.setWithheldHs(saved);
     }
 
     ## Drops the frame once the generator has finished; `empty` replaces
-    ## its value stack.
+    ## its value stack (whose withheldHs Interp.genDrop has cleared).
     pub modifier func clearFrame(empty: VmStack): void {
-        this.finished = true;
-        this.vs = empty;
-        this.saved = None;
-        this.code = None;
-        this.frame = None;
+        this.setFlag(GF_FINISHED, true);
+        this.genVs = empty;
+        this.genFrame = None;
     }
 
     pub modifier func setStarted(f: bool): void {
-        this.started = f;
+        this.setFlag(GF_STARTED, f);
     }
 
     pub modifier func setFinished(f: bool): void {
-        this.finished = f;
+        this.setFlag(GF_FINISHED, f);
     }
 
     pub modifier func setRunning(f: bool): void {
-        this.running = f;
+        this.setFlag(GF_RUNNING, f);
     }
 
     pub modifier func setRetval(v: Value): void {
-        this.retval = v;
+        this.genRet = v;
     }
 
     pub modifier func setKind(kind: int, qualname: string): void {
-        this.kind = kind;
-        this.qualname = qualname;
+        this.genKind = kind;
+        this.genQual = qualname;
     }
 
     pub modifier func setIterCoro(f: bool): void {
-        this.iterCoro = f;
+        this.setFlag(GF_ITER_CORO, f);
     }
 
     pub modifier func setLastYielded(f: bool): void {
-        this.lastYielded = f;
+        this.setFlag(GF_LAST_YIELDED, f);
     }
 
     pub modifier func setStepping(f: bool): void {
-        this.stepping = f;
+        this.setFlag(GF_STEPPING, f);
     }
 
     pub modifier func setAgClosed(f: bool): void {
-        this.agClosed = f;
+        this.setFlag(GF_AG_CLOSED, f);
+    }
+
+    pub modifier func setHooksCalled(f: bool): void {
+        this.setFlag(GF_HOOKS_CALLED, f);
     }
 
     ## Makes this a step object (GK_CWRAP up) over `target`.
-    pub modifier func setStep(target: Option[PyGen], arg: Value, isClose: bool, inner: Value): void {
-        this.target = target;
-        this.stepArg = arg;
-        this.isClose = isClose;
-        this.inner = inner;
+    pub safe modifier func setStep(target: Option[PyGen], arg: Value, isClose: bool, inner: Value): void {
+        var st = GenStep();
+        st.setParts(target, arg, inner);
+        this.genStep = Some(st);
+        this.setFlag(GF_IS_CLOSE, isClose);
     }
 
-    pub modifier func setStepState(st: int): void {
-        this.stepState = st;
+    pub safe modifier func setStepState(state: int): void {
+        match this.genStep {
+            Some(st) => {
+                var sm = st;
+                sm.setNow(state);
+            },
+            None => {
+                var st = GenStep();
+                st.setNow(state);
+                this.genStep = Some(st);
+            },
+        }
     }
 
     pub modifier func setFrameObj(f: Value): void {
-        this.frameObj = f;
+        this.genFrameObject = f;
     }
 }
 

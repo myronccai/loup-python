@@ -104,7 +104,7 @@ guide explains how the pieces fit and how to extend them.
   result shifts back to it (any count below 64: `1 << 62` used to be made
   as a big int, 2.7 µs); a bigger one multiplies the base-10^9 limbs by
   2^30 at a time (`bigShl`), not by `bigPow(2, n)`, up to 600 bits.
-- A `frozendict` is a `VDict` whose `PyDict.frozen` is set: its type is
+- A `frozendict` is a `VDict` whose `PyDict` has `DF_FROZEN` set: its type is
   `frozendict`, item assignment and deletion refuse it, and it hashes as
   the set of its items. `range` keeps its bounds as Python ints
   (`PyRange.isLong`) when one is past 64 bits. A `memoryview` is a
@@ -170,7 +170,7 @@ with each slot's kind (`DK_*` in values.loup) and four indexes:
 - **Objects keyed by identity** (instances of a class with no `__hash__`
   or `__eq__` of its own or a base's, and no builtin base) have the key
   `"o<id>;"`. `hashKeySlow` makes that text once and keeps it on the
-  instance (`PyInstance.keyStr`), with the `classVer()` at which its class
+  instance (`PyInstance.instKey`), with the `classVer()` at which its class
   was found to key them so (`PyClass.idHashVer`), so a later lookup
   neither searches the class's MRO nor builds the text. `x in s` went
   from 365 ns to 117 ns.
@@ -1132,7 +1132,7 @@ allocations a step would make, out of the common loop:
   characters made first; `__length_hint__`, `__reduce__` and
   `__setstate__` turn it into that list (`strIterItems`) and go on as
   for any other sequence iterator. Other strs still make the list.
-  `iter()` of a tuple keeps the tuple (`PyIter.tup`, `tupleIter`) and
+  `iter()` of a tuple keeps the tuple (`PyIter.itSrc`, `tupleIter`) and
   reads its items where they are, as a list's iterator keeps the list:
   handed its `items`, the iterator took a copy of the whole list, each
   item held, every time a loop over a tuple began. `__length_hint__`
@@ -1342,7 +1342,7 @@ Every construct compiles in a generator as it does in a function:
   and bases of a nested definition, a `try`/`except*`.
 
 `gi_frame` (`Interp.genFrameObj`) makes the generator's frame object
-once (`PyGen.frameObj`); it reads the frame's fast locals in the
+once (`PyGen.genFrameObject`); it reads the frame's fast locals in the
 generator's value stack, paused or running, and keeps a copy of them when
 the generator finishes (`genFrameDetach`). Loup's own `gen func` is not
 used: `yield` has no native lowering, and the toolchains resume gen funcs
@@ -1446,7 +1446,7 @@ own (`Interp.stepResume`):
 - `athrow()` and `aclose()` return an `async_generator_athrow`.
 
 A step resumes its async generator and tells the generator's own `yield`
-from an await inside it by `PyGen.lastYielded`:
+from an await inside it by the `GF_LAST_YIELDED` bit of `PyGen.genFlags`:
 - a `yield` completes the step with `StopIteration(value)`;
 - an await's value passes up to the event loop;
 - the generator's end raises StopAsyncIteration.

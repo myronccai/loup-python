@@ -1515,7 +1515,7 @@ pub class PyRuntime {
     pub safe modifier func frameNameAt(i: int): string {
         match this.frameFns[i] {
             VFunc(f) => { return f.name; },
-            VGen(g) => { return g.name; },
+            VGen(g) => { return g.genName; },
             VInst(o) => {
                 match vget(o.attrs, "co_name") {
                     Some(n) => {
@@ -1549,7 +1549,7 @@ pub class PyRuntime {
                 return "<string>";
             },
             VGen(g) => {
-                match g.code {
+                match g.code() {
                     Some(c) => { return c.filename; },
                     None => { return this.mainFile; },
                 }
@@ -1964,7 +1964,7 @@ pub class PyRuntime {
                 VTuple(_) => { return this.tyFast[7]; },
                 VFunc(_) => { return this.tyFast[8]; },
                 VDict(d) => {
-                    if (!d.frozen) {
+                    if (!d.isFrozen()) {
                         return this.tyFast[9];
                     }
                 },
@@ -1999,7 +1999,7 @@ pub class PyRuntime {
             VByteArray(_) => "bytearray",
             VList(_) => "list",
             VTuple(_) => "tuple",
-            VDict(d) => if (d.frozen) { "frozendict" } else { "dict" },
+            VDict(d) => if (d.isFrozen()) { "frozendict" } else { "dict" },
             VSet(s) => if (s.frozen) { "frozenset" } else { "set" },
             VFunc(_) => "function",
             VBuiltin(_) => "builtin_function_or_method",
@@ -2008,11 +2008,11 @@ pub class PyRuntime {
             VMethod(_) => "method",
             VModule(_) => "module",
             VRange(_) => "range",
-            VIter(it) => { return this.iterType(it.typeName); },
+            VIter(it) => { return this.iterType(it.itTypeName); },
             VSlice(_) => "slice",
-            VWrap(w) => if (w.kind == WR_PROPERTY) { if (this.memberIds.contains(w.id)) { "member_descriptor" } else if (this.getsetNames.get(w.id).is_some()) { "getset_descriptor" } else { "property" } } else if (w.kind == WR_STATIC) { "staticmethod" } else { "classmethod" },
+            VWrap(w) => if (w.kind == WR_PROPERTY) { if (this.memberIds.contains(w.addr)) { "member_descriptor" } else if (this.getsetNames.get(w.addr).is_some()) { "getset_descriptor" } else { "property" } } else if (w.kind == WR_STATIC) { "staticmethod" } else { "classmethod" },
             VSuper(_) => "super",
-            VGen(g) => if (g.kind == GK_CORO) { "coroutine" } else if (g.kind == GK_AGEN) { "async_generator" } else if (g.kind >= GK_CWRAP) { g.name } else { "generator" },
+            VGen(g) => if (g.genKind == GK_CORO) { "coroutine" } else if (g.genKind == GK_AGEN) { "async_generator" } else if (g.genKind >= GK_CWRAP) { g.genName } else { "generator" },
             VNotImpl => "NotImplementedType",
             VEllipsis => "ellipsis",
         };
@@ -2039,14 +2039,14 @@ pub class PyRuntime {
 
     pub safe modifier func typeName(v: Value): string {
         match v {
-            VIter(it) => { return it.typeName; },
+            VIter(it) => { return it.itTypeName; },
             _ => { return this.typeOf(v).name; },
         }
     }
 
     pub safe modifier func isSubclass(a: PyClass, b: PyClass): bool {
         for (c in a.mro) {
-            if (c.id == b.id) {
+            if (c.addr == b.addr) {
                 return true;
             }
         }
@@ -2074,7 +2074,7 @@ pub class PyRuntime {
                         match this.metaDunder(c, "__instancecheck__") {
                             Some(h) => {
                                 # CPython skips the hook for an exact type match.
-                                if (this.typeOf(v).id == c.id) {
+                                if (this.typeOf(v).addr == c.addr) {
                                     return true;
                                 }
                                 this.enterNative(" in __instancecheck__");
@@ -2300,7 +2300,7 @@ pub class PyRuntime {
             Some(icls) => {
                 match icls {
                     VClass(ic) => {
-                        if (ic.id != o.cls.id) {
+                        if (ic.addr != o.cls.addr) {
                             return Some(ic);
                         }
                     },
@@ -2347,7 +2347,7 @@ pub class PyRuntime {
     ## module (the codec error handlers), "function": CPython's attributes
     ## of a C function, with the docstring of the Python one.
     pub safe modifier func wrappedBuiltinAttr(b: PyBuiltin, name: string): Option[Value] {
-        let parts = b.name.split(".");
+        let parts = b.bName.split(".");
         var moduleName = "";
         if (parts.len() > 1) {
             moduleName = parts.slice(0, parts.len() - 1).join(".");
@@ -2395,7 +2395,7 @@ pub class PyRuntime {
     ## is the module); a method ("append" of a list, "object.__reduce_ex__",
     ## "reduce.set.__reduce__") is its type's, with no module.
     pub safe modifier func builtinNameAttr(b: PyBuiltin, name: string): Value {
-        var qual = b.name;
+        var qual = b.bName;
         if (qual.startsWith("reduce.")) {
             qual = qual.slice(7);
         }
@@ -2485,7 +2485,7 @@ pub class PyRuntime {
                 # Every iterator shares one class; its __setstate__ depends
                 # on the CPython type it stands for.
                 if (name == "__setstate__") {
-                    if (iterHasSetState(it.typeName)) {
+                    if (iterHasSetState(it.itTypeName)) {
                         return Some(this.mkBuiltin("reduce.iterator.__setstate__", v, true, BK_ITER));
                     }
                     return None;
@@ -2545,7 +2545,7 @@ pub class PyRuntime {
             };
             match this.nativeOf(dv) {
                 VDict(d) => {
-                    if (!d.frozen) {
+                    if (!d.isFrozen()) {
                         # The values of names in the classes' __slots__ are
                         # not the dict's (CPython's _threading_local swaps
                         # dicts under them): they stay in attrs.
@@ -2626,12 +2626,12 @@ pub class PyRuntime {
             }
             return (c.name, hasDict, hasWeak);
         }
-        match this.layoutMemo.get(c.id) {
+        match this.layoutMemo.get(c.addr) {
             Some(known) => { return known; },
             None => {},
         }
         let made = this.layoutOfClass(c);
-        this.layoutMemo[c.id] = made;
+        this.layoutMemo[c.addr] = made;
         return made;
     }
 
@@ -2708,7 +2708,7 @@ pub class PyRuntime {
         # class (same_slots_added compares tp_base itself).
         var baseId = bkey;
         if (own.len() > 0 and !(base.module == "builtins" and base.kind != BK_USER) and base.kind != BK_OBJECT) {
-            baseId = i"#{$ base.id $}";
+            baseId = i"#{$ base.addr $}";
         }
         let key = i"({$ baseId $}:{$ sorted.join(",") $})";
         return (key, bdict or addDict, bweak or addWeak);
@@ -2775,12 +2775,12 @@ pub class PyRuntime {
     ## that adds to object's (where a __dict__ or __weakref__ comes from
     ## when an earlier base has an empty __slots__).
     pub safe modifier func layoutBase(c: PyClass): PyClass {
-        match this.layoutBaseMemo.get(c.id) {
+        match this.layoutBaseMemo.get(c.addr) {
             Some(known) => { return known; },
             None => {},
         }
         let base = this.layoutBaseOf(c.bases);
-        this.layoutBaseMemo[c.id] = base;
+        this.layoutBaseMemo[c.addr] = base;
         return base;
     }
 
@@ -2853,10 +2853,10 @@ pub class PyRuntime {
     ## __base__s whose instances are laid out differently from its base's.
     pub safe modifier func solidBase(c: PyClass): PyClass {
         let obj = this.types["object"];
-        if (c.id == obj.id or c.bases.len() == 0) {
+        if (c.addr == obj.addr or c.bases.len() == 0) {
             return obj;
         }
-        match this.solidBaseMemo.get(c.id) {
+        match this.solidBaseMemo.get(c.addr) {
             Some(known) => { return known; },
             None => {},
         }
@@ -2865,7 +2865,7 @@ pub class PyRuntime {
         let (cb, ci) = this.typeSizes(c);
         let (bb, bi) = this.typeSizes(base);
         let solid = if (cb != bb or ci != bi) { c } else { base };
-        this.solidBaseMemo[c.id] = solid;
+        this.solidBaseMemo[c.addr] = solid;
         return solid;
     }
 
@@ -3166,7 +3166,7 @@ pub class PyRuntime {
         # A class statement's class (CPython's type_new): ready, a heap
         # type, collected, subclassable.
         var flags = 0x5600;
-        if (this.cLayoutClasses.contains(c.id)) {
+        if (this.cLayoutClasses.contains(c.addr)) {
             # A stand-in for a C type is not a heap type (copyreg._reduce_ex
             # looks).
             flags = flags - 0x200;
@@ -3259,18 +3259,18 @@ pub class PyRuntime {
     ## A native descriptor (a getset or member of a builtin or extension
     ## type) keeps the message naming the attribute it was reached by.
     pub safe modifier func propertyNoAccessor(w: PyWrapper, owner: PyClass, attr: string, what: string): void {
-        if (this.tupleGetters.contains_key(w.id) and what != "getter") {
+        if (this.tupleGetters.contains_key(w.addr) and what != "getter") {
             # (tuplegetter_descr_set)
             let verb = if (what == "setter") { "set" } else { "delete" };
             this.raiseErr("AttributeError", i"can't {$ verb $} attribute");
             return;
         }
-        if (this.memberIds.contains(w.id) and what != "getter") {
+        if (this.memberIds.contains(w.addr) and what != "getter") {
             # A read-only member (member_set).
             this.raiseErr("AttributeError", "readonly attribute");
             return;
         }
-        match this.getsetNames.get(w.id) {
+        match this.getsetNames.get(w.addr) {
             Some(gn) => {
                 # A getset without a set function (getset_set), named for
                 # its own type.
@@ -3297,7 +3297,7 @@ pub class PyRuntime {
     ## Whether a property value stands for a getset or member descriptor of
     ## a builtin or extension type (its getter is native), not a property.
     pub safe modifier func isNativeDescriptor(w: PyWrapper): bool {
-        if (this.memberIds.contains(w.id) or this.getsetNames.get(w.id).is_some()) {
+        if (this.memberIds.contains(w.addr) or this.getsetNames.get(w.addr).is_some()) {
             return true;
         }
         match w.fnv {
@@ -3383,7 +3383,7 @@ pub class PyRuntime {
                         VBuiltin(b) => {
                             # (One stored under another name, as
                             # __repr__ = object.__str__, is the class's own.)
-                            if ((b.ownerKind == BK_OBJECT or b.ownerKind == BK_EXCEPTION) and b.name.endsWith(name)) {
+                            if ((b.ownerKind == BK_OBJECT or b.ownerKind == BK_EXCEPTION) and b.bName.endsWith(name)) {
                                 return None;
                             }
                             return Some(v);
@@ -3553,7 +3553,7 @@ pub class PyRuntime {
             },
             VBuiltin(b) => {
                 if (!b.bound and b.ownerKind != 0 and b.ownerKind != OK_SCOPED and b.ownerKind != OK_PYWRAP) {
-                    return this.mkBuiltin(b.name, inst, true, b.ownerKind);
+                    return this.mkBuiltin(b.bName, inst, true, b.ownerKind);
                 }
                 return attr;
             },
@@ -3786,7 +3786,7 @@ pub class PyRuntime {
             },
             VRange(r) => { return "R" + this.hashKey(this.rangeKeyTuple(r)); },
             VDict(d) => {
-                if (!d.frozen) {
+                if (!d.isFrozen()) {
                     this.typeError("unhashable type: 'dict'");
                     return "";
                 }
@@ -3807,9 +3807,9 @@ pub class PyRuntime {
                 # The key of an instance its class keys by identity is kept
                 # on it (keyStr), good while no class has changed since the
                 # class was found to (idHashVer).
-                if (o.keyStr != "" and o.cls.idHashVer[0] == classVer()) {
+                if (o.instKey != "" and o.cls.idHashVer[0] == classVer()) {
                     match o.native {
-                        VNone => { return o.keyStr; },
+                        VNone => { return o.instKey; },
                         _ => {},
                     }
                 }
@@ -3870,7 +3870,7 @@ pub class PyRuntime {
                         return this.hashKey(o.native);
                     },
                 }
-                let ks = "o" + str(o.id) + ";";
+                let ks = "o" + str(o.addr) + ";";
                 let oo = o;
                 oo.setKeyStr(ks);
                 o.cls.keepIdHash(classVer());
@@ -3879,7 +3879,7 @@ pub class PyRuntime {
             VBuiltin(bf) => {
                 let tk = this.typeMethodKey(bf);
                 if (tk == "") {
-                    return "o" + str(bf.id) + ";";
+                    return "o" + str(bf.addr) + ";";
                 }
                 if (bf.bound) {
                     # Hashed by its object's identity, as CPython does.
@@ -3898,7 +3898,7 @@ pub class PyRuntime {
                 # and typing's caches have them.)
                 if (c.keyStr == "") {
                     let cm = c;
-                    cm.setKeyStr("o" + str(c.id) + ";");
+                    cm.setKeyStr("o" + str(c.addr) + ";");
                 }
                 return c.keyStr;
             },
@@ -3912,7 +3912,7 @@ pub class PyRuntime {
         if (b.ownerKind <= 0 or b.ownerKind == OK_SCOPED or b.ownerKind == OK_PYWRAP or b.ownerKind == OK_EXT) {
             return "";
         }
-        return "m" + str(b.ownerKind) + ":" + b.name;
+        return "m" + str(b.ownerKind) + ":" + b.bName;
     }
 
     ## An identity number for id() and identity hashing.
@@ -3932,24 +3932,24 @@ pub class PyRuntime {
             VComplex(r, i) => -1729382256910270464 - (this.strHash(complexRepr(r, i)) & span),
             VStr(s) => -2305843009213693952 - (this.strHash(s) & span),
             VBytes(s) => -2882303761517117440 - (this.strHash(s) & span),
-            VByteArray(o) => o.id,
-            VList(o) => o.id,
+            VByteArray(o) => o.addr,
+            VList(o) => o.addr,
             # Every empty tuple is the one empty tuple (CPython's singleton).
-            VTuple(o) => if (o.items.len() == 0) { -8 } else { o.id },
-            VDict(o) => o.id,
-            VSet(o) => o.id,
-            VFunc(o) => o.id,
-            VBuiltin(o) => o.id,
-            VClass(o) => o.id,
-            VInst(o) => o.id,
-            VMethod(o) => o.id,
-            VModule(o) => o.id,
-            VRange(o) => o.id,
-            VIter(o) => o.id,
-            VSlice(o) => o.id,
-            VWrap(o) => o.id,
-            VSuper(o) => o.id,
-            VGen(o) => o.id,
+            VTuple(o) => if (o.items.len() == 0) { -8 } else { o.addr },
+            VDict(o) => o.addr,
+            VSet(o) => o.addr,
+            VFunc(o) => o.addr,
+            VBuiltin(o) => o.addr,
+            VClass(o) => o.addr,
+            VInst(o) => o.addr,
+            VMethod(o) => o.addr,
+            VModule(o) => o.addr,
+            VRange(o) => o.addr,
+            VIter(o) => o.addr,
+            VSlice(o) => o.addr,
+            VWrap(o) => o.addr,
+            VSuper(o) => o.addr,
+            VGen(o) => o.addr,
             VBig(b) => -3458764513820540928 - (pyHashBig(b) & span),
             VNotImpl => -6,
             VEllipsis => -7,
@@ -4344,7 +4344,7 @@ pub class PyRuntime {
         } catch (PyExc as e) {
             let ev = excValue(e);
             if (this.excIs(ev, "TypeError")) {
-                let what = if (d.isSet) { "a set element" } else if (d.frozen) { "a frozendict key" } else { "a dict key" };
+                let what = if (d.isSetTable()) { "a set element" } else if (d.isFrozen()) { "a frozendict key" } else { "a dict key" };
                 let msg = this.excStr(ev);
                 this.typeError(i"cannot use '{$ this.typeName(k) $}' as {$ what $} ({$ msg $})");
             }
@@ -5710,10 +5710,10 @@ pub class PyRuntime {
                         if (op == OP_BITOR) {
                             # A frozendict | an empty mapping is the frozendict
                             # itself, and so is an empty frozendict | one.
-                            if (x.frozen and y.size == 0) {
+                            if (x.isFrozen() and y.size == 0) {
                                 return a;
                             }
-                            if (x.frozen and x.size == 0 and y.frozen) {
+                            if (x.isFrozen() and x.size == 0 and y.isFrozen()) {
                                 return b;
                             }
                             var d = this.newDict();
@@ -5723,7 +5723,7 @@ pub class PyRuntime {
                             for (slot in y.liveSlots()) {
                                 this.dictSet(edits: d, y.keys[slot], y.vals[slot]);
                             }
-                            if (x.frozen) {
+                            if (x.isFrozen()) {
                                 d.markFrozen();
                             }
                             return Value.VDict(o_ = d);
@@ -5850,7 +5850,7 @@ pub class PyRuntime {
             VInst(oa) => {
                 match b {
                     VInst(ob) => {
-                        if (oa.cls.id == ob.cls.id) {
+                        if (oa.cls.addr == ob.cls.addr) {
                             askRight = false;
                         } else if (this.isSubclass(ob.cls, oa.cls)) {
                             match this.userMethod(ob.cls, rname) {
@@ -6113,7 +6113,7 @@ pub class PyRuntime {
                 }
             },
             VDict(dd) => {
-                if (op == OP_BITOR and !dd.frozen) {
+                if (op == OP_BITOR and !dd.isFrozen()) {
                     # dict.__ior__ is dict.update: any mapping or iterable
                     # of pairs (CPython's dict_ior).
                     this.dictUpdateFrom(dd, b);
@@ -6137,7 +6137,7 @@ pub class PyRuntime {
                 match o.native {
                     VList(_) => { inPlace = op == OP_ADD or op == OP_MUL; },
                     VByteArray(_) => { inPlace = op == OP_ADD or op == OP_MUL; },
-                    VDict(nd) => { inPlace = op == OP_BITOR and !nd.frozen; },
+                    VDict(nd) => { inPlace = op == OP_BITOR and !nd.isFrozen(); },
                     VSet(st) => {
                         inPlace = !st.frozen and (op == OP_BITOR or op == OP_BITAND or op == OP_BITXOR or op == OP_SUB);
                     },
@@ -6544,7 +6544,7 @@ pub class PyRuntime {
                     VSlice(y) => {
                         # As tuples (start, stop, step), each item equal if
                         # it is the same object.
-                        if (x.id == y.id) {
+                        if (x.addr == y.addr) {
                             return true;
                         }
                         return this.sameOrEq(x.start, y.start) and this.sameOrEq(x.stop, y.stop) and this.sameOrEq(x.step, y.step);
@@ -6563,7 +6563,7 @@ pub class PyRuntime {
                     VBuiltin(y) => {
                         # A type's method is made afresh on each lookup:
                         # the copies stand for one method (descriptor).
-                        if (x.id == y.id) {
+                        if (x.addr == y.addr) {
                             return true;
                         }
                         return this.typeMethodKey(x) != "" and this.typeMethodKey(x) == this.typeMethodKey(y)
@@ -7333,10 +7333,10 @@ pub class PyRuntime {
             VBytes(s) => { return bytesRepr(s); },
             VByteArray(b) => { return "bytearray(" + bytesRepr(latin1FromInts(b.data)) + ")"; },
             VList(l) => {
-                if (this.reprActive.contains(l.id)) {
+                if (this.reprActive.contains(l.addr)) {
                     return "[...]";
                 }
-                this.reprActive.add(l.id);
+                this.reprActive.add(l.addr);
                 var parts: list[string] = [];
                 try {
                     # An item's __repr__ can change the list: read it live.
@@ -7346,7 +7346,7 @@ pub class PyRuntime {
                         i += 1;
                     }
                 } finally {
-                    this.reprActive.remove(l.id);
+                    this.reprActive.remove(l.addr);
                 }
                 return "[" + parts.join(", ") + "]";
             },
@@ -7364,19 +7364,19 @@ pub class PyRuntime {
                 return "(" + parts.join(", ") + ")";
             },
             VDict(d) => {
-                if (this.reprActive.contains(d.id)) {
+                if (this.reprActive.contains(d.addr)) {
                     return "{...}";
                 }
-                this.reprActive.add(d.id);
+                this.reprActive.add(d.addr);
                 var parts: list[string] = [];
                 try {
                     for (slot in d.liveSlots()) {
                         parts.push(this.pyRepr(d.keys[slot]) + ": " + this.pyRepr(d.vals[slot]));
                     }
                 } finally {
-                    this.reprActive.remove(d.id);
+                    this.reprActive.remove(d.addr);
                 }
-                if (d.frozen) {
+                if (d.isFrozen()) {
                     if (parts.len() == 0) {
                         return "frozendict()";
                     }
@@ -7387,17 +7387,17 @@ pub class PyRuntime {
             VSet(s) => {
                 # A set within itself is "set(...)" (a subclass's repr
                 # renames it below).
-                if (this.reprActive.contains(s.id)) {
+                if (this.reprActive.contains(s.addr)) {
                     return if (s.frozen) { "frozenset(...)" } else { "set(...)" };
                 }
-                this.reprActive.add(s.id);
+                this.reprActive.add(s.addr);
                 var parts: list[string] = [];
                 try {
                     for (k in s.d.liveKeys()) {
                         parts.push(this.pyRepr(k));
                     }
                 } finally {
-                    this.reprActive.remove(s.id);
+                    this.reprActive.remove(s.addr);
                 }
                 if (s.frozen) {
                     if (parts.len() == 0) {
@@ -7436,21 +7436,21 @@ pub class PyRuntime {
                             if (b.ownerKind == OK_EXT) {
                                 # "module.Type.name": CPython names the type
                                 # of a C method's object by its tp_name.
-                                let parts = b.name.split(".");
+                                let parts = b.bName.split(".");
                                 let owner = parts.slice(0, parts.len() - 1).join(".");
                                 return i"<built-in method {$ parts[parts.len() - 1] $} of {$ owner $} object at {$ this.addr(b.selfv) $}>";
                             }
-                            let short = if (b.name.contains(".")) { b.name.split(".")[1] } else { b.name };
+                            let short = if (b.bName.contains(".")) { b.bName.split(".")[1] } else { b.bName };
                             return i"<built-in method {$ short $} of {$ this.typeName(b.selfv) $} object at {$ this.addr(b.selfv) $}>";
                         },
                     }
                 }
-                if (b.name == "exit" or b.name == "quit") {
+                if (b.bName == "exit" or b.bName == "quit") {
                     # What CPython's site makes of them (_sitebuiltins.Quitter),
                     # which the interactive loop shows for a bare `exit`.
-                    return i"Use {$ b.name $}() or Ctrl-D (i.e. EOF) to exit";
+                    return i"Use {$ b.bName $}() or Ctrl-D (i.e. EOF) to exit";
                 }
-                let short = if (b.name.contains(".")) { b.name.split(".")[b.name.split(".").len() - 1] } else { b.name };
+                let short = if (b.bName.contains(".")) { b.bName.split(".")[b.bName.split(".").len() - 1] } else { b.bName };
                 return i"<built-in function {$ short $}>";
             },
             VClass(c) => {
@@ -7507,7 +7507,7 @@ pub class PyRuntime {
                         return o.cls.name + "(" + bytesRepr(latin1FromInts(b.data)) + ")";
                     },
                     VDict(fd) => {
-                        if (fd.frozen) {
+                        if (fd.isFrozen()) {
                             # So does frozendict's: FD({'a': 1}).
                             let inner = this.pyRepr(o.native);
                             return o.cls.name + inner.slice(10);
@@ -7539,7 +7539,7 @@ pub class PyRuntime {
                 # (method_repr).
                 let fname = match m.fnv {
                     VFunc(f) => f.qualname,
-                    VBuiltin(b) => b.name,
+                    VBuiltin(b) => b.bName,
                     _ => this.methodFuncName(m.fnv),
                 };
                 return i"<bound method {$ fname $} of {$ this.pyRepr(m.selfv) $}>";
@@ -7547,25 +7547,25 @@ pub class PyRuntime {
             VModule(m) => {
                 return this.moduleRepr(m);
             },
-            VIter(it) => { return i"<{$ it.typeName $} object at {$ this.addr(v) $}>"; },
+            VIter(it) => { return i"<{$ it.itTypeName $} object at {$ this.addr(v) $}>"; },
             VGen(g) => {
                 let tn = this.typeOf(v).name;
-                if (g.kind >= GK_CWRAP) {
+                if (g.genKind >= GK_CWRAP) {
                     return i"<{$ tn $} object at {$ this.addr(v) $}>";
                 }
-                let qn = if (g.qualname != "") { g.qualname } else { g.name };
+                let qn = if (g.genQual != "") { g.genQual } else { g.genName };
                 return i"<{$ tn $} object {$ qn $} at {$ this.addr(v) $}>";
             },
             VSlice(s) => { return i"slice({$ this.pyRepr(s.start) $}, {$ this.pyRepr(s.stop) $}, {$ this.pyRepr(s.step) $})"; },
             VWrap(w) => {
                 # A member or getset descriptor: <member 'x' of 'C' objects>,
                 # <attribute 'real' of 'int' objects>, <attribute '__dict__'>.
-                match this.getsetNames.get(w.id) {
+                match this.getsetNames.get(w.addr) {
                     Some(gn) => {
                         let dot = gn.index_of(".");
                         let owner = if (dot < 0) { "type" } else { gn.slice(0, dot) };
                         let an = gn.slice(dot + 1, gn.len());
-                        if (this.memberIds.contains(w.id)) {
+                        if (this.memberIds.contains(w.addr)) {
                             return i"<member '{$ an $}' of '{$ owner $}' objects>";
                         }
                         if (owner == "object" and (an == "__dict__" or an == "__weakref__")) {
@@ -7627,7 +7627,7 @@ pub class PyRuntime {
     ## picks for the errno (FileNotFoundError for ENOENT, ...) when c is
     ## OSError itself, else c.
     pub safe modifier func osErrorClassFor(c: PyClass, args: list[Value]): PyClass {
-        if (!c.isExc or args.len() < 2 or args.len() > 5 or c.id != this.types["OSError"].id) {
+        if (!c.isExc or args.len() < 2 or args.len() > 5 or c.addr != this.types["OSError"].addr) {
             return c;
         }
         match args[0] {
@@ -8051,7 +8051,7 @@ pub class PyRuntime {
                                 VBuiltin(sb) => {
                                     # (`__str__ = object.__str__` in the
                                     # class gives the repr, as for any object)
-                                    if (sb.name != "object.__str__") {
+                                    if (sb.bName != "object.__str__") {
                                         return this.excStr(v);
                                     }
                                 },
@@ -8063,7 +8063,7 @@ pub class PyRuntime {
                 }
                 var reprOnly = false;
                 match o.native {
-                    VDict(nd) => { reprOnly = nd.frozen; },
+                    VDict(nd) => { reprOnly = nd.isFrozen(); },
                     VSet(_) => { reprOnly = true; },
                     _ => {},
                 }
@@ -9072,7 +9072,7 @@ pub class PyRuntime {
     ## CPython's slice_richcompare: a slice is equal to itself; otherwise
     ## the slices compare as the tuples (start, stop, step).
     pub safe modifier func sliceCompare(op: int, x: PySlice, y: PySlice): Value {
-        if (x.id == y.id) {
+        if (x.addr == y.addr) {
             let same = op == CMP_EQ or op == CMP_LE or op == CMP_GE;
             return if (same) { this.vTrue } else { this.vFalse };
         }
@@ -9674,7 +9674,7 @@ pub class PyRuntime {
                 var ps = this.sliceUnpack(sl);
                 var other = false;
                 match v {
-                    VByteArray(vb) => { other = vb.id != o.id; },
+                    VByteArray(vb) => { other = vb.addr != o.addr; },
                     _ => {},
                 }
                 let items = this.byteItemsFor(v);
@@ -10232,7 +10232,7 @@ pub class PyRuntime {
                 }
             },
             VDict(dd) => {
-                if (dd.frozen) {
+                if (dd.isFrozen()) {
                     this.typeError("'frozendict' object does not support item assignment");
                 }
                 var d = dd;
@@ -10357,7 +10357,7 @@ pub class PyRuntime {
                 }
             },
             VDict(dd) => {
-                if (dd.frozen) {
+                if (dd.isFrozen()) {
                     this.typeError("'frozendict' object does not support item deletion");
                 }
                 var d = dd;
@@ -10587,17 +10587,17 @@ pub class PyRuntime {
     ## same position, and gives a tuple's iterator its items list
     ## (PyIter.ensureItems); any other iterator is left as it is.
     pub safe modifier func strIterItems(it0: PyIter): void {
-        if (it0.kind != IT_STRA) {
+        if (it0.itKind != IT_STRA) {
             var ie = it0;
             ie.ensureItems();
             return;
         }
         var it = it0;
         var items: list[Value] = [];
-        match it.fnv {
+        match it.itFn {
             VStr(s) => {
                 var k = 0;
-                while (k < it.stop) {
+                while (k < it.itStop) {
                     items.push(this.charVals[s.byteAt(k)]);
                     k += 1;
                 }
@@ -10610,7 +10610,7 @@ pub class PyRuntime {
     }
 
     ## An iterator over the tuple t, which reads its items where they are
-    ## (PyIter.tup): given to seqIter they would be copied.
+    ## (PyIter.itSrc): given to seqIter they would be copied.
     pub safe modifier func tupleIter(t: PyTuple): Value {
         var it = this.mkIter(IT_SEQ);
         it.setTuple(t);
@@ -10677,12 +10677,12 @@ pub class PyRuntime {
         if (slot < 0) {
             return None;
         }
-        match iter.srcDict {
-            Some(d) => {
-                let v = this.dictIterItem(d, slot, iter.step);
+        match iter.itSrc {
+            Value.VDict(d) => {
+                let v = this.dictIterItem(d, slot, iter.itStep);
                 return Some(v);
             },
-            None => { return None; },
+            _ => { return None; },
         }
     }
 
@@ -10691,24 +10691,24 @@ pub class PyRuntime {
     ## while it iterates (dictIterNext).
     pub safe modifier func dictIterAdvance(iter: PyIter): int {
         var it = iter;
-        let d = match it.srcDict {
-            Some(x) => x,
-            None => { return -1; },
+        let d = match it.itSrc {
+            Value.VDict(x) => x,
+            _ => { return -1; },
         };
-        if (d.size != it.srcSize) {
+        if (d.size != it.itSrcSize) {
             # Sticky: every later call raises too.
             it.setSrcSize(-1);
-            let what = if (d.isSet) { "Set" } else { "dictionary" };
+            let what = if (d.isSetTable()) { "Set" } else { "dictionary" };
             this.raiseErr("RuntimeError", what + " changed size during iteration");
             return -1;
         }
-        let reverse = it.kind == IT_DICTREV;
-        let slot = this.dictIterSlot(d, it.pos, reverse);
+        let reverse = it.itKind == IT_DICTREV;
+        let slot = this.dictIterSlot(d, it.itPos, reverse);
         if (slot < 0) {
             it.setKind(IT_DONE);
             return -1;
         }
-        if (it.stop <= 0 and !d.isSet) {
+        if (it.itStop <= 0 and !d.isSetTable()) {
             # An item it did not expect: keys were deleted and others added.
             it.setKind(IT_DONE);
             this.raiseErr("RuntimeError", "dictionary keys changed during iteration");
@@ -10716,7 +10716,7 @@ pub class PyRuntime {
         }
         let nextPos = if (reverse) { slot - 1 } else { slot + 1 };
         it.setPos(nextPos);
-        it.setStop(it.stop - 1);
+        it.setStop(it.itStop - 1);
         return slot;
     }
 
@@ -10724,31 +10724,31 @@ pub class PyRuntime {
     ## __reduce__ lists them).
     pub safe modifier func dictIterRest(it: PyIter): list[Value] {
         var out: list[Value] = [];
-        if (it.kind != IT_DICT and it.kind != IT_DICTREV) {
+        if (it.itKind != IT_DICT and it.itKind != IT_DICTREV) {
             return out;
         }
-        let d = match it.srcDict {
-            Some(x) => x,
-            None => { return out; },
+        let d = match it.itSrc {
+            Value.VDict(x) => x,
+            _ => { return out; },
         };
-        if (d.size != it.srcSize) {
-            let what = if (d.isSet) { "Set" } else { "dictionary" };
+        if (d.size != it.itSrcSize) {
+            let what = if (d.isSetTable()) { "Set" } else { "dictionary" };
             this.raiseErr("RuntimeError", what + " changed size during iteration");
             return out;
         }
-        let reverse = it.kind == IT_DICTREV;
-        var pos = it.pos;
-        var left = it.stop;
+        let reverse = it.itKind == IT_DICTREV;
+        var pos = it.itPos;
+        var left = it.itStop;
         while (true) {
             let slot = this.dictIterSlot(d, pos, reverse);
             if (slot < 0) {
                 break;
             }
-            if (left <= 0 and !d.isSet) {
+            if (left <= 0 and !d.isSetTable()) {
                 this.raiseErr("RuntimeError", "dictionary keys changed during iteration");
                 return out;
             }
-            out.push(this.dictIterItem(d, slot, it.step));
+            out.push(this.dictIterItem(d, slot, it.itStep));
             pos = if (reverse) { slot - 1 } else { slot + 1 };
             left -= 1;
         }
@@ -10855,7 +10855,7 @@ pub class PyRuntime {
             },
             VIter(_) => { return v; },
             VGen(g) => {
-                if (g.kind == GK_CORO or g.kind == GK_AGEN) {
+                if (g.genKind == GK_CORO or g.genKind == GK_AGEN) {
                     return this.typeError(i"'{$ this.typeName(v) $}' object is not iterable");
                 }
                 return v;
@@ -10908,44 +10908,44 @@ pub class PyRuntime {
     ## An enumerate's next count: its index, or once that reached
     ## sys.maxsize the Python int in fnv.
     pub safe modifier func enumCount(it: PyIter): Value {
-        if (it.pos == MAX_INT) {
-            match it.fnv {
+        if (it.itPos == MAX_INT) {
+            match it.itFn {
                 VNone => { return Value.VInt(i_ = MAX_INT); },
-                _ => { return it.fnv; },
+                _ => { return it.itFn; },
             }
         }
-        return Value.VInt(i_ = it.pos);
+        return Value.VInt(i_ = it.itPos);
     }
 
     ## The next item of an iterator, or None when it is exhausted.
     pub safe modifier func iterNextSlow(itv: Value): Option[Value] {
         match itv {
             VIter(it) => {
-                let k = it.kind;
+                let k = it.itKind;
                 if (k == IT_LIST) {
-                    match it.lst {
-                        Some(l) => {
-                            if (it.pos < l.items.len()) {
-                                let v = l.items[it.pos];
-                                it.setPos(it.pos + 1);
+                    match it.itSrc {
+                        Value.VList(l) => {
+                            if (it.itPos < l.items.len()) {
+                                let v = l.items[it.itPos];
+                                it.setPos(it.itPos + 1);
                                 return Some(v);
                             }
                             it.setKind(IT_DONE);
                             return None;
                         },
-                        None => { return None; },
+                        _ => { return None; },
                     }
                 }
                 if (k == IT_LISTREV) {
-                    match it.lst {
-                        Some(l) => {
-                            if (it.pos >= 0 and it.pos < l.items.len()) {
-                                let v = l.items[it.pos];
-                                it.setPos(it.pos - 1);
+                    match it.itSrc {
+                        Value.VList(l) => {
+                            if (it.itPos >= 0 and it.itPos < l.items.len()) {
+                                let v = l.items[it.itPos];
+                                it.setPos(it.itPos - 1);
                                 return Some(v);
                             }
                         },
-                        None => {},
+                        _ => {},
                     }
                     it.setKind(IT_DONE);
                     return None;
@@ -10953,10 +10953,10 @@ pub class PyRuntime {
                 if (k == IT_SEQREV) {
                     # CPython's reversed_next: an IndexError or StopIteration
                     # from seq[i] ends it quietly, another error ends it too.
-                    if (it.pos >= 0) {
+                    if (it.itPos >= 0) {
                         try {
-                            let item = this.getItem(it.fnv, Value.VInt(i_ = it.pos));
-                            it.setPos(it.pos - 1);
+                            let item = this.getItem(it.itFn, Value.VInt(i_ = it.itPos));
+                            it.setPos(it.itPos - 1);
                             return Some(item);
                         } catch (PyExc as e) {
                             let ev = excValue(e);
@@ -10975,11 +10975,11 @@ pub class PyRuntime {
                     return this.dictIterNext(it);
                 }
                 if (k == IT_STRA) {
-                    if (it.pos < it.stop) {
-                        match it.fnv {
+                    if (it.itPos < it.itStop) {
+                        match it.itFn {
                             VStr(s) => {
-                                let v = this.charVals[s.byteAt(it.pos)];
-                                it.setPos(it.pos + 1);
+                                let v = this.charVals[s.byteAt(it.itPos)];
+                                it.setPos(it.itPos + 1);
                                 return Some(v);
                             },
                             _ => {},
@@ -10990,46 +10990,46 @@ pub class PyRuntime {
                     return None;
                 }
                 if (k == IT_SEQ) {
-                    match it.tup {
-                        Some(t) => {
-                            if (it.pos < t.items.len()) {
-                                let v = t.items[it.pos];
-                                it.setPos(it.pos + 1);
+                    match it.itSrc {
+                        Value.VTuple(t) => {
+                            if (it.itPos < t.items.len()) {
+                                let v = t.items[it.itPos];
+                                it.setPos(it.itPos + 1);
                                 return Some(v);
                             }
                             it.dropTuple();
                             it.setKind(IT_DONE);
                             return None;
                         },
-                        None => {},
+                        _ => {},
                     }
-                    if (it.pos < it.items.len()) {
-                        let v = it.items[it.pos];
-                        it.setPos(it.pos + 1);
+                    if (it.itPos < it.itItems.len()) {
+                        let v = it.itItems[it.itPos];
+                        it.setPos(it.itPos + 1);
                         return Some(v);
                     }
                     it.setKind(IT_DONE);
                     return None;
                 }
                 if (k == IT_RANGE) {
-                    let cur = it.pos;
-                    if ((it.step > 0 and cur < it.stop) or (it.step < 0 and cur > it.stop)) {
+                    let cur = it.itPos;
+                    if ((it.itStep > 0 and cur < it.itStop) or (it.itStep < 0 and cur > it.itStop)) {
                         # Near the ends of int64 the next position does not fit:
                         # then cur was the last item.
                         let minInt = 0 - 9223372036854775807 - 1;
-                        if ((it.step > 0 and cur > 9223372036854775807 - it.step) or (it.step < 0 and cur < minInt - it.step)) {
-                            it.setPos(it.stop);
+                        if ((it.itStep > 0 and cur > 9223372036854775807 - it.itStep) or (it.itStep < 0 and cur < minInt - it.itStep)) {
+                            it.setPos(it.itStop);
                         } else {
-                            it.setPos(cur + it.step);
+                            it.setPos(cur + it.itStep);
                         }
                         return Some(Value.VInt(i_ = cur));
                     }
                     return None;
                 }
                 if (k == IT_LONGRANGE) {
-                    let cur = it.subs[0];
-                    let stop = it.subs[1];
-                    let step = it.subs[2];
+                    let cur = it.itSubs[0];
+                    let stop = it.itSubs[1];
+                    let step = it.itSubs[2];
                     let more = if (this.lessThan(Value.VInt(i_ = 0), step)) { this.lessThan(cur, stop) } else { this.lessThan(stop, cur) };
                     if (!more) {
                         it.setKind(IT_DONE);
@@ -11039,9 +11039,9 @@ pub class PyRuntime {
                     return Some(cur);
                 }
                 if (k == IT_ENUM) {
-                    match this.iterNext(it.subs[0]) {
+                    match this.iterNext(it.itSubs[0]) {
                         Some(v) => {
-                            let n = it.pos;
+                            let n = it.itPos;
                             if (n == MAX_INT) {
                                 # Past sys.maxsize the count is a Python int.
                                 let cur = this.enumCount(it);
@@ -11056,7 +11056,7 @@ pub class PyRuntime {
                     }
                 }
                 if (k == IT_ZIP) {
-                    if (it.subs.len() == 0) {
+                    if (it.itSubs.len() == 0) {
                         return None;
                     }
                     # (The iterables are read by index: a for-in over the
@@ -11064,13 +11064,13 @@ pub class PyRuntime {
                     # tuple's own field.)
                     var o = PyTuple(this.newId());
                     var j = 0;
-                    while (j < it.subs.len()) {
-                        match this.iterNext(it.subs[j]) {
+                    while (j < it.itSubs.len()) {
+                        match this.iterNext(it.itSubs[j]) {
                             Some(v) => { o.items.push(v); },
                             None => {
                                 it.setKind(IT_DONE);
-                                match it.fnv {
-                                    VBool(_) => { this.zipStrictCheck(it.subs, j); },
+                                match it.itFn {
+                                    VBool(_) => { this.zipStrictCheck(it.itSubs, j); },
                                     _ => {},
                                 }
                                 return None;
@@ -11081,17 +11081,17 @@ pub class PyRuntime {
                     return Some(Value.VTuple(o_ = o));
                 }
                 if (k == IT_MAP) {
-                    if (it.subs.len() == 1) {
+                    if (it.itSubs.len() == 1) {
                         # (One iterable: no list of the arguments.)
-                        match this.iterNext(it.subs[0]) {
+                        match this.iterNext(it.itSubs[0]) {
                             Some(v1) => {
-                                let r1 = this.callValue1(it.fnv, v1);
+                                let r1 = this.callValue1(it.itFn, v1);
                                 return Some(r1);
                             },
                             None => {
                                 it.setKind(IT_DONE);
-                                if (it.strict) {
-                                    this.strictCheck("map", it.subs, 0);
+                                if (it.itStrict) {
+                                    this.strictCheck("map", it.itSubs, 0);
                                 }
                                 return None;
                             },
@@ -11100,28 +11100,28 @@ pub class PyRuntime {
                     # (By index, as zip's.)
                     var vals: list[Value] = [];
                     var j = 0;
-                    while (j < it.subs.len()) {
-                        match this.iterNext(it.subs[j]) {
+                    while (j < it.itSubs.len()) {
+                        match this.iterNext(it.itSubs[j]) {
                             Some(v) => { vals.push(v); },
                             None => {
                                 it.setKind(IT_DONE);
-                                if (it.strict) {
-                                    this.strictCheck("map", it.subs, j);
+                                if (it.itStrict) {
+                                    this.strictCheck("map", it.itSubs, j);
                                 }
                                 return None;
                             },
                         }
                         j += 1;
                     }
-                    return Some(this.callValue(it.fnv, vals, {}));
+                    return Some(this.callValue(it.itFn, vals, {}));
                 }
                 if (k == IT_FILTER) {
                     while (true) {
-                        match this.iterNext(it.subs[0]) {
+                        match this.iterNext(it.itSubs[0]) {
                             Some(v) => {
-                                let keep = match it.fnv {
+                                let keep = match it.itFn {
                                     VNone => this.truthy(v),
-                                    _ => this.truthy(this.callValue1(it.fnv, v)),
+                                    _ => this.truthy(this.callValue1(it.itFn, v)),
                                 };
                                 if (keep) {
                                     return Some(v);
@@ -11137,7 +11137,7 @@ pub class PyRuntime {
                     # the callable ends the iteration too.
                     var v = Value.VNone;
                     try {
-                        v = this.callValue0(it.fnv);
+                        v = this.callValue0(it.itFn);
                     } catch (PyExc as e) {
                         if (this.excIs(excValue(e), "StopIteration")) {
                             it.setKind(IT_DONE);
@@ -11145,22 +11145,22 @@ pub class PyRuntime {
                         }
                         throw PyExc(excValue(e));
                     }
-                    if (this.pyEq(v, it.subs[0])) {
+                    if (this.pyEq(v, it.itSubs[0])) {
                         it.setKind(IT_DONE);
                         return None;
                     }
                     return Some(v);
                 }
                 if (k == IT_COUNT) {
-                    let cur = it.pos;
-                    it.setPos(cur + it.step);
+                    let cur = it.itPos;
+                    it.setPos(cur + it.itStep);
                     return Some(Value.VInt(i_ = cur));
                 }
                 if (k == IT_CALLABLE) {
                     # Sequence protocol: obj[0], obj[1], ... until IndexError.
-                    let i = it.pos;
+                    let i = it.itPos;
                     try {
-                        let v = this.getItem(it.fnv, Value.VInt(i_ = i));
+                        let v = this.getItem(it.itFn, Value.VInt(i_ = i));
                         it.setPos(i + 1);
                         return Some(v);
                     } catch (PyExc as e) {
@@ -11174,7 +11174,7 @@ pub class PyRuntime {
                 return None;
             },
             VGen(g) => {
-                if (g.kind == GK_CORO or g.kind == GK_AGEN) {
+                if (g.genKind == GK_CORO or g.genKind == GK_AGEN) {
                     this.typeError(i"'{$ this.typeName(itv) $}' object is not an iterator");
                 }
                 return this.genNext(itv, Value.VNone);
@@ -11252,7 +11252,7 @@ pub class PyRuntime {
         match v {
             VModule(m) => { msg = i"module '{$ m.name $}' has no attribute '{$ name $}'"; },
             VInst(o) => {
-                if (o.cls.id == this.lazyClsId) {
+                if (o.cls.addr == this.lazyClsId) {
                     msg = i"cannot access attribute '{$ name $}' on unresolved lazy import {$ strRepr(this.lazyTarget(v)) $}";
                 } else {
                     msg = i"'{$ this.typeName(v) $}' object has no attribute '{$ name $}'";
@@ -11602,7 +11602,7 @@ pub class PyRuntime {
                 if (name == "__qualname__") { return Some(Value.VStr(s_ = this.classQualname(c))); }
                 if (name == "__module__") { return Some(Value.VStr(s_ = c.module)); }
                 if (name == "__mro__") {
-                    if (this.mroPending.contains(c.id)) {
+                    if (this.mroPending.contains(c.addr)) {
                         return Some(Value.VNone);
                     }
                     var xs: list[Value] = [];
@@ -11704,8 +11704,8 @@ pub class PyRuntime {
                             },
                             VBuiltin(b) => {
                                 # object's class methods bind to the class.
-                                if (!b.bound and (b.name == "object.__init_subclass__" or b.name == "object.__subclasshook__")) {
-                                    return Some(this.mkBuiltin(b.name, v, true, b.ownerKind));
+                                if (!b.bound and (b.bName == "object.__init_subclass__" or b.bName == "object.__subclasshook__")) {
+                                    return Some(this.mkBuiltin(b.bName, v, true, b.ownerKind));
                                 }
                                 return Some(attr);
                             },
@@ -11789,7 +11789,7 @@ pub class PyRuntime {
                     Some(x) => {
                         match x {
                             VInst(lo) => {
-                                if (lo.cls.id == this.lazyClsId) {
+                                if (lo.cls.addr == this.lazyClsId) {
                                     return Some(this.resolveLazyName(x, name, m.scope));
                                 }
                             },
@@ -11955,7 +11955,7 @@ pub class PyRuntime {
             },
             VBuiltin(b) => {
                 if (name == "__name__") {
-                    let parts = b.name.split(".");
+                    let parts = b.bName.split(".");
                     return Some(Value.VStr(s_ = parts[parts.len() - 1]));
                 }
                 if (b.ownerKind == OK_PYWRAP) {
@@ -11973,8 +11973,8 @@ pub class PyRuntime {
                     # slot wrappers, which have no __module__ in CPython,
                     # have None: as builtin functions without one, doctest
                     # could not tell where they belong, deviation 16.)
-                    let dot = b.name.lastIndexOf(".");
-                    let mn = if (dot < 0) { b.name } else { b.name.slice(dot + 1) };
+                    let dot = b.bName.lastIndexOf(".");
+                    let mn = if (dot < 0) { b.bName } else { b.bName.slice(dot + 1) };
                     if (mn == "maketrans") {
                         return Some(Value.VStr(s_ = "builtins"));
                     }
@@ -11989,8 +11989,8 @@ pub class PyRuntime {
                     # A bound special method ([].__add__) is CPython's
                     # method-wrapper, which has one; other bound methods
                     # ([].append) are builtin methods, which have none.
-                    let dot = b.name.lastIndexOf(".");
-                    let mn = if (dot < 0) { b.name } else { b.name.slice(dot + 1) };
+                    let dot = b.bName.lastIndexOf(".");
+                    let mn = if (dot < 0) { b.bName } else { b.bName.slice(dot + 1) };
                     if (mn.startsWith("__") and mn.endsWith("__")) {
                         return Some(this.builtinNameAttr(b, name));
                     }
@@ -12007,13 +12007,13 @@ pub class PyRuntime {
                     let sig = this.builtinTextSig(b);
                     return Some(sig);
                 }
-                if (name == "__get__" and !b.bound and b.ownerKind > 0 and b.ownerKind < 100 and !b.name.endsWith("__new__")) {
+                if (name == "__get__" and !b.bound and b.ownerKind > 0 and b.ownerKind < 100 and !b.bName.endsWith("__new__")) {
                     # An unbound method of a builtin type is a method
                     # descriptor (type.__or__.__get__(int, type)).
                     let getter = this.mkBuiltin("methoddescr.__get__", v, true, BK_BUILTIN);
                     return Some(getter);
                 }
-                if (name == "__get__" and !b.bound and b.ownerKind > 0 and b.ownerKind < 100 and !b.name.endsWith("__new__")) {
+                if (name == "__get__" and !b.bound and b.ownerKind > 0 and b.ownerKind < 100 and !b.bName.endsWith("__new__")) {
                     # An unbound method of a builtin type is a method
                     # descriptor (type.__or__.__get__(int, type)).
                     let getter = this.mkBuiltin("methoddescr.__get__", v, true, BK_BUILTIN);
@@ -12025,15 +12025,15 @@ pub class PyRuntime {
                     if (b.ownerKind != 0 or b.bound) {
                         return Some(Value.VNone);
                     }
-                    let dot = b.name.lastIndexOf(".");
-                    return Some(Value.VStr(s_ = if (dot < 0) { "builtins" } else { b.name.slice(0, dot) }));
+                    let dot = b.bName.lastIndexOf(".");
+                    return Some(Value.VStr(s_ = if (dot < 0) { "builtins" } else { b.bName.slice(0, dot) }));
                 }
                 return None;
             },
             VSuper(s) => { return this.superLookup(s, name); },
             VWrap(w) => {
                 if (w.kind == WR_PROPERTY) {
-                    match this.getsetNames.get(w.id) {
+                    match this.getsetNames.get(w.addr) {
                         Some(gn) => {
                             # "name" for type's own, "tn.name" for another type's.
                             let dot = gn.index_of(".");
@@ -12041,7 +12041,7 @@ pub class PyRuntime {
                             if (name == "__name__") { return Some(Value.VStr(s_ = gn.slice(dot + 1, gn.len()))); }
                             if (name == "__qualname__") { return Some(Value.VStr(s_ = owner + "." + gn.slice(dot + 1, gn.len()))); }
                             if (name == "__objclass__") {
-                                match this.descrOwners.get(w.id) {
+                                match this.descrOwners.get(w.addr) {
                                     Some(oc) => { return Some(Value.VClass(o_ = oc)); },
                                     None => { return Some(Value.VClass(o_ = this.types[owner])); },
                                 }
@@ -12142,16 +12142,16 @@ pub class PyRuntime {
                 if (name == "imag") { return Some(Value.VFloat(f_ = 0.0)); }
             },
             VGen(g) => {
-                if (name == "__name__") { return Some(Value.VStr(s_ = g.name)); }
-                if (name == "__qualname__") { return Some(Value.VStr(s_ = if (g.qualname != "") { g.qualname } else { g.name })); }
-                let pre = if (g.kind == GK_CORO) { "cr_" } else if (g.kind == GK_AGEN) { "ag_" } else if (g.kind == GK_GEN) { "gi_" } else { "" };
+                if (name == "__name__") { return Some(Value.VStr(s_ = g.genName)); }
+                if (name == "__qualname__") { return Some(Value.VStr(s_ = if (g.genQual != "") { g.genQual } else { g.genName })); }
+                let pre = if (g.genKind == GK_CORO) { "cr_" } else if (g.genKind == GK_AGEN) { "ag_" } else if (g.genKind == GK_GEN) { "gi_" } else { "" };
                 if (pre != "") {
                     if (name == pre + "running") {
-                        return Some(Value.VBool(b_ = g.running));
+                        return Some(Value.VBool(b_ = g.running()));
                     }
                     if (name == pre + "frame") {
                         # None once it has finished, as in CPython.
-                        if (g.finished) {
+                        if (g.finished()) {
                             return Some(Value.VNone);
                         }
                         return Some(this.genFrameObj(g));
@@ -12159,27 +12159,27 @@ pub class PyRuntime {
                     if (name == pre + "code") {
                         return Some(this.genCodeObj(g));
                     }
-                    if (name == "cr_origin" and g.kind == GK_CORO) {
+                    if (name == "cr_origin" and g.genKind == GK_CORO) {
                         # Coroutine origin tracking is off (sys.set_coroutine_origin_tracking_depth).
                         return Some(Value.VNone);
                     }
                     if (name == pre + "suspended") {
-                        return Some(Value.VBool(b_ = g.started and !g.finished and !g.running));
+                        return Some(Value.VBool(b_ = g.started() and !g.finished() and !g.running()));
                     }
                     if (name == pre + "state") {
                         # inspect.getgeneratorstate() and friends read it (3.15).
-                        let sp = if (g.kind == GK_CORO) { "CORO_" } else if (g.kind == GK_AGEN) { "AGEN_" } else { "GEN_" };
-                        let st = if (g.running) { "RUNNING" } else if (g.finished) { "CLOSED" } else if (!g.started) { "CREATED" } else { "SUSPENDED" };
+                        let sp = if (g.genKind == GK_CORO) { "CORO_" } else if (g.genKind == GK_AGEN) { "AGEN_" } else { "GEN_" };
+                        let st = if (g.running()) { "RUNNING" } else if (g.finished()) { "CLOSED" } else if (!g.started()) { "CREATED" } else { "SUSPENDED" };
                         return Some(Value.VStr(s_ = sp + st));
                     }
-                    let awaitName = if (g.kind == GK_GEN) { "gi_yieldfrom" } else { pre + "await" };
+                    let awaitName = if (g.genKind == GK_GEN) { "gi_yieldfrom" } else { pre + "await" };
                     if (name == awaitName) {
                         # The iterator the paused frame delegates to (none
                         # while it runs).
-                        match g.code {
+                        match g.code() {
                             Some(c) => {
-                                if (!g.finished and !g.running and g.ip < c.ops.len() and c.opAt(g.ip) == 44 and g.vs.s.len() > 0) {
-                                    return Some(g.vs.s[g.vs.s.len() - 1]);
+                                if (!g.finished() and !g.running() and g.ip() < c.ops.len() and c.opAt(g.ip()) == 44 and g.genVs.s.len() > 0) {
+                                    return Some(g.genVs.s[g.genVs.s.len() - 1]);
                                 }
                             },
                             None => {},
@@ -12263,7 +12263,7 @@ pub class PyRuntime {
                         let attr = this.wrapperOf(attr0);
                         match s.obj {
                             VClass(c) => {
-                                if (s.objCls.id != c.id) {
+                                if (s.objCls.addr != c.addr) {
                                     # super(M, C) in a metaclass's method: C is
                                     # an instance of M, so what is found binds
                                     # to it (super_getattro passes obj).
@@ -12285,8 +12285,8 @@ pub class PyRuntime {
                                         return Some(attr);
                                     },
                                     VBuiltin(b) => {
-                                        if (b.name == "object.__init_subclass__") {
-                                            return Some(this.mkBuiltin(b.name, s.obj, true, b.ownerKind));
+                                        if (b.bName == "object.__init_subclass__") {
+                                            return Some(this.mkBuiltin(b.bName, s.obj, true, b.ownerKind));
                                         }
                                     },
                                     _ => {},
@@ -12328,7 +12328,7 @@ pub class PyRuntime {
                         return Some(this.mkBuiltin(tn + ".__init__", s.obj, true, k.kind));
                     }
                 }
-            } else if (k.id == s.cls.id) {
+            } else if (k.addr == s.cls.addr) {
                 found = true;
             }
         }
@@ -13104,7 +13104,7 @@ pub class PyRuntime {
 
     ## Whether w is a property, not a member or getset descriptor.
     pub safe modifier func isPlainProperty(w: PyWrapper): bool {
-        return w.kind == WR_PROPERTY and !this.memberIds.contains(w.id) and this.getsetNames.get(w.id).is_none();
+        return w.kind == WR_PROPERTY and !this.memberIds.contains(w.addr) and this.getsetNames.get(w.addr).is_none();
     }
 
     ## A property's fget, fset and fdel are read-only members, and its
@@ -13654,7 +13654,7 @@ pub class PyRuntime {
     ## in the namespace unless the module is still being imported.
     pub safe modifier func moduleAnnotations(m: PyModule): Value {
         let built = this.callAnnotate(vget(m.scope.vars, "__annotate__") ?? Value.VNone);
-        var initializing = this.runningModules.contains(m.id);
+        var initializing = this.runningModules.contains(m.addr);
         match vget(m.scope.vars, "__spec__") {
             Some(spec) => {
                 match spec {
@@ -14089,7 +14089,7 @@ pub class PyRuntime {
                                     # A property's "has no deleter"; a native
                                     # descriptor's own refusal comes below (a
                                     # namedtuple field's is propertyNoAccessor's).
-                                    if (!this.isNativeDescriptor(w) or this.tupleGetters.contains_key(w.id)) {
+                                    if (!this.isNativeDescriptor(w) or this.tupleGetters.contains_key(w.addr)) {
                                         this.propertyNoAccessor(w, o.cls, name, "deleter");
                                     }
                                 },
@@ -14386,11 +14386,11 @@ pub class PyRuntime {
             VByteArray(_) => BK_BYTEARRAY,
             VList(_) => BK_LIST,
             VTuple(_) => BK_TUPLE,
-            VDict(d) => if (d.frozen) { BK_FROZENDICT } else { BK_DICT },
+            VDict(d) => if (d.isFrozen()) { BK_FROZENDICT } else { BK_DICT },
             VSet(s) => if (s.frozen) { BK_FROZENSET } else { BK_SET },
             VRange(_) => BK_RANGE,
             VIter(_) => BK_ITER,
-            VGen(g) => if (g.kind == GK_CORO) { BK_COROUTINE } else if (g.kind == GK_AGEN) { BK_ASYNC_GENERATOR } else if (g.kind >= GK_CWRAP) { BK_AWAIT_STEP } else { BK_GENERATOR },
+            VGen(g) => if (g.genKind == GK_CORO) { BK_COROUTINE } else if (g.genKind == GK_AGEN) { BK_ASYNC_GENERATOR } else if (g.genKind >= GK_CWRAP) { BK_AWAIT_STEP } else { BK_GENERATOR },
             VSlice(_) => BK_SLICE,
             VFunc(_) => BK_FUNCTION,
             VBuiltin(_) => BK_BUILTIN,
@@ -14462,7 +14462,7 @@ pub class PyRuntime {
         match f {
             VFunc(_) => { return this.callFunction(f, args, kwargs); },
             VBuiltin(b) => {
-                return this.callBuiltinNamed(b.name, b.ownerKind, b.selfv, b.bound, args, kwargs);
+                return this.callBuiltinNamed(b.bName, b.ownerKind, b.selfv, b.bound, args, kwargs);
             },
             VMethod(m) => {
                 var full: list[Value] = [m.selfv];
@@ -14552,7 +14552,7 @@ pub class PyRuntime {
             VStr(_) => { return this.callBuiltinNamed(name, BK_STR, obj, true, args, kwargs); },
             VList(_) => { return this.callBuiltinNamed(name, BK_LIST, obj, true, args, kwargs); },
             VDict(d) => {
-                if (!d.frozen) {
+                if (!d.isFrozen()) {
                     return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs);
                 }
                 return this.callValue(this.getAttr(obj, name), args, kwargs);
@@ -14593,7 +14593,7 @@ pub class PyRuntime {
                         return;
                     }
                     for (x in nb) {
-                        if (x.id == bc.id) {
+                        if (x.addr == bc.addr) {
                             this.typeError(i"duplicate base class {$ bc.name $}");
                             return;
                         }
@@ -14674,7 +14674,7 @@ pub class PyRuntime {
         }
         var at = 0;
         while (at < bs.len()) {
-            if (c.bases[at].id != bs[at].id) {
+            if (c.bases[at].addr != bs[at].addr) {
                 return false;
             }
             at += 1;
@@ -14690,13 +14690,13 @@ pub class PyRuntime {
         while (at < todo.len()) {
             let k = todo[at];
             at += 1;
-            if (k.id == target.id) {
+            if (k.addr == target.addr) {
                 return true;
             }
-            if (seen.contains(k.id)) {
+            if (seen.contains(k.addr)) {
                 continue;
             }
-            seen.add(k.id);
+            seen.add(k.addr);
             for (b in k.bases) {
                 todo.push(b);
             }
@@ -14762,7 +14762,7 @@ pub class PyRuntime {
     ## refuses a base whose own MRO its metaclass's mro() is still making.
     pub safe modifier func c3Mro(c: PyClass): list[PyClass] {
         for (b in c.bases) {
-            if (this.mroPending.contains(b.id)) {
+            if (this.mroPending.contains(b.addr)) {
                 this.typeError(i"Cannot extend an incomplete type '{$ b.name $}'");
                 return [];
             }
@@ -14804,7 +14804,7 @@ pub class PyRuntime {
                 for (s2 in nonEmpty) {
                     var i = 1;
                     while (i < s2.len()) {
-                        if (s2[i].id == head.id) {
+                        if (s2[i].addr == head.addr) {
                             inTail = true;
                         }
                         i += 1;
@@ -14820,7 +14820,7 @@ pub class PyRuntime {
                     result.push(h);
                     var next: list[list[PyClass]] = [];
                     for (s in nonEmpty) {
-                        if (s[0].id == h.id) {
+                        if (s[0].addr == h.addr) {
                             next.push(s.slice(1));
                         } else {
                             next.push(s);
@@ -14923,8 +14923,8 @@ pub class PyRuntime {
             Some(attr) => {
                 match attr {
                     VWrap(w) => {
-                        if (this.slotKeys.contains_key(w.id) and this.slotKeys[w.id] == name) {
-                            direct = this.isSubclass(c, this.descrOwners[w.id]);
+                        if (this.slotKeys.contains_key(w.addr) and this.slotKeys[w.addr] == name) {
+                            direct = this.isSubclass(c, this.descrOwners[w.addr]);
                         }
                     },
                     _ => {},
@@ -14997,7 +14997,7 @@ pub class PyRuntime {
                     var isObjInit = false;
                     match init {
                         VFunc(_) => { isFn = true; },
-                        VBuiltin(b) => { isObjInit = b.name == "object.__init__"; },
+                        VBuiltin(b) => { isObjInit = b.bName == "object.__init__"; },
                         _ => {},
                     }
                     if (isFn) {
@@ -15030,7 +15030,7 @@ pub class PyRuntime {
             let ev = Value.VInst(o_ = einst);
             match this.classLookup(ec, "__init__") {
                 Some(VBuiltin(eb)) => {
-                    if (eb.name == "BaseException.__init__") {
+                    if (eb.bName == "BaseException.__init__") {
                         this.rejectExcKeywords(c, kwargs);
                         this.initExcArgs(einst, args);
                         this.initExcKwargs(einst, kwargs);
@@ -15150,7 +15150,7 @@ pub class PyRuntime {
                         }
                     },
                     VBuiltin(b) => {
-                        if (b.name == "object.__init__") {
+                        if (b.bName == "object.__init__") {
                             let nk = this.nativeBaseKind(ic);
                             if (nk == BK_DICT or nk == BK_LIST or nk == BK_SET or nk == BK_BYTEARRAY) {
                                 this.checkInitKeywords(ic, nk, kwargs);
@@ -15165,7 +15165,7 @@ pub class PyRuntime {
                                     },
                                 }
                             }
-                        } else if (b.name == "BaseException.__init__") {
+                        } else if (b.bName == "BaseException.__init__") {
                             match instV {
                                 VInst(o) => {
                                     this.rejectExcKeywords(o.cls, kwargs);

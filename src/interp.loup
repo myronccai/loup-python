@@ -16,7 +16,7 @@ from values import (Value, vget, OK_PYWRAP, OK_SCOPED, OK_EXT, VmStack, VmFrame,
     BK_USER, BK_SUPER, BK_EXCEPTION, BK_LIST, BK_STR, BK_DICT, IT_LIST, BK_BOOL, BK_INT,
     BK_FLOAT, BK_TUPLE, BK_SET, BK_FROZENSET, BK_OBJECT,
     GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, GK_ASEND, GK_ATHROW, GK_ANEXT_DEFAULT, BK_TYPE, BK_FRAME);
-from values import (classVer, callVer, PyTb, KwMemo, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner, IT_ENUM, IT_ZIP, IT_DONE, IT_DICT, IT_DICTREV, DI_ITEMS);
+from values import (classVer, callVer, GF_FINISHED, GF_RUNNING, GF_STARTED, GF_RESUMED, PyTb, KwMemo, BK_TRACEBACK, WR_PROPERTY, WR_STATIC, WR_CLASS, BK_MEMVIEW, funcOwner, IT_ENUM, IT_ZIP, IT_DONE, IT_DICT, IT_DICTREV, DI_ITEMS);
 from values import (fastMethodId, FN_LEN, FN_ABS, FN_ISINSTANCE, FN_MIN, FN_MAX, FN_ORD, FN_REPR, FN_GETATTR, FN_HASATTR, FN_NEXT,
     FN_HASH, FN_SUM, FN_INT, FN_STR, FN_FLOAT, FN_LIST, FN_TUPLE, FN_TYPE, FN_CHR,
     FN_RANGE, FN_ENUMERATE, FN_ZIP, FN_REVERSED, FN_BOOL, FN_DICT, FN_SET, FN_OBJECT, FN_ITER, FN_SORTED,
@@ -598,7 +598,7 @@ pub class Interp : Builtins implements GilClient {
                 Value.VInst(o) => {
                     # PEP 810: reading a module or class-body name bound to a
                     # lazy placeholder runs the import (function locals do not).
-                    if (o.cls.id == this.lazyClsId and (scope.kind == SC_MODULE or scope.kind == SC_CLASS)) {
+                    if (o.cls.addr == this.lazyClsId and (scope.kind == SC_MODULE or scope.kind == SC_CLASS)) {
                         return this.resolveLazyName(v, name, scope);
                     }
                 },
@@ -616,7 +616,7 @@ pub class Interp : Builtins implements GilClient {
             let v = scope.vars[name];
             match v {
                 Value.VInst(o) => {
-                    if (o.cls.id == this.lazyClsId and (scope.kind == SC_MODULE or scope.kind == SC_CLASS)) {
+                    if (o.cls.addr == this.lazyClsId and (scope.kind == SC_MODULE or scope.kind == SC_CLASS)) {
                         return this.resolveLazyName(v, name, scope);
                     }
                 },
@@ -673,7 +673,7 @@ pub class Interp : Builtins implements GilClient {
             c.setAttr("__repr__", this.mkBuiltin("lazy_import.__repr__", Value.VNone, false, BK_TUPLE));
             c.setAttr("resolve", this.mkBuiltin("lazy_import.resolve", Value.VNone, false, BK_TUPLE));
             this.types["lazy_import"] = c;
-            this.lazyClsId = c.id;
+            this.lazyClsId = c.addr;
         }
         let inst = PyInstance(this.newId(), this.types["lazy_import"]);
         inst.setExt(lz);
@@ -1020,7 +1020,7 @@ pub class Interp : Builtins implements GilClient {
                         if (b.ownerKind != OK_SCOPED) {
                             let (pargs, kw) = this.evalArgsFor(args, scope, f, "");
                             this.curPos = p;
-                            return this.callBuiltinNamed(b.name, b.ownerKind, b.selfv, b.bound, pargs, kw);
+                            return this.callBuiltinNamed(b.bName, b.ownerKind, b.selfv, b.bound, pargs, kw);
                         }
                         return this.evalCallSlow(callee, args, scope, p);
                     },
@@ -1122,7 +1122,7 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier override func callValue(f: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         match f {
             Value.VFunc(_) => { return this.callFunction(f, args, kwargs); },
-            Value.VBuiltin(b) => { return this.callBuiltinNamed(b.name, b.ownerKind, b.selfv, b.bound, args, kwargs); },
+            Value.VBuiltin(b) => { return this.callBuiltinNamed(b.bName, b.ownerKind, b.selfv, b.bound, args, kwargs); },
             _ => { return this.callValueSlow(f, args, kwargs); },
         }
     }
@@ -1182,7 +1182,7 @@ pub class Interp : Builtins implements GilClient {
             Value.VList(_) => { return this.callBuiltinNamed(name, BK_LIST, obj, true, args, kwargs); },
             Value.VStr(_) => { return this.callBuiltinNamed(name, BK_STR, obj, true, args, kwargs); },
             Value.VDict(d) => {
-                if (!d.frozen) {
+                if (!d.isFrozen()) {
                     return this.callBuiltinNamed(name, BK_DICT, obj, true, args, kwargs);
                 }
             },
@@ -1231,7 +1231,7 @@ pub class Interp : Builtins implements GilClient {
             Some(av) => {
                 match av {
                     Value.VBuiltin(b) => {
-                        if (b.bound and b.name == name and b.ownerKind > 0 and b.ownerKind < 100) {
+                        if (b.bound and b.bName == name and b.ownerKind > 0 and b.ownerKind < 100) {
                             kind = b.ownerKind;
                         }
                     },
@@ -1488,16 +1488,16 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier override func iterNext(itv: Value): Option[Value] {
         match itv {
             VIter(it) => {
-                if (it.kind == IT_LIST) {
-                    match it.lst {
-                        Some(l) => {
-                            if (it.pos < l.items.len()) {
-                                let v = l.items[it.pos];
-                                it.setPos(it.pos + 1);
+                if (it.itKind == IT_LIST) {
+                    match it.itSrc {
+                        Value.VList(l) => {
+                            if (it.itPos < l.items.len()) {
+                                let v = l.items[it.itPos];
+                                it.setPos(it.itPos + 1);
                                 return Some(v);
                             }
                         },
-                        None => {},
+                        _ => {},
                     }
                 }
             },
@@ -1550,7 +1550,7 @@ pub class Interp : Builtins implements GilClient {
                                 Some(x) => {
                                     var lazy = false;
                                     match x {
-                                        VInst(lo) => { lazy = lo.cls.id == this.lazyClsId; },
+                                        VInst(lo) => { lazy = lo.cls.addr == this.lazyClsId; },
                                         _ => {},
                                     }
                                     if (!lazy) {
@@ -1627,7 +1627,7 @@ pub class Interp : Builtins implements GilClient {
         this.setupBuiltins();
         let obj = this.types["object"];
         let ub = PyInstance(this.newId(), obj);
-        this.vmUnboundId = ub.id;
+        this.vmUnboundId = ub.addr;
         this.vmUnbound = Value.VInst(o_ = ub);
         this.useVM = (env("LOUP_PYTHON_VM") ?? "") != "0";
         this.vmInline = this.useVM;
@@ -1813,22 +1813,23 @@ pub class Interp : Builtins implements GilClient {
                 return None;
             },
         };
-        if (g.kind >= GK_CWRAP) {
+        if (g.genKind >= GK_CWRAP) {
             return this.stepResume(g, sent, exc, hasThrow);
         }
-        if (g.finished) {
+        # (The flags are read in place: a method call costs more here.)
+        if ((g.genFlags & GF_FINISHED) != 0) {
             if (hasThrow) {
                 this.raiseRestored(exc);
             }
-            if (g.kind == GK_CORO) {
+            if (g.genKind == GK_CORO) {
                 this.raiseErr("RuntimeError", "cannot reuse already awaited coroutine");
             }
             return None;
         }
-        if (g.running) {
+        if ((g.genFlags & GF_RUNNING) != 0) {
             this.raiseErr("ValueError", this.genWord(g) + " already executing");
         }
-        if (!g.started) {
+        if ((g.genFlags & GF_STARTED) == 0) {
             if (hasThrow) {
                 this.genDrop(g);
                 this.raiseRestored(exc);
@@ -1840,14 +1841,14 @@ pub class Interp : Builtins implements GilClient {
         }
         g.setStarted(true);
         g.setRunning(true);
-        this.pushFrame(gv, g.line);
+        this.pushFrame(gv, g.genLine);
         let savedPos = this.curPos;
         this.curPos = 0;
         var r: Option[Value] = None;
         try {
-            match g.frame {
+            match g.genFrame {
                 Some(fr) => {
-                    let v = this.vmExec(fr, g.vs, g, true, sent, exc, hasThrow, okw);
+                    let v = this.vmExec(fr, g.genVs, g, true, sent, exc, hasThrow, okw);
                     if (this.vmYielded) {
                         r = Some(v);
                     }
@@ -1899,22 +1900,22 @@ pub class Interp : Builtins implements GilClient {
             Value.VGen(x) => x,
             _ => { return; },
         };
-        if (g.kind == GK_CWRAP) {
-            match g.target {
+        if (g.genKind == GK_CWRAP) {
+            match g.target() {
                 Some(t) => { this.genClose(Value.VGen(o_ = t)); },
                 None => {},
             }
             return;
         }
-        if (g.kind > GK_CWRAP) {
+        if (g.genKind > GK_CWRAP) {
             let gs = g;
             gs.setStepState(2);
             return;
         }
-        if (g.finished) {
+        if (g.finished()) {
             return;
         }
-        if (!g.started) {
+        if (!g.started()) {
             this.genDrop(g);
             return;
         }
@@ -1924,7 +1925,7 @@ pub class Interp : Builtins implements GilClient {
         try {
             match this.genResume(gv, Value.VNone, ge, true) {
                 Some(_) => { ignored = true; },
-                None => { returned = g.retval; },
+                None => { returned = g.genRet; },
             }
         } catch (PyExc as e) {
             if (!this.excIs(excValue(e), "GeneratorExit")) {
@@ -1946,14 +1947,14 @@ pub class Interp : Builtins implements GilClient {
     ## StopAsyncIteration.
     pub safe modifier func stepResume(st: PyGen, sent: Value, exc: Value, hasThrow: bool): Option[Value] {
         let ss = st;
-        let k = st.kind;
+        let k = st.genKind;
         if (k == GK_ANEXT_DEFAULT) {
-            if (st.stepState == 2) {
+            if (st.stepState() == 2) {
                 this.raiseErr("RuntimeError", "cannot reuse already awaited anext()");
             }
             ss.setStepState(1);
             try {
-                let r = if (hasThrow) { this.subThrow(st.inner, exc) } else { this.subSend(st.inner, sent) };
+                let r = if (hasThrow) { this.subThrow(st.inner(), exc) } else { this.subSend(st.inner(), sent) };
                 match r {
                     None => {
                         ss.setStepState(2);
@@ -1965,13 +1966,13 @@ pub class Interp : Builtins implements GilClient {
             } catch (PyExc as e) {
                 if (this.excIs(excValue(e), "StopAsyncIteration")) {
                     ss.setStepState(2);
-                    ss.setRetval(st.stepArg);
+                    ss.setRetval(st.stepArg());
                     return None;
                 }
                 throw e;
             }
         }
-        let target = match st.target {
+        let target = match st.target() {
             Some(t) => t,
             None => { return None; },
         };
@@ -1979,13 +1980,13 @@ pub class Interp : Builtins implements GilClient {
         if (k == GK_CWRAP) {
             let r = this.genResume(tv, sent, exc, hasThrow);
             match r {
-                None => { ss.setRetval(target.retval); },
+                None => { ss.setRetval(target.genRet); },
                 Some(_) => {},
             }
             return r;
         }
         let ag = target;
-        if (st.stepState == 2) {
+        if (st.stepState() == 2) {
             if (k == GK_ASEND) {
                 this.raiseErr("RuntimeError", "cannot reuse already awaited __anext__()/asend()");
             }
@@ -1994,18 +1995,18 @@ pub class Interp : Builtins implements GilClient {
         var sendv = sent;
         var thrv = exc;
         var throwing = hasThrow;
-        if (st.stepState == 0) {
-            if (k == GK_ATHROW and ag.finished) {
+        if (st.stepState() == 0) {
+            if (k == GK_ATHROW and ag.finished()) {
                 # aclose() and athrow() of a finished async generator give None
                 ss.setStepState(2);
                 ss.setRetval(Value.VNone);
                 return None;
             }
-            if (ag.stepping) {
-                let what = if (k == GK_ASEND) { "anext()" } else if (st.isClose) { "aclose()" } else { "athrow()" };
+            if (ag.stepping()) {
+                let what = if (k == GK_ASEND) { "anext()" } else if (st.isClose()) { "aclose()" } else { "athrow()" };
                 this.raiseErr("RuntimeError", what + ": asynchronous generator is already running");
             }
-            if (k == GK_ATHROW and ag.agClosed) {
+            if (k == GK_ATHROW and ag.agClosed()) {
                 ss.setStepState(2);
                 this.raiseValue(this.makeExcArgs("StopAsyncIteration", []));
             }
@@ -2013,14 +2014,14 @@ pub class Interp : Builtins implements GilClient {
             if (k == GK_ASEND) {
                 if (!hasThrow) {
                     match sent {
-                        Value.VNone => { sendv = st.stepArg; },
+                        Value.VNone => { sendv = st.stepArg(); },
                         _ => {},
                     }
                 }
             } else {
-                if (st.isClose) {
+                if (st.isClose()) {
                     ag.setAgClosed(true);
-                    if (!ag.started) {
+                    if (!ag.started()) {
                         this.genDrop(ag);
                         ss.setStepState(2);
                         ss.setRetval(Value.VNone);
@@ -2029,7 +2030,7 @@ pub class Interp : Builtins implements GilClient {
                 }
                 if (!hasThrow) {
                     throwing = true;
-                    thrv = st.stepArg;
+                    thrv = st.stepArg();
                 }
             }
             ag.setStepping(true);
@@ -2040,7 +2041,7 @@ pub class Interp : Builtins implements GilClient {
         } catch (PyExc as e) {
             ss.setStepState(2);
             ag.setStepping(false);
-            if (st.isClose and (this.excIs(excValue(e), "StopAsyncIteration") or this.excIs(excValue(e), "GeneratorExit"))) {
+            if (st.isClose() and (this.excIs(excValue(e), "StopAsyncIteration") or this.excIs(excValue(e), "GeneratorExit"))) {
                 ss.setRetval(Value.VNone);
                 return None;
             }
@@ -2050,7 +2051,7 @@ pub class Interp : Builtins implements GilClient {
             None => {
                 ss.setStepState(2);
                 ag.setStepping(false);
-                if (st.isClose) {
+                if (st.isClose()) {
                     ss.setRetval(Value.VNone);
                     return None;
                 }
@@ -2058,10 +2059,10 @@ pub class Interp : Builtins implements GilClient {
                 return None;
             },
             Some(v) => {
-                if (ag.lastYielded) {
+                if (ag.lastYielded()) {
                     ss.setStepState(2);
                     ag.setStepping(false);
-                    if (st.isClose) {
+                    if (st.isClose()) {
                         this.raiseErr("RuntimeError", "async generator ignored GeneratorExit");
                     }
                     ss.setRetval(v);
@@ -2081,7 +2082,7 @@ pub class Interp : Builtins implements GilClient {
             Value.VGen(sg) => {
                 let r = this.genResume(sub, sv, Value.VNone, false);
                 match r {
-                    None => { this.subResult = sg.retval; },
+                    None => { this.subResult = sg.genRet; },
                     Some(_) => {},
                 }
                 return r;
@@ -2120,7 +2121,7 @@ pub class Interp : Builtins implements GilClient {
                 }
                 let r = this.genResume(sub, Value.VNone, exc, true);
                 match r {
-                    None => { this.subResult = sg.retval; },
+                    None => { this.subResult = sg.genRet; },
                     Some(_) => {},
                 }
                 return r;
@@ -2295,7 +2296,7 @@ pub class Interp : Builtins implements GilClient {
             Some(v) => {
                 match v {
                     Value.VInst(o) => {
-                        if (o.cls.id == this.lazyClsId) {
+                        if (o.cls.addr == this.lazyClsId) {
                             return this.resolveLazyName(v, name, m);
                         }
                     },
@@ -3592,7 +3593,7 @@ pub class Interp : Builtins implements GilClient {
     ## dict subclass with its own __getitem__, __setitem__, __delitem__ or
     ## __missing__.
     pub safe modifier func namesThroughMapping(g: Value, d: PyDict): bool {
-        if (d.frozen) {
+        if (d.isFrozen()) {
             return true;
         }
         match g {
@@ -4970,7 +4971,7 @@ pub class Interp : Builtins implements GilClient {
                 match f {
                     Value.VBuiltin(b) => {
                         if (b.ownerKind == OK_SCOPED) {
-                            return this.scopedBuiltin(b.name, args, scope);
+                            return this.scopedBuiltin(b.bName, args, scope);
                         }
                     },
                     Value.VClass(c) => {
@@ -5732,7 +5733,7 @@ pub class Interp : Builtins implements GilClient {
             match this.dictGet(globalsDict, bkey) {
                 Some(bv) => { builtinsV = bv; },
                 None => {
-                    if (globalsDict.frozen) {
+                    if (globalsDict.isFrozen()) {
                         return this.typeError("cannot assign __builtins__ to frozendict globals");
                     }
                     this.dictSet(edits: globalsDict, bkey, builtinsV);
@@ -5757,7 +5758,7 @@ pub class Interp : Builtins implements GilClient {
                 localsMap = localsArg;
                 hasLocalsMap = true;
             }
-            if (nsDicts.len() > 1 and nsDicts[1].id != globalsDict.id) {
+            if (nsDicts.len() > 1 and nsDicts[1].addr != globalsDict.addr) {
                 target = this.nsScopeOf(nsDicts[1], SC_CLASS, Some(gs));
             }
             if (hasLocalsMap) {
@@ -5953,7 +5954,7 @@ pub class Interp : Builtins implements GilClient {
         match a.dict {
             Some(da) => {
                 match b.dict {
-                    Some(db) => { return da.id == db.id; },
+                    Some(db) => { return da.addr == db.addr; },
                     None => { return false; },
                 }
             },
@@ -6850,7 +6851,7 @@ pub class Interp : Builtins implements GilClient {
             Value.VFunc(f) => { return Some(f.globals); },
             Value.VModule(m) => { return Some(m.scope); },
             Value.VGen(g) => {
-                match g.frame {
+                match g.genFrame {
                     Some(fr) => { return Some(fr.g); },
                     None => { return None; },
                 }
@@ -6972,8 +6973,8 @@ pub class Interp : Builtins implements GilClient {
 
     ## A generator's frame object (gi_frame), made once.
     pub safe modifier override func genFrameObj(g: PyGen): Value {
-        match g.frameObj {
-            Value.VInst(_) => { return g.frameObj; },
+        match g.genFrameObject {
+            Value.VInst(_) => { return g.genFrameObject; },
             _ => {},
         }
         let pf = this.genPyFrame(g);
@@ -6987,14 +6988,14 @@ pub class Interp : Builtins implements GilClient {
     ## stay in the generator's value stack, at the frame's base.
     pub safe modifier func genPyFrame(g: PyGen): PyFrame {
         let pf = PyFrame(Value.VGen(o_ = g), -1);
-        match g.fnv {
+        match g.genFn {
             Value.VFunc(f) => { pf.setFunc(Some(f)); },
             _ => {},
         }
-        match g.frame {
+        match g.genFrame {
             Some(fr) => {
                 pf.setGlobals(Some(fr.g));
-                this.setVmFrame(pf, g.vs, fr.base, fr.code, fr.fs);
+                this.setVmFrame(pf, g.genVs, fr.base, fr.code, fr.fs);
             },
             None => {},
         }
@@ -7031,9 +7032,9 @@ pub class Interp : Builtins implements GilClient {
         while (at > start) {
             match this.frameFns[at] {
                 Value.VGen(g) => {
-                    match g.frame {
+                    match g.genFrame {
                         Some(_) => {
-                            this.vmFrameIn(pf, g.vs, i - at, f);
+                            this.vmFrameIn(pf, g.genVs, i - at, f);
                             return;
                         },
                         None => {},
@@ -7092,14 +7093,14 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier func frameIndex(pf: PyFrame): int {
         match pf.runs {
             Value.VGen(g) => {
-                if (!g.running) {
+                if (!g.running()) {
                     return -1;
                 }
                 var i = this.frameFns.len() - 1;
                 while (i >= 0) {
                     match this.frameFns[i] {
                         Value.VGen(x) => {
-                            if (x.id == g.id) {
+                            if (x.addr == g.addr) {
                                 return i;
                             }
                         },
@@ -7173,7 +7174,7 @@ pub class Interp : Builtins implements GilClient {
 
     pub safe modifier func isVmUnbound(v: Value): bool {
         match v {
-            Value.VInst(o) => { return o.id == this.vmUnboundId; },
+            Value.VInst(o) => { return o.addr == this.vmUnboundId; },
             _ => { return false; },
         }
     }
@@ -7217,8 +7218,8 @@ pub class Interp : Builtins implements GilClient {
         }
         match pf.runs {
             Value.VGen(g) => {
-                if (!g.finished) {
-                    return g.line;
+                if (!g.finished()) {
+                    return g.genLine;
                 }
             },
             _ => {},
@@ -7259,19 +7260,19 @@ pub class Interp : Builtins implements GilClient {
     ## The code object of a generator, coroutine or async generator
     ## (gi_code): its function's, or a generator expression's own.
     pub safe modifier override func genCodeObj(g: PyGen): Value {
-        match g.fnv {
+        match g.genFn {
             Value.VFunc(f) => { return this.funcCodeOf(f); },
             _ => {},
         }
-        let file = match g.code {
+        let file = match g.code() {
             Some(c) => c.filename,
             None => this.mainFile,
         };
-        let code = this.bodyCodeObj(g.name, if (g.qualname != "") { g.qualname } else { g.name }, file, g.line);
+        let code = this.bodyCodeObj(g.genName, if (g.genQual != "") { g.genQual } else { g.genName }, file, g.genLine);
         match code {
             Value.VInst(o) => {
                 # CO_OPTIMIZED | CO_NEWLOCALS, and the kind's flag.
-                let kindFlag = if (g.kind == GK_CORO) { 128 } else if (g.kind == GK_AGEN) { 512 } else { 32 };
+                let kindFlag = if (g.genKind == GK_CORO) { 128 } else if (g.genKind == GK_AGEN) { 512 } else { 32 };
                 o.setAttr("co_flags", Value.VInt(i_ = 3 | kindFlag));
                 o.setAttr("co_argcount", Value.VInt(i_ = 1));
                 o.setAttr("co_varnames", this.strTuple([".0"]));
@@ -8076,7 +8077,7 @@ pub class Interp : Builtins implements GilClient {
         if (name == "f_generator") {
             match pf.runs {
                 Value.VGen(g) => {
-                    if (g.kind == GK_GEN or g.kind == GK_CORO or g.kind == GK_AGEN) {
+                    if (g.genKind == GK_GEN or g.genKind == GK_CORO or g.genKind == GK_AGEN) {
                         return pf.runs;
                     }
                 },
@@ -8128,10 +8129,10 @@ pub class Interp : Builtins implements GilClient {
             }
             match pf.runs {
                 Value.VGen(g) => {
-                    if (!g.finished and g.started) {
+                    if (!g.finished() and g.started()) {
                         return this.raiseErr("RuntimeError", "cannot clear an suspended frame");
                     }
-                    if (!g.finished) {
+                    if (!g.finished()) {
                         # A generator that never ran: clearing its frame closes it.
                         this.genDrop(g);
                     }
@@ -8216,7 +8217,7 @@ pub class Interp : Builtins implements GilClient {
             fo = this.frameObjs[n - 1];
         }
         match this.frameFns[n - 1] {
-            Value.VGen(g) => { fo = g.frameObj; },
+            Value.VGen(g) => { fo = g.genFrameObject; },
             _ => {},
         }
         match this.frameOf(fo) {
@@ -9125,7 +9126,7 @@ pub class Interp : Builtins implements GilClient {
                 for (c in this.defaultCacheClasses) {
                     match c {
                         Value.VClass(dc) => {
-                            if (dc.id == o.cls.id) {
+                            if (dc.addr == o.cls.addr) {
                                 return true;
                             }
                         },
@@ -9642,7 +9643,7 @@ pub class Interp : Builtins implements GilClient {
             this.moduleIniting[name] = gilCurrent();
         }
         this.pushFrame(mv, 1);
-        this.runningModules.push(m.id);
+        this.runningModules.push(m.addr);
         let savedPos = this.curPos;
         this.curPos = 0;
         try {
@@ -9991,7 +9992,7 @@ pub class Interp : Builtins implements GilClient {
             Some(f) => {
                 match f {
                     Value.VBuiltin(b) => {
-                        if (b.name == "__import__") {
+                        if (b.bName == "__import__") {
                             return None;
                         }
                     },
@@ -10552,7 +10553,7 @@ pub class Interp : Builtins implements GilClient {
         match runs {
             Value.VFunc(f) => { return f.filename; },
             Value.VGen(g) => {
-                match g.code {
+                match g.code() {
                     Some(c) => { return c.filename; },
                     None => { return this.mainFile; },
                 }
@@ -10626,7 +10627,7 @@ pub class Interp : Builtins implements GilClient {
             Value.VInst(x) => x,
             _ => { return None; },
         };
-        match this.codePosBase.get(o.id) {
+        match this.codePosBase.get(o.addr) {
             Some(c) => { return Some(c); },
             None => {},
         }
@@ -10650,7 +10651,7 @@ pub class Interp : Builtins implements GilClient {
                         let qual = this.pyStr(vget(o.attrs, "co_qualname") ?? Value.VStr(s_ = fd.name));
                         match compileFunction(fd, file, qual) {
                             Some(c) => {
-                                this.codePosBase[o.id] = c;
+                                this.codePosBase[o.addr] = c;
                                 return Some(c);
                             },
                             None => {},
@@ -10923,7 +10924,7 @@ pub class Interp : Builtins implements GilClient {
                     Some(hook) => {
                         match hook {
                             Value.VBuiltin(b) => {
-                                if (b.name == "sys.excepthook") {
+                                if (b.bName == "sys.excepthook") {
                                     return false;
                                 }
                             },
@@ -11180,7 +11181,7 @@ pub class Interp : Builtins implements GilClient {
     pub safe modifier func tbNameOf(runs: Value): string {
         match runs {
             Value.VFunc(f) => { return f.name; },
-            Value.VGen(g) => { return g.name; },
+            Value.VGen(g) => { return g.genName; },
             _ => { return "<module>"; },
         }
     }
@@ -11432,6 +11433,7 @@ pub class Interp : Builtins implements GilClient {
             }
             vs.nf = 0;
             vs.clearFor();
+            vs.setWithheldHs(None);
             this.vmStackPool.push(vs);
         }
         return result;
@@ -11587,7 +11589,7 @@ pub class Interp : Builtins implements GilClient {
                 } else {
                     var free = false;
                     match vs.s[start + j] {
-                        Value.VInst(o) => { free = o.id == this.vmUnboundId; },
+                        Value.VInst(o) => { free = o.addr == this.vmUnboundId; },
                         _ => {},
                     }
                     if (free and j >= posOnly) {
@@ -11606,7 +11608,7 @@ pub class Interp : Builtins implements GilClient {
         while (ok and i < np) {
             var free = false;
             match vs.s[start + i] {
-                Value.VInst(o) => { free = o.id == this.vmUnboundId; },
+                Value.VInst(o) => { free = o.addr == this.vmUnboundId; },
                 _ => {},
             }
             if (free) {
@@ -11651,7 +11653,7 @@ pub class Interp : Builtins implements GilClient {
             let v = vs.s[base + slot];
             var bound = true;
             match v {
-                Value.VInst(o) => { bound = o.id != this.vmUnboundId; },
+                Value.VInst(o) => { bound = o.addr != this.vmUnboundId; },
                 _ => {},
             }
             if (bound) {
@@ -11804,7 +11806,9 @@ pub class Interp : Builtins implements GilClient {
         vs.topBase = base;
         if (isGen) {
             hb = this.handling.len();
-            match gp0.saved {
+            # (A generator's vs is its own stack, which keeps what it
+            # withheld: read as a field, not through PyGen.saved().)
+            match vs.withheldHs {
                 Some(sh) => {
                     var k = 0;
                     while (k < sh.hs.len()) {
@@ -11814,7 +11818,7 @@ pub class Interp : Builtins implements GilClient {
                 },
                 None => {},
             }
-            if (gp0.resumed) {
+            if ((gp0.genFlags & GF_RESUMED) != 0) {
                 # The value of the paused yield (a placeholder when an
                 # exception is thrown in instead).
                 if (hasThrow) {
@@ -12160,7 +12164,7 @@ pub class Interp : Builtins implements GilClient {
                                         gfound = true;
                                         match gv {
                                             Value.VInst(lo) => {
-                                                if (lo.cls.id == this.lazyClsId) {
+                                                if (lo.cls.addr == this.lazyClsId) {
                                                     this.curLine = code.lines[ip - 2];
                                                     vs.s.push(this.resolveLazyName(gv, name, g));
                                                 } else {
@@ -12480,7 +12484,7 @@ pub class Interp : Builtins implements GilClient {
                                     let itv = vs.s[n - 2];
                                     var isGenIt = false;
                                     match itv {
-                                        Value.VGen(gi) => { isGenIt = gi.kind == GK_GEN; },
+                                        Value.VGen(gi) => { isGenIt = gi.genKind == GK_GEN; },
                                         _ => {},
                                     }
                                     # `for a, b in enumerate(...)` or a zip()
@@ -12561,7 +12565,7 @@ pub class Interp : Builtins implements GilClient {
                                             # (CodeObj.mcVal), else looked up
                                             # and kept.
                                             var mlook: Option[Value] = None;
-                                            if (mni < code.mcCls.len() and code.mcCls[mni] == o.cls.id and code.mcVer[mni] == classVer()) {
+                                            if (mni < code.mcCls.len() and code.mcCls[mni] == o.cls.addr and code.mcVer[mni] == classVer()) {
                                                 mlook = Some(code.mcVal[mni]);
                                             } else {
                                                 mlook = this.classLookup(o.cls, code.names[mni]);
@@ -12573,7 +12577,7 @@ pub class Interp : Builtins implements GilClient {
                                                             code.mcVal.push(Value.VNone);
                                                         }
                                                         code.mcVal[mni] = found;
-                                                        code.mcCls[mni] = o.cls.id;
+                                                        code.mcCls[mni] = o.cls.addr;
                                                         code.mcVer[mni] = classVer();
                                                     },
                                                     None => {},
@@ -12621,7 +12625,7 @@ pub class Interp : Builtins implements GilClient {
                                                             # object.__setattr__(o, name, v)
                                                             # runs as CALL of it does
                                                             # (vmSetattrCall).
-                                                            if (cb.fid == FN_OBJSETATTR) {
+                                                            if (cb.bFid == FN_OBJSETATTR) {
                                                                 mfn = Some(attr);
                                                                 mkind = 2;
                                                             }
@@ -13103,7 +13107,7 @@ pub class Interp : Builtins implements GilClient {
                             let v = vs.s[base + code.ops[ip - 1]];
                             match v {
                                 Value.VInst(o) => {
-                                    if (o.id == this.vmUnboundId) {
+                                    if (o.addr == this.vmUnboundId) {
                                         let nm = code.varnames[code.ops[ip - 1]];
                                         this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ nm $}' where it is not associated with a value");
                                     }
@@ -13167,7 +13171,7 @@ pub class Interp : Builtins implements GilClient {
                             let av = vs.s[vs.s.len() - 1];
                             var own = false;
                             match av {
-                                Value.VGen(cg) => { own = cg.kind == GK_CORO and !cg.started; },
+                                Value.VGen(cg) => { own = cg.genKind == GK_CORO and (cg.genFlags & GF_STARTED) == 0; },
                                 _ => {},
                             }
                             if (!own) {
@@ -13259,7 +13263,7 @@ pub class Interp : Builtins implements GilClient {
                                         }
                                     },
                                     Value.VDict(sd) => {
-                                        if (!sd.frozen) {
+                                        if (!sd.isFrozen()) {
                                             into = 2;
                                         }
                                     },
@@ -13944,13 +13948,13 @@ pub class Interp : Builtins implements GilClient {
                             # a copy of the callee, on every call.)
                             var wrapId = -1;
                             match vs.s[fpos] {
-                                Value.VInst(wo) => { wrapId = wo.cls.id; },
+                                Value.VInst(wo) => { wrapId = wo.cls.addr; },
                                 _ => {},
                             }
                             if (wrapId >= 0 and this.vmInline and (wrapId == this.lruClassId or wrapId == this.partialClassId)) {
                                 match vs.s[fpos] {
                                     Value.VInst(no) => {
-                                        if (no.cls.id == this.lruClassId) {
+                                        if (no.cls.addr == this.lruClassId) {
                                             lruHit = this.vmLruHit(no, vs, fpos, argc);
                                         } else if (this.frameLines.len() < INST_CALL_INLINE_DEPTH) {
                                             argc = this.vmPartialArrange(no, vs, fpos, argc);
@@ -13969,7 +13973,7 @@ pub class Interp : Builtins implements GilClient {
                                         excNew = kc.isExc and this.vmInline;
                                         fid = kc.fid;
                                     },
-                                    Value.VBuiltin(fb) => { fid = fb.fid; },
+                                    Value.VBuiltin(fb) => { fid = fb.bFid; },
                                     Value.VInst(_) => { instCall = this.vmInline and this.frameLines.len() < INST_CALL_INLINE_DEPTH; },
                                     _ => {},
                                 }
@@ -14317,7 +14321,7 @@ pub class Interp : Builtins implements GilClient {
         var stopName = "";
         if (this.excIs(ev, "StopIteration")) {
             stopName = "StopIteration";
-        } else if (g.kind == GK_AGEN and this.excIs(ev, "StopAsyncIteration")) {
+        } else if (g.genKind == GK_AGEN and this.excIs(ev, "StopAsyncIteration")) {
             stopName = "StopAsyncIteration";
         }
         if (stopName == "") {
@@ -14610,7 +14614,7 @@ pub class Interp : Builtins implements GilClient {
                 let v = vs.s[base + i];
                 var bound = true;
                 match v {
-                    Value.VInst(o) => { bound = o.id != this.vmUnboundId; },
+                    Value.VInst(o) => { bound = o.addr != this.vmUnboundId; },
                     _ => {},
                 }
                 if (bound) {
@@ -14711,7 +14715,7 @@ pub class Interp : Builtins implements GilClient {
                 if (k.kind != BK_USER) {
                     return None;
                 }
-            } else if (k.id == sp.cls.id) {
+            } else if (k.addr == sp.cls.addr) {
                 past = true;
             }
         }
@@ -14732,7 +14736,7 @@ pub class Interp : Builtins implements GilClient {
                 if (k.kind != BK_USER or k.attrs.contains_key("__init__")) {
                     return false;
                 }
-            } else if (k.id == sp.cls.id) {
+            } else if (k.addr == sp.cls.addr) {
                 past = true;
             }
         }
@@ -14773,7 +14777,7 @@ pub class Interp : Builtins implements GilClient {
                     return None;
                 }
                 let nat = this.nativeOf(sp.obj);
-                if (this.typeOf(nat).id != k.id) {
+                if (this.typeOf(nat).addr != k.addr) {
                     return None;
                 }
                 match this.methodNames.get(this.methodOwnerName(k.kind)) {
@@ -14785,7 +14789,7 @@ pub class Interp : Builtins implements GilClient {
                     None => {},
                 }
                 return None;
-            } else if (k.id == sp.cls.id) {
+            } else if (k.addr == sp.cls.addr) {
                 past = true;
             }
         }
@@ -14840,7 +14844,7 @@ pub class Interp : Builtins implements GilClient {
             first = vs.s[base + at / 2];
             match first {
                 Value.VInst(o) => {
-                    if (o.id == this.vmUnboundId) {
+                    if (o.addr == this.vmUnboundId) {
                         return this.raiseErr("RuntimeError", "super(): arg[0] deleted");
                     }
                 },
@@ -14921,7 +14925,7 @@ pub class Interp : Builtins implements GilClient {
     ## CALL_METHOD keeps it) while it was found for c and no class has
     ## changed (ver, the caller's classVer()), else looked up and kept.
     pub safe modifier func vmClassAttrKept(code: CodeObj, ni: int, c: PyClass, ver: int): Option[Value] {
-        if (ni < code.mcCls.len() and code.mcCls[ni] == c.id and code.mcVer[ni] == ver) {
+        if (ni < code.mcCls.len() and code.mcCls[ni] == c.addr and code.mcVer[ni] == ver) {
             let kept = code.mcVal[ni];
             return Some(kept);
         }
@@ -14935,7 +14939,7 @@ pub class Interp : Builtins implements GilClient {
                     kc.mcVal.push(Value.VNone);
                 }
                 kc.mcVal[ni] = found;
-                kc.mcCls[ni] = c.id;
+                kc.mcCls[ni] = c.addr;
                 kc.mcVer[ni] = ver;
             },
             None => {},
@@ -15025,7 +15029,7 @@ pub class Interp : Builtins implements GilClient {
                     }
                 }
                 var look: Option[Value] = None;
-                if (ni < code.mcCls.len() and code.mcCls[ni] == o.cls.id and code.mcVer[ni] == ver) {
+                if (ni < code.mcCls.len() and code.mcCls[ni] == o.cls.addr and code.mcVer[ni] == ver) {
                     look = Some(code.mcVal[ni]);
                 } else {
                     look = this.vmClassAttrKept(code, ni, o.cls, ver);
@@ -15116,7 +15120,7 @@ pub class Interp : Builtins implements GilClient {
     ## cache (CodeObj.caVal) while no class changes.
     pub safe modifier func vmClassAttrCached(code: CodeObj, ni: int, c: PyClass): Option[Value] {
         let ver = classVer();
-        if (ni < code.caCls.len() and code.caCls[ni] == c.id and code.caVer[ni] == ver) {
+        if (ni < code.caCls.len() and code.caCls[ni] == c.addr and code.caVer[ni] == ver) {
             return Some(code.caVal[ni]);
         }
         let found = this.vmClassAttrFast(c, code.names[ni]);
@@ -15129,7 +15133,7 @@ pub class Interp : Builtins implements GilClient {
                     cm.caVal.push(Value.VNone);
                 }
                 cm.caVal[ni] = v;
-                cm.caCls[ni] = c.id;
+                cm.caCls[ni] = c.addr;
                 cm.caVer[ni] = ver;
             },
             None => {},
@@ -15167,12 +15171,12 @@ pub class Interp : Builtins implements GilClient {
         let vs = vs0;
         match itv {
             Value.VIter(it) => {
-                if (it.kind == IT_ENUM) {
-                    let n = it.pos;
+                if (it.itKind == IT_ENUM) {
+                    let n = it.itPos;
                     if (n == MAX_INT) {
                         return -1;
                     }
-                    match this.iterNext(it.subs[0]) {
+                    match this.iterNext(it.itSubs[0]) {
                         Some(v) => {
                             it.setPos(n + 1);
                             vs.s.push(v);
@@ -15182,25 +15186,25 @@ pub class Interp : Builtins implements GilClient {
                         None => { return 0; },
                     }
                 }
-                if ((it.kind == IT_DICT or it.kind == IT_DICTREV) and it.step == DI_ITEMS) {
+                if ((it.itKind == IT_DICT or it.itKind == IT_DICTREV) and it.itStep == DI_ITEMS) {
                     # dict.items(): the key and value from their slot.
                     let slot = this.dictIterAdvance(it);
                     if (slot < 0) {
                         return 0;
                     }
-                    match it.srcDict {
-                        Some(d) => {
+                    match it.itSrc {
+                        Value.VDict(d) => {
                             vs.s.push(d.vals[slot]);
                             vs.s.push(d.keys[slot]);
                             return 1;
                         },
-                        None => { return 0; },
+                        _ => { return 0; },
                     }
                 }
-                if (it.kind == IT_ZIP and it.subs.len() == 2) {
-                    match this.iterNext(it.subs[0]) {
+                if (it.itKind == IT_ZIP and it.itSubs.len() == 2) {
+                    match this.iterNext(it.itSubs[0]) {
                         Some(a) => {
-                            match this.iterNext(it.subs[1]) {
+                            match this.iterNext(it.itSubs[1]) {
                                 Some(b) => {
                                     vs.s.push(b);
                                     vs.s.push(a);
@@ -15208,8 +15212,8 @@ pub class Interp : Builtins implements GilClient {
                                 },
                                 None => {
                                     it.setKind(IT_DONE);
-                                    match it.fnv {
-                                        Value.VBool(_) => { this.zipStrictCheck(it.subs, 1); },
+                                    match it.itFn {
+                                        Value.VBool(_) => { this.zipStrictCheck(it.itSubs, 1); },
                                         _ => {},
                                     }
                                     return 0;
@@ -15218,8 +15222,8 @@ pub class Interp : Builtins implements GilClient {
                         },
                         None => {
                             it.setKind(IT_DONE);
-                            match it.fnv {
-                                Value.VBool(_) => { this.zipStrictCheck(it.subs, 0); },
+                            match it.itFn {
+                                Value.VBool(_) => { this.zipStrictCheck(it.itSubs, 0); },
                                 _ => {},
                             }
                             return 0;
@@ -15355,7 +15359,7 @@ pub class Interp : Builtins implements GilClient {
     pub safe func vmKwPlain(m: Value): bool {
         match m {
             Value.VDict(d) => {
-                if (d.frozen or d.linked.is_some()) {
+                if (d.isFrozen() or d.linked.is_some()) {
                     return false;
                 }
                 let n = d.kinds.len();
@@ -15388,7 +15392,7 @@ pub class Interp : Builtins implements GilClient {
         match kw {
             Value.VNone => { return true; },
             Value.VDict(d) => {
-                let empty = d.size == 0 and !d.frozen and d.linked.is_none();
+                let empty = d.size == 0 and !d.isFrozen() and d.linked.is_none();
                 return empty;
             },
             _ => { return false; },
@@ -15783,7 +15787,7 @@ pub class Interp : Builtins implements GilClient {
             }
             if (good) {
                 var it = this.mkIter(IT_ENUM);
-                it.subs.push(this.getIter(vs.s[fpos + 1]));
+                it.itSubs.push(this.getIter(vs.s[fpos + 1]));
                 if (startGiven) {
                     it.setPos(start);
                 }
@@ -15795,7 +15799,7 @@ pub class Interp : Builtins implements GilClient {
             var it = this.mkIter(IT_ZIP);
             var k = 1;
             while (k <= argc) {
-                it.subs.push(this.getIter(vs.s[fpos + k]));
+                it.itSubs.push(this.getIter(vs.s[fpos + k]));
                 k += 1;
             }
             it.setTypeName("zip");
@@ -15890,7 +15894,7 @@ pub class Interp : Builtins implements GilClient {
         return true;
     }
 
-    ## For CALL of a builtin function the VM calls itself (PyBuiltin.fid,
+    ## For CALL of a builtin function the VM calls itself (PyBuiltin.bFid,
     ## FN_*) at fpos with argc arguments above it, read where they are (no
     ## argument list, no search by name): puts the result in the
     ## function's place, pops the arguments and returns true. Returns
@@ -15997,7 +16001,7 @@ pub class Interp : Builtins implements GilClient {
                 # __instancecheck__, as in CPython's PyObject_IsInstance.
                 var exact = false;
                 match vs.s[fpos + 2] {
-                    Value.VClass(c) => { exact = this.typeOf(vs.s[fpos + 1]).id == c.id; },
+                    Value.VClass(c) => { exact = this.typeOf(vs.s[fpos + 1]).addr == c.addr; },
                     _ => {},
                 }
                 r = if (exact or this.isInstanceSpec(vs.s[fpos + 1], vs.s[fpos + 2])) { this.vTrue } else { this.vFalse };
@@ -16120,7 +16124,7 @@ pub class Interp : Builtins implements GilClient {
             Value.VStr(_) => { kind = 1; },
             Value.VList(_) => { kind = 2; },
             Value.VDict(d) => {
-                if (!d.frozen and !d.isSet) {
+                if (!d.isFrozen() and !d.isSetTable()) {
                     kind = 3;
                 }
             },
@@ -16132,7 +16136,7 @@ pub class Interp : Builtins implements GilClient {
             # (An async generator's methods are asend, athrow and aclose;
             # a coroutine wrapper's and the step objects' are not these.)
             Value.VGen(g) => {
-                if (g.kind == GK_GEN or g.kind == GK_CORO) {
+                if (g.genKind == GK_GEN or g.genKind == GK_CORO) {
                     kind = 5;
                 }
             },
@@ -16543,7 +16547,7 @@ pub class Interp : Builtins implements GilClient {
         match this.vmClassCall(c) {
             Value.VFunc(cf) => {
                 match reg {
-                    Value.VFunc(rf) => { same = cf.id == rf.id; },
+                    Value.VFunc(rf) => { same = cf.addr == rf.addr; },
                     _ => {},
                 }
             },
@@ -16789,13 +16793,13 @@ pub class Interp : Builtins implements GilClient {
         match a {
             Value.VClass(ac) => {
                 match b {
-                    Value.VClass(bc) => { return ac.id == bc.id; },
+                    Value.VClass(bc) => { return ac.addr == bc.addr; },
                     _ => { return false; },
                 }
             },
             Value.VInst(ao) => {
                 match b {
-                    Value.VInst(bo) => { return ao.id == bo.id; },
+                    Value.VInst(bo) => { return ao.addr == bo.addr; },
                     _ => { return false; },
                 }
             },
@@ -16809,13 +16813,13 @@ pub class Interp : Builtins implements GilClient {
         match a {
             Value.VClass(ac) => {
                 match b {
-                    Value.VClass(bc) => { return ac.id == bc.id; },
+                    Value.VClass(bc) => { return ac.addr == bc.addr; },
                     _ => { return false; },
                 }
             },
             Value.VInst(ao) => {
                 match b {
-                    Value.VInst(bo) => { return ao.id == bo.id; },
+                    Value.VInst(bo) => { return ao.addr == bo.addr; },
                     _ => { return false; },
                 }
             },
@@ -17095,7 +17099,7 @@ pub class Interp : Builtins implements GilClient {
         }
         var plain = false;
         match this.vmClassInit(c) {
-            Value.VBuiltin(b) => { plain = b.name == "BaseException.__init__"; },
+            Value.VBuiltin(b) => { plain = b.bName == "BaseException.__init__"; },
             _ => {},
         }
         return plain;
@@ -17154,10 +17158,10 @@ pub class Interp : Builtins implements GilClient {
                     },
                     Value.VBuiltin(b) => {
                         if (argc == 0) {
-                            if (b.id == this.objInitId) {
+                            if (b.addr == this.objInitId) {
                                 objInit = true;
-                            } else if (b.name == "object.__init__") {
-                                this.objInitId = b.id;
+                            } else if (b.bName == "object.__init__") {
+                                this.objInitId = b.addr;
                                 objInit = true;
                             }
                         }
@@ -17227,8 +17231,8 @@ pub class Interp : Builtins implements GilClient {
                                 # (contains_key, then the index: a match on
                                 # get() of this dict[int, int] does not take
                                 # its Some arm in native builds.)
-                                if (this.tupleGetters.contains_key(w.id)) {
-                                    let ix = this.tupleGetters[w.id];
+                                if (this.tupleGetters.contains_key(w.addr)) {
+                                    let ix = this.tupleGetters[w.addr];
                                     let item = tupleItemOf(o, ix);
                                     match item {
                                         Some(iv) => {
@@ -17238,7 +17242,7 @@ pub class Interp : Builtins implements GilClient {
                                         None => {},
                                     }
                                 }
-                                if (w.kind == WR_PROPERTY and !this.slotKeys.contains_key(w.id)) {
+                                if (w.kind == WR_PROPERTY and !this.slotKeys.contains_key(w.addr)) {
                                     isProp = true;
                                     if (this.vmInline) {
                                         match w.fnv {
@@ -17480,7 +17484,7 @@ pub class Interp : Builtins implements GilClient {
             Some(x) => x,
             None => { return false; },
         };
-        if (!m.mono or m.tid != names.id or names.id == 0 or m.before != before) {
+        if (!m.mono or m.tid != names.addr or names.addr == 0 or m.before != before) {
             return false;
         }
         if (!pfn.simple or pfn.fd.posOnly != 0) {
@@ -17529,7 +17533,7 @@ pub class Interp : Builtins implements GilClient {
         }
         match pfn.kwMemo {
             Some(m) => {
-                if (m.tid == names.id and m.before == before and names.id != 0) {
+                if (m.tid == names.addr and m.before == before and names.addr != 0) {
                     var k = 0;
                     while (k < m.idx.len()) {
                         let q = m.idx[k];
@@ -17597,9 +17601,9 @@ pub class Interp : Builtins implements GilClient {
         if (used != nk) {
             return false;
         }
-        if (names.id != 0) {
+        if (names.addr != 0) {
             let pf = pfn;
-            pf.setKwMemo(KwMemo(names.id, before, idx));
+            pf.setKwMemo(KwMemo(names.addr, before, idx));
         }
         return true;
     }
@@ -18005,7 +18009,7 @@ pub class Interp : Builtins implements GilClient {
                                 }
                                 this.vmCompVars(sc, code, vs, base, arg - 1);
                             }
-                            vs.s.push(if (this.monOn == 0) { this.scopedBuiltinVals(b.name, this.vmItems(al), this.vmKwargs(kw), sc) } else { this.monScoped(code, vs.s[base - 1], ip - 2, f, this.vmItems(al), this.vmKwargs(kw), sc) });
+                            vs.s.push(if (this.monOn == 0) { this.scopedBuiltinVals(b.bName, this.vmItems(al), this.vmKwargs(kw), sc) } else { this.monScoped(code, vs.s[base - 1], ip - 2, f, this.vmItems(al), this.vmKwargs(kw), sc) });
                             return ip;
                         }
                     },
@@ -18320,7 +18324,7 @@ pub class Interp : Builtins implements GilClient {
                 # DELETE_FAST
                 match vs.s[base + arg] {
                     Value.VInst(o) => {
-                        if (o.id == this.vmUnboundId) {
+                        if (o.addr == this.vmUnboundId) {
                             let nm = code.varnames[arg];
                             this.raiseErr("UnboundLocalError", i"cannot access local variable '{$ nm $}' where it is not associated with a value");
                         }
@@ -18405,12 +18409,12 @@ pub class Interp : Builtins implements GilClient {
             }
             gp.saveHandling(Some(SavedHandling(hs)));
         } else {
-            match gp.saved {
+            match gp.saved() {
                 Some(_) => { gp.saveHandling(None); },
                 None => {},
             }
         }
-        gp.pause(ip, if (line > 0) { line } else { gp.line });
+        gp.pause(if (line > 0) { line } else { gp.genLine });
     }
 
     ## Ends a generator frame (returned or raised).
@@ -18433,11 +18437,11 @@ pub class Interp : Builtins implements GilClient {
     ## Drops a finished generator's frame, keeping its value stack for the
     ## next generator made (vmMakeGen).
     pub safe modifier func genDrop(g: PyGen): void {
-        match g.frameObj {
+        match g.genFrameObject {
             Value.VInst(_) => { this.genFrameDetach(g); },
             _ => {},
         }
-        let vs = g.vs;
+        let vs = g.genVs;
         if (vs.s.len() > 0 and this.vmStackPool.len() < 64) {
             # (Into the pool before the generator lets go of it: the local
             # does not keep it alive.)
@@ -18449,6 +18453,7 @@ pub class Interp : Builtins implements GilClient {
             }
             vs.nf = 0;
             vs.clearFor();
+            vs.setWithheldHs(None);
             this.vmStackPool.push(vs);
         }
         let gp = g;
@@ -18458,7 +18463,7 @@ pub class Interp : Builtins implements GilClient {
     ## A finished generator's frame object keeps a copy of its locals (its
     ## value stack is about to go back to the pool).
     pub safe modifier func genFrameDetach(g: PyGen): void {
-        match this.frameOf(g.frameObj) {
+        match this.frameOf(g.genFrameObject) {
             Some(pf) => {
                 match pf.vm {
                     Some(_) => {
@@ -18926,8 +18931,8 @@ pub class Interp : Builtins implements GilClient {
                     }
                 },
                 Value.VGen(g) => {
-                    match g.code {
-                        Some(c) => { this.monSync(c, g.fnv); },
+                    match g.code() {
+                        Some(c) => { this.monSync(c, g.genFn); },
                         None => {},
                     }
                 },
@@ -19344,14 +19349,14 @@ pub class Interp : Builtins implements GilClient {
             if (hasThrow) {
                 if (ip < code.ops.len() and code.ops[ip] == OPC_YIELD_FROM) {
                     gp.setMonDeleg(true);
-                    this.monFrames[3 * d] = gp0.line;
+                    this.monFrames[3 * d] = gp0.genLine;
                     return;
                 }
                 ev = MON_PY_THROW;
-                last = gp0.line;
-            } else if (gp0.resumed) {
+                last = gp0.genLine;
+            } else if (gp0.resumed()) {
                 ev = MON_PY_RESUME;
-                last = gp0.line;
+                last = gp0.genLine;
             }
         }
         # (at the start, CPython's first instruction always starts a new
@@ -19531,7 +19536,7 @@ pub class Interp : Builtins implements GilClient {
         match this.frameFns[fi] {
             Value.VFunc(f) => { fnOpt = Some(f); },
             Value.VGen(g) => {
-                match g.fnv {
+                match g.genFn {
                     Value.VFunc(f) => { fnOpt = Some(f); },
                     _ => {},
                 }
@@ -19730,7 +19735,7 @@ pub class Interp : Builtins implements GilClient {
     ## passes on from a throw()).
     pub safe modifier func monYield(code: CodeObj, fnv: Value, off: int, v: Value, gp0: PyGen): void {
         this.monRearm();
-        if (gp0.monDeleg) {
+        if (gp0.monDeleg()) {
             let gp = gp0;
             gp.setMonDeleg(false);
             return;
@@ -19752,7 +19757,7 @@ pub class Interp : Builtins implements GilClient {
     ## returned, CPython resumes this frame with the StopIteration, which
     ## its cleanup handler takes.
     pub safe modifier func monStopIter(code: CodeObj, fnv: Value, off: int, sub: Value, gp0: PyGen): void {
-        if (gp0.monDeleg) {
+        if (gp0.monDeleg()) {
             let gp = gp0;
             gp.setMonDeleg(false);
             if (this.monBusy > 0) {
@@ -19767,10 +19772,10 @@ pub class Interp : Builtins implements GilClient {
         var val = Value.VNone;
         match sub {
             Value.VGen(g) => {
-                if (g.kind != GK_GEN and g.kind != GK_CORO) {
+                if (g.genKind != GK_GEN and g.genKind != GK_CORO) {
                     return;
                 }
-                val = g.retval;
+                val = g.genRet;
             },
             _ => { return; },
         }
@@ -19843,7 +19848,7 @@ pub class Interp : Builtins implements GilClient {
             v = this.monExc(code, fnv, at, MON_RERAISE, v);
         } else if (op == OPC_RERAISE or op == OPC_END_ASYNC_FOR or op == OPC_STAR_RESULT or (op == OPC_RAISE_VARARGS and arg == 0)) {
             v = this.monExc(code, fnv, at, MON_RERAISE, v);
-        } else if (op == OPC_YIELD_FROM and gp0.monDeleg) {
+        } else if (op == OPC_YIELD_FROM and gp0.monDeleg()) {
             let gp = gp0;
             gp.setMonDeleg(false);
             v = this.monExc(code, fnv, at, MON_PY_THROW, v);
@@ -19939,7 +19944,7 @@ pub class Interp : Builtins implements GilClient {
     ## exec(), eval() and the other builtins that take the caller's scope.
     pub safe modifier func monScoped(code: CodeObj, fnv: Value, off: int, f: Value, args: list[Value], kwargs: dict[string, Value], sc: Scope): Value {
         let name = match f {
-            Value.VBuiltin(b) => b.name,
+            Value.VBuiltin(b) => b.bName,
             _ => "",
         };
         if (this.monCallTools(code, fnv) == 0) {
@@ -20015,7 +20020,7 @@ pub class Interp : Builtins implements GilClient {
             },
             Value.VBuiltin(b) => {
                 if (b.bound) {
-                    callable = this.mkBuiltin(b.name, Value.VNone, false, b.ownerKind);
+                    callable = this.mkBuiltin(b.bName, Value.VNone, false, b.ownerKind);
                     arg0 = b.selfv;
                 }
             },
@@ -20038,7 +20043,7 @@ pub class Interp : Builtins implements GilClient {
             match sc {
                 Some(s) => {
                     let name = match f {
-                        Value.VBuiltin(b) => b.name,
+                        Value.VBuiltin(b) => b.bName,
                         _ => "",
                     };
                     r = this.scopedBuiltinVals(name, args, kwargs, s);
@@ -20123,10 +20128,10 @@ pub class Interp : Builtins implements GilClient {
                         hide = this.monHidden.len() > 0 and this.monHidden.contains_key(f.filename);
                     },
                     Value.VModule(m) => {
-                        if (!this.monModCodes.contains_key(m.id)) {
-                            this.monModCodes[m.id] = this.moduleCodeObj(m.name, this.frameFileAt(n - 1));
+                        if (!this.monModCodes.contains_key(m.addr)) {
+                            this.monModCodes[m.addr] = this.moduleCodeObj(m.name, this.frameFileAt(n - 1));
                         }
-                        cv = this.monModCodes[m.id];
+                        cv = this.monModCodes[m.addr];
                     },
                     _ => { cv = fv; },
                 }
@@ -20385,8 +20390,8 @@ pub class Interp : Builtins implements GilClient {
                 None => {
                     match itv {
                         Value.VGen(gi) => {
-                            if (gi.kind == GK_GEN and this.monBusy == 0) {
-                                this.monFireW(this.monTwWhere(line), MON_STOP_ITERATION, [this.monStopIterValue(gi.retval)], MON_STOP_ITERATION);
+                            if (gi.genKind == GK_GEN and this.monBusy == 0) {
+                                this.monFireW(this.monTwWhere(line), MON_STOP_ITERATION, [this.monStopIterValue(gi.genRet)], MON_STOP_ITERATION);
                             }
                         },
                         _ => {},
@@ -20659,7 +20664,7 @@ pub class Interp : Builtins implements GilClient {
                             let (sargs, skw) = this.evalArgsFor(args, scope, f, "");
                             this.curPos = p;
                             if (this.monBusy > 0) {
-                                return this.scopedBuiltinVals(b.name, sargs, skw, scope);
+                                return this.scopedBuiltinVals(b.bName, sargs, skw, scope);
                             }
                             let w = this.monTwWhere(this.curLine);
                             let arg0 = this.monArg0(sargs, skw);
@@ -20963,7 +20968,7 @@ pub class Interp : Builtins implements GilClient {
                 if (this.identical(self0, this.monMissing)) {
                     return None;
                 }
-                return Some(this.mkBuiltin(b.name, self0, true, b.ownerKind));
+                return Some(this.mkBuiltin(b.bName, self0, true, b.ownerKind));
             },
             Value.VFunc(_) => {
                 if (this.monIsHidden(callable)) {

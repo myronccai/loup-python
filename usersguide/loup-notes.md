@@ -50,6 +50,7 @@ column was checked on 2026-11-27.
 | 45 | `loup run`: `core.math.pow` of a negative exponent is not correctly rounded (loup#2690) | n/a | n/a | bug (tests avoid it) |
 | 46 | Native: a list given to a `takes` parameter can be freed twice (fixed on Loup main for 1.36.2) | n/a | n/a | bug (`takes` not used) |
 | 47 | Native: an interpolated string is a concatenation per piece | n/a | n/a | cost (measured where it matters) |
+| 48 | Native: a class instance is as large as the highest slot its field names got program-wide; only blocks of up to 128 bytes come from the runtime's free lists | n/a | n/a | cost (hot classes kept within 128 bytes) |
 
 Keep the workarounds for issues that are not re-tested; check one against
 1.35.0 before removing it.
@@ -1013,3 +1014,51 @@ tuple key the same either way (343 and 338 ns); building a list of the
 parts and joining it took 394 ns. loup-python uses whichever measured
 faster (`Interp.hashKey`, `PyRuntime.hashKeySlow`). Found 2026-12-10;
 a cost, not reported.
+
+## 48. Native: an object's size comes from slots colored across the program
+
+loup-llvm gives each field name one slot for the whole program, by
+greedy graph coloring: the names are taken in sorted order (bytewise, so
+uppercase before `_` before lowercase), and each gets the lowest slot that
+no name it shares a class with already has; a class's fields include the
+ones it inherits (`struct_layouts.loup`, step 3 of the slot assignment).
+An instance is then 32 bytes plus 8 for every slot up to the highest one
+its fields hold, wherever its names were placed for other classes. A name
+that is also a field of a class with many fields, the interpreter's above
+all, can land on a high slot: `id`, a field of 17 of loup-python's
+classes, sorted after 14 field names of `PyClass` and got slot 14, which
+made a list (fields `id` and `items`) 152 bytes; `PyGen` was 488 bytes
+and `PyIter` 672.
+
+The size matters because the runtime takes a class instance of up to 128
+bytes from its own free lists (`__loup_runtime_slab_alloc`, 16 size
+classes of 8 to 128 bytes), and any larger one from `calloc`, whose free
+is also slower: the 488-byte generator's allocation alone was 13 percent
+of the samples of a loop that made generators.
+
+What loup-python does: the classes made at run time (`PyList`, `PyTuple`,
+`PyDict`, `PyInstance`, `PyIter`, `PyGen`, `PyBuiltin`, `PyCell`,
+`PyMethod`, `PyRange`, `PySlice`, `PySuper`, `PyByteArray`, `PySet`) are
+kept within 128 bytes: at most twelve fields, named so that no class with
+many fields has the same name. The object id field is `addr` (it sorts
+before the names that pushed `id` up), and `PyIter`'s, `PyGen`'s,
+`PyInstance`'s, `PyBuiltin`'s and `PyCell`'s fields carry a prefix of
+their own (`itPos`, `genKind`, `instKey`, `bName`, `cellScope`). `PyGen`
+keeps its yes-or-no state in one int of `GF_*` bits and what only a step
+object needs in a `GenStep`; `PyIter` keeps the list, tuple or dict it
+reads in one `Value`; `PyDict` its two flags in one int.
+
+To see a class's size, read the constant its construction passes to
+`loup_arc_alloc_s` in the built executable, for example
+`lldb -b -o "disassemble -n loup.Interp__vmMakeGenAt" build/loup-python`
+and the `mov w0, #...` before the call. A field added to one of these
+classes, or a field name shared with a large class, can push it past 128
+bytes again; check the constant after such a change.
+
+Reading a flag through a method instead of a field also has a cost: each
+call is followed by a check for a pending exception, so `vmExec` grew by
+3.4 KB when the generator's flags were read through methods in it and in
+`genResumeK` (inlined into it), and loops that make no generator measured
+3 percent slower. The hot paths read the bits in place
+(`(g.genFlags & GF_STARTED) == 0`). Found 2026-12-13; a cost of the
+layout model, not reported.

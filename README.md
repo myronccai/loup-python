@@ -216,8 +216,8 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 203 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 180 that need no C library (no `# lanes:
+All 204 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 181 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 

@@ -5805,7 +5805,7 @@ func sameNode(a: Value, b: Value): bool {
     match a {
         Value.VInst(x) => {
             match b {
-                Value.VInst(y) => { return x.id == y.id; },
+                Value.VInst(y) => { return x.addr == y.addr; },
                 _ => { return false; },
             }
         },

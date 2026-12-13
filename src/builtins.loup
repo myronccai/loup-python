@@ -698,7 +698,7 @@ pub class Builtins : TypeMethods {
             }
             match sv {
                 VBuiltin(b) => {
-                    let made = this.mkBuiltin(b.name, args[0], true, b.ownerKind);
+                    let made = this.mkBuiltin(b.bName, args[0], true, b.ownerKind);
                     return made;
                 },
                 _ => {},
@@ -756,7 +756,7 @@ pub class Builtins : TypeMethods {
             match vget(k.attrs, name) {
                 Some(a) => {
                     match a {
-                        VBuiltin(b) => { return b.name != "object." + name; },
+                        VBuiltin(b) => { return b.bName != "object." + name; },
                         _ => { return true; },
                     }
                 },
@@ -866,7 +866,7 @@ pub class Builtins : TypeMethods {
         match this.classLookup(c, "__new__") {
             Some(nv) => {
                 match nv {
-                    VBuiltin(nb) => { newOverridden = nb.name != "object.__new__"; },
+                    VBuiltin(nb) => { newOverridden = nb.bName != "object.__new__"; },
                     _ => { newOverridden = true; },
                 }
             },
@@ -880,7 +880,7 @@ pub class Builtins : TypeMethods {
         match this.classLookup(c, "__init__") {
             Some(iv) => {
                 match iv {
-                    VBuiltin(ib) => { initOverridden = ib.name != "object.__init__"; },
+                    VBuiltin(ib) => { initOverridden = ib.bName != "object.__init__"; },
                     _ => { initOverridden = true; },
                 }
             },
@@ -1255,7 +1255,7 @@ pub class Builtins : TypeMethods {
         }
         let o = match sv {
             VInst(x) => x,
-            VModule(m) => { return this.moduleSlotCall(op, n, m.id, sv, args); },
+            VModule(m) => { return this.moduleSlotCall(op, n, m.addr, sv, args); },
             _ => { return this.typeError(i"descriptor '{$ n $}' for '{$ owner.name $}' objects doesn't apply to a '{$ this.typeName(sv) $}' object"); },
         };
         if (op == "slotget") {
@@ -2633,7 +2633,7 @@ pub class Builtins : TypeMethods {
                     None => false,
                 };
                 if (hasPow or hasRpow) {
-                    return i"class {$ o.cls.id $}";
+                    return i"class {$ o.cls.addr $}";
                 }
                 match o.native {
                     VNone => { return ""; },
@@ -2966,12 +2966,12 @@ pub class Builtins : TypeMethods {
                     VGen(g) => {
                         # The data attributes of generators, coroutines and
                         # async generators (getset descriptors in CPython).
-                        let pre = if (g.kind == GK_CORO) { "cr_" } else if (g.kind == GK_AGEN) { "ag_" } else { "gi_" };
+                        let pre = if (g.genKind == GK_CORO) { "cr_" } else if (g.genKind == GK_AGEN) { "ag_" } else { "gi_" };
                         for (n in ["code", "frame", "running", "state", "suspended"]) {
                             names.add(pre + n);
                         }
-                        names.add(if (g.kind == GK_GEN) { "gi_yieldfrom" } else { pre + "await" });
-                        if (g.kind == GK_CORO) {
+                        names.add(if (g.genKind == GK_GEN) { "gi_yieldfrom" } else { pre + "await" });
+                        if (g.genKind == GK_CORO) {
                             names.add("cr_origin");
                         }
                         names.add("__name__");
@@ -3354,7 +3354,7 @@ pub class Builtins : TypeMethods {
                 Some(a) => {
                     match a {
                         VBuiltin(b) => {
-                            if (b.name != "object." + special) {
+                            if (b.bName != "object." + special) {
                                 return None;
                             }
                         },
@@ -3588,7 +3588,7 @@ pub class Builtins : TypeMethods {
             VBuiltin(b) => {
                 # A module's function reduces to its name (pickled as a
                 # global); a method to getattr(self, name).
-                var full = b.name;
+                var full = b.bName;
                 if (full.startsWith("reduce.")) {
                     full = full.slice(7);
                 }
@@ -3624,57 +3624,57 @@ pub class Builtins : TypeMethods {
         match sv {
             VIter(it) => {
                 this.strIterItems(it);
-                let k = it.kind;
+                let k = it.itKind;
                 if (k == IT_LIST) {
-                    match it.lst {
-                        Some(l) => {
-                            let left = l.items.len() - it.pos;
+                    match it.itSrc {
+                        Value.VList(l) => {
+                            let left = l.items.len() - it.itPos;
                             return Value.VInt(i_ = if (left > 0) { left } else { 0 });
                         },
-                        None => {},
+                        _ => {},
                     }
                 }
                 if (k == IT_LISTREV) {
-                    match it.lst {
-                        Some(l) => {
-                            let left = it.pos + 1;
+                    match it.itSrc {
+                        Value.VList(l) => {
+                            let left = it.itPos + 1;
                             return Value.VInt(i_ = if (l.items.len() < left) { 0 } else { left });
                         },
-                        None => {},
+                        _ => {},
                     }
                 }
                 if (k == IT_DICT or k == IT_DICTREV) {
                     # CPython's dictiter_len: what it may still give, while
                     # the size is unchanged.
-                    match it.srcDict {
-                        Some(sd) => {
-                            if (sd.size == it.srcSize) {
-                                return Value.VInt(i_ = it.stop);
+                    match it.itSrc {
+                        Value.VDict(sd) => {
+                            if (sd.size == it.itSrcSize) {
+                                return Value.VInt(i_ = it.itStop);
                             }
                         },
-                        None => {},
+                        _ => {},
                     }
                     return Value.VInt(i_ = 0);
                 }
                 if (k == IT_SEQ) {
-                    let n = match it.tup {
-                        Some(t) => t.items.len(),
-                        None => it.items.len(),
+                    let n = match it.itSrc {
+                        Value.VTuple(t) => t.items.len(),
+                        _ => it.itItems.len(),
                     };
-                    let left = n - it.pos;
+                    let left = n - it.itPos;
                     return Value.VInt(i_ = if (left > 0) { left } else { 0 });
                 }
                 if (k == IT_SEQREV) {
                     # CPython's reversed_len: the sequence's length now.
-                    let n = this.length(it.fnv);
-                    let position = it.pos + 1;
+                    let n = this.length(it.itFn);
+                    let position = it.itPos + 1;
                     return Value.VInt(i_ = if (n < position) { 0 } else { position });
                 }
                 if (k == IT_RANGE) {
-                    return this.rangeLeft(Value.VInt(i_ = it.pos), Value.VInt(i_ = it.stop), Value.VInt(i_ = it.step));
+                    return this.rangeLeft(Value.VInt(i_ = it.itPos), Value.VInt(i_ = it.itStop), Value.VInt(i_ = it.itStep));
                 }
-                if (k == IT_LONGRANGE and it.subs.len() == 3) {
-                    return this.rangeLeft(it.subs[0], it.subs[1], it.subs[2]);
+                if (k == IT_LONGRANGE and it.itSubs.len() == 3) {
+                    return this.rangeLeft(it.itSubs[0], it.itSubs[1], it.itSubs[2]);
                 }
             },
             _ => {},
@@ -3706,70 +3706,70 @@ pub class Builtins : TypeMethods {
     pub safe modifier func iterReduce(it: PyIter): Value {
         this.strIterItems(it);
         let iterF = this.builtinRef("iter");
-        let tn = it.typeName;
-        let k = it.kind;
+        let tn = it.itTypeName;
+        let k = it.itKind;
         let done = k == IT_DONE;
         if (tn == "list_iterator") {
-            match it.lst {
-                Some(l) => {
+            match it.itSrc {
+                Value.VList(l) => {
                     if (!done) {
-                        return this.mkTuple([iterF, this.mkTuple([Value.VList(o_ = l)]), Value.VInt(i_ = it.pos)]);
+                        return this.mkTuple([iterF, this.mkTuple([Value.VList(o_ = l)]), Value.VInt(i_ = it.itPos)]);
                     }
                 },
-                None => {},
+                _ => {},
             }
             return this.mkTuple([iterF, this.mkTuple([this.mkList([])])]);
         }
         if (tn == "range_iterator" and k == IT_RANGE) {
-            let cur = Value.VInt(i_ = it.pos);
-            let step = Value.VInt(i_ = it.step);
-            let left = this.rangeLeft(cur, Value.VInt(i_ = it.stop), step);
+            let cur = Value.VInt(i_ = it.itPos);
+            let step = Value.VInt(i_ = it.itStep);
+            let left = this.rangeLeft(cur, Value.VInt(i_ = it.itStop), step);
             let end = this.binop(OP_ADD, cur, this.binop(OP_MUL, left, step));
             let r = this.callBuiltinType(this.types["range"], [cur, end, step], {});
             return this.mkTuple([iterF, this.mkTuple([r]), Value.VNone]);
         }
-        if (tn == "longrange_iterator" and it.subs.len() == 3) {
-            let cur = it.subs[0];
-            let step = it.subs[2];
-            let left = this.rangeLeft(cur, it.subs[1], step);
+        if (tn == "longrange_iterator" and it.itSubs.len() == 3) {
+            let cur = it.itSubs[0];
+            let step = it.itSubs[2];
+            let left = this.rangeLeft(cur, it.itSubs[1], step);
             let end = this.binop(OP_ADD, cur, this.binop(OP_MUL, left, step));
             let r = this.callBuiltinType(this.types["range"], [cur, end, step], {});
             return this.mkTuple([iterF, this.mkTuple([r]), Value.VNone]);
         }
         if (tn == "enumerate") {
-            return this.mkTuple([this.builtinRef("enumerate"), this.mkTuple([it.subs[0], this.enumCount(it)])]);
+            return this.mkTuple([this.builtinRef("enumerate"), this.mkTuple([it.itSubs[0], this.enumCount(it)])]);
         }
         if (tn == "zip") {
-            let zt = this.mkTuple(it.subs);
-            match it.fnv {
+            let zt = this.mkTuple(it.itSubs);
+            match it.itFn {
                 VBool(_) => { return this.mkTuple([this.builtinRef("zip"), zt, Value.VBool(b_ = true)]); },
                 _ => { return this.mkPair(this.builtinRef("zip"), zt); },
             }
         }
         if (tn == "map") {
-            var margs: list[Value] = [it.fnv];
-            for (s in it.subs) {
+            var margs: list[Value] = [it.itFn];
+            for (s in it.itSubs) {
                 margs.push(s);
             }
-            if (it.strict) {
+            if (it.itStrict) {
                 return this.mkTuple([this.builtinRef("map"), this.mkTuple(margs), Value.VBool(b_ = true)]);
             }
             return this.mkPair(this.builtinRef("map"), this.mkTuple(margs));
         }
         if (tn == "filter") {
-            return this.mkTuple([this.builtinRef("filter"), this.mkTuple([it.fnv, it.subs[0]])]);
+            return this.mkTuple([this.builtinRef("filter"), this.mkTuple([it.itFn, it.itSubs[0]])]);
         }
         if (tn == "callable_iterator") {
             if (done) {
                 return this.mkTuple([iterF, this.mkTuple([this.mkTuple([])])]);
             }
-            return this.mkTuple([iterF, this.mkTuple([it.fnv, it.subs[0]])]);
+            return this.mkTuple([iterF, this.mkTuple([it.itFn, it.itSubs[0]])]);
         }
         if (tn == "iterator" and (k == IT_CALLABLE or done)) {
             if (done) {
                 return this.mkTuple([iterF, this.mkTuple([this.mkTuple([])])]);
             }
-            return this.mkTuple([iterF, this.mkTuple([it.fnv]), Value.VInt(i_ = it.pos)]);
+            return this.mkTuple([iterF, this.mkTuple([it.itFn]), Value.VInt(i_ = it.itPos)]);
         }
         if (k == IT_DICT or k == IT_DICTREV) {
             # (iter, (list of what is left,)), as CPython's dictiter_reduce.
@@ -3777,34 +3777,34 @@ pub class Builtins : TypeMethods {
             return this.mkTuple([iterF, this.mkTuple([this.mkList(rest)])]);
         }
         if (k == IT_LISTREV) {
-            match it.lst {
-                Some(l) => {
-                    return this.mkTuple([this.builtinRef("reversed"), this.mkTuple([Value.VList(o_ = l)]), Value.VInt(i_ = it.pos)]);
+            match it.itSrc {
+                Value.VList(l) => {
+                    return this.mkTuple([this.builtinRef("reversed"), this.mkTuple([Value.VList(o_ = l)]), Value.VInt(i_ = it.itPos)]);
                 },
-                None => {},
+                _ => {},
             }
         }
         if (k == IT_SEQREV) {
-            return this.mkTuple([this.builtinRef("reversed"), this.mkTuple([it.fnv]), Value.VInt(i_ = it.pos)]);
+            return this.mkTuple([this.builtinRef("reversed"), this.mkTuple([it.itFn]), Value.VInt(i_ = it.itPos)]);
         }
         if (tn == "list_reverseiterator" or tn == "reversed") {
-            let n = it.items.len();
+            let n = it.itItems.len();
             let revF = this.builtinRef("reversed");
-            if (done or it.pos >= n) {
+            if (done or it.itPos >= n) {
                 let empty = if (tn == "reversed") { this.mkTuple([]) } else { this.mkList([]) };
                 return this.mkTuple([revF, this.mkTuple([empty])]);
             }
-            var src = it.fnv;
+            var src = it.itFn;
             if (this.isNoneValue(src)) {
-                src = this.mkList(reversedValues(it.items));
+                src = this.mkList(reversedValues(it.itItems));
             }
-            return this.mkTuple([revF, this.mkTuple([src]), Value.VInt(i_ = n - 1 - it.pos)]);
+            return this.mkTuple([revF, this.mkTuple([src]), Value.VInt(i_ = n - 1 - it.itPos)]);
         }
         if (k == IT_SEQ or done) {
             var rest: list[Value] = [];
-            var i = it.pos;
+            var i = it.itPos;
             if (done) {
-                i = it.items.len();
+                i = it.itItems.len();
             }
             if (tn == "tuple_iterator" or tn == "str_ascii_iterator" or tn == "str_iterator"
                 or tn == "bytes_iterator" or tn == "bytearray_iterator") {
@@ -3812,10 +3812,10 @@ pub class Builtins : TypeMethods {
                     let empty = if (tn.startsWith("str")) { Value.VStr(s_ = "") } else { this.mkTuple([]) };
                     return this.mkTuple([iterF, this.mkTuple([empty])]);
                 }
-                var seq = this.mkTuple(it.items);
+                var seq = this.mkTuple(it.itItems);
                 if (tn.startsWith("str")) {
                     var chars: list[string] = [];
-                    for (x in it.items) {
+                    for (x in it.itItems) {
                         match x {
                             VStr(s) => { chars.push(s); },
                             _ => {},
@@ -3824,7 +3824,7 @@ pub class Builtins : TypeMethods {
                     seq = Value.VStr(s_ = chars.join(""));
                 } else if (tn != "tuple_iterator") {
                     var codes: list[int] = [];
-                    for (x in it.items) {
+                    for (x in it.itItems) {
                         match x {
                             VInt(n) => { codes.push(n); },
                             _ => {},
@@ -3832,12 +3832,12 @@ pub class Builtins : TypeMethods {
                     }
                     seq = this.mkBytesLike(latin1FromInts(codes), tn == "bytearray_iterator");
                 }
-                return this.mkTuple([iterF, this.mkTuple([seq]), Value.VInt(i_ = it.pos)]);
+                return this.mkTuple([iterF, this.mkTuple([seq]), Value.VInt(i_ = it.itPos)]);
             }
             if (tn.startsWith("dict_") or tn == "set_iterator") {
                 # Exhausted: nothing is left.
-                while (i < it.items.len()) {
-                    rest.push(it.items[i]);
+                while (i < it.itItems.len()) {
+                    rest.push(it.itItems[i]);
                     i += 1;
                 }
                 return this.mkTuple([iterF, this.mkTuple([this.mkList(rest)])]);
@@ -3866,7 +3866,7 @@ pub class Builtins : TypeMethods {
     ## as CPython clips it for each type; zip's and map's state is strict.
     pub safe modifier func iterSetState(it: PyIter, state: Value): void {
         this.strIterItems(it);
-        let tn = it.typeName;
+        let tn = it.itTypeName;
         var i = it;
         if (tn == "zip" or tn == "map") {
             let strict = this.truthy(state);
@@ -3886,10 +3886,10 @@ pub class Builtins : TypeMethods {
                 _ => {},
             }
             var index = this.toIndex(state);
-            if (it.kind != IT_RANGE) {
+            if (it.itKind != IT_RANGE) {
                 return;
             }
-            let left = this.rangeLeft(Value.VInt(i_ = it.pos), Value.VInt(i_ = it.stop), Value.VInt(i_ = it.step));
+            let left = this.rangeLeft(Value.VInt(i_ = it.itPos), Value.VInt(i_ = it.itStop), Value.VInt(i_ = it.itStep));
             match left {
                 VInt(n) => {
                     if (index > n) {
@@ -3901,7 +3901,7 @@ pub class Builtins : TypeMethods {
             if (index < 0) {
                 index = 0;
             }
-            i.setPos(it.pos + index * it.step);
+            i.setPos(it.itPos + index * it.itStep);
             return;
         }
         if (tn == "longrange_iterator") {
@@ -3914,12 +3914,12 @@ pub class Builtins : TypeMethods {
                     return;
                 },
             }
-            if (it.kind != IT_LONGRANGE) {
+            if (it.itKind != IT_LONGRANGE) {
                 return;
             }
-            let cur = it.subs[0];
-            let stop = it.subs[1];
-            let step = it.subs[2];
+            let cur = it.itSubs[0];
+            let stop = it.itSubs[1];
+            let step = it.itSubs[2];
             let left = this.rangeLeft(cur, stop, step);
             var index = this.nativeOf(state);
             if (this.lessThan(index, Value.VInt(i_ = 0))) {
@@ -3932,19 +3932,19 @@ pub class Builtins : TypeMethods {
             return;
         }
         let index = this.iterStateIndex(state);
-        if (it.kind == IT_DONE) {
+        if (it.itKind == IT_DONE) {
             return;
         }
         if (tn == "list_iterator") {
-            match it.lst {
-                Some(l) => {
+            match it.itSrc {
+                Value.VList(l) => {
                     if (index < 0) {
                         i.setKind(IT_DONE);
                     } else {
                         i.setPos(if (index > l.items.len()) { l.items.len() } else { index });
                     }
                 },
-                None => {},
+                _ => {},
             }
             return;
         }
@@ -3952,9 +3952,9 @@ pub class Builtins : TypeMethods {
             i.setPos(if (index < 0) { 0 } else { index });
             return;
         }
-        if (it.kind == IT_LISTREV) {
-            match it.lst {
-                Some(l) => {
+        if (it.itKind == IT_LISTREV) {
+            match it.itSrc {
+                Value.VList(l) => {
                     var ri = index;
                     if (ri < -1) {
                         ri = -1;
@@ -3963,12 +3963,12 @@ pub class Builtins : TypeMethods {
                     }
                     i.setPos(ri);
                 },
-                None => {},
+                _ => {},
             }
             return;
         }
-        if (it.kind == IT_SEQREV) {
-            let n = this.length(it.fnv);
+        if (it.itKind == IT_SEQREV) {
+            let n = this.length(it.itFn);
             var ri = index;
             if (ri < -1) {
                 ri = -1;
@@ -3978,7 +3978,7 @@ pub class Builtins : TypeMethods {
             i.setPos(ri);
             return;
         }
-        let n = it.items.len();
+        let n = it.itItems.len();
         if (tn == "list_reverseiterator" or tn == "reversed") {
             var ri = index;
             if (ri < -1) {
@@ -4023,7 +4023,7 @@ pub class Builtins : TypeMethods {
         let obj = args[0];
         if (name == "pickle_c_type") {
             match obj {
-                VClass(c) => { this.cLayoutClasses.add(c.id); },
+                VClass(c) => { this.cLayoutClasses.add(c.addr); },
                 _ => { this.typeError("pickle_c_type() argument must be a class"); },
             }
             return Value.VNone;
@@ -4092,11 +4092,11 @@ pub class Builtins : TypeMethods {
     ## stand-in for a C type) in its MRO: 4 for an instance of such a
     ## stand-in itself, whose error message names it with its module.
     pub safe modifier func instLayout(c: PyClass): int {
-        if (this.cLayoutClasses.contains(c.id)) {
+        if (this.cLayoutClasses.contains(c.addr)) {
             return 4;
         }
         for (k in c.mro) {
-            if (this.cLayoutClasses.contains(k.id)) {
+            if (this.cLayoutClasses.contains(k.addr)) {
                 return 1;
             }
             if (k.module == "builtins") {
@@ -4960,7 +4960,7 @@ pub class Builtins : TypeMethods {
             if (args.len() == 1 and kwargs.len() == 0) {
                 match args[0] {
                     VDict(src) => {
-                        if (src.frozen) {
+                        if (src.isFrozen()) {
                             return args[0];
                         }
                     },
@@ -6300,7 +6300,7 @@ pub class Builtins : TypeMethods {
             }
             qi += 1;
         }
-        if (winner.id != mcls.id) {
+        if (winner.addr != mcls.addr) {
             match this.metaLookup(winner, "__new__") {
                 Some(nf) => {
                     let fnv = match nf {
@@ -6449,7 +6449,7 @@ pub class Builtins : TypeMethods {
         while (bi < bases.len()) {
             var bj = bi + 1;
             while (bj < bases.len()) {
-                if (bases[bi].id == bases[bj].id) {
+                if (bases[bi].addr == bases[bj].addr) {
                     return this.typeError(i"duplicate base class {$ bases[bi].name $}");
                 }
                 bj += 1;
@@ -6568,15 +6568,15 @@ pub class Builtins : TypeMethods {
             Some(_) => {
                 # A metaclass's own mro() orders the class, once its
                 # namespace is in place (CPython's PyType_Ready).
-                this.mroPending.add(c.id);
+                this.mroPending.add(c.addr);
                 var made: list[PyClass] = [];
                 try {
                     made = this.mroFor(c);
                 } catch (PyExc as e) {
-                    this.mroPending.remove(c.id);
+                    this.mroPending.remove(c.addr);
                     throw PyExc(excValue(e));
                 }
-                this.mroPending.remove(c.id);
+                this.mroPending.remove(c.addr);
                 c.setMro(made);
             },
             None => {},
@@ -6630,7 +6630,7 @@ pub class Builtins : TypeMethods {
         # mro() without c in it refuses (type_new_init_subclass).
         var inOwnMro = false;
         for (mk in c.mro) {
-            if (mk.id == c.id) {
+            if (mk.addr == c.addr) {
                 inOwnMro = true;
             }
         }
@@ -7426,12 +7426,12 @@ pub class Builtins : TypeMethods {
     ## builtin functions have: a method's __qualname__ is "Type.name" and
     ## its __module__ None; a module function's __self__ is its module.
     pub safe modifier override func extBuiltinAttr(b: PyBuiltin, name: string): Option[Value] {
-        if (!this.extFuncs.contains_key(b.name)) {
+        if (!this.extFuncs.contains_key(b.bName)) {
             return None;
         }
-        let f = this.extFuncs[b.name];
+        let f = this.extFuncs[b.bName];
         let isMethod = f.kind != EXT_FUNC;
-        let parts = b.name.split(".");
+        let parts = b.bName.split(".");
         let module = if (isMethod) { parts.slice(0, parts.len() - 2).join(".") } else { parts.slice(0, parts.len() - 1).join(".") };
         if (name == "__qualname__") {
             if (isMethod) {
@@ -8150,7 +8150,7 @@ pub class Builtins : TypeMethods {
                     # under these names (inspect.getattr_static relies on
                     # it).
                     if (attr == "__mro__") {
-                        if (this.mroPending.contains(c.id)) {
+                        if (this.mroPending.contains(c.addr)) {
                             return Value.VNone;
                         }
                         var xs: list[Value] = [];
@@ -8200,10 +8200,10 @@ pub class Builtins : TypeMethods {
                 VClass(c) => {
                     let callv = this.classLookup(c, "__call__") ?? Value.VNone;
                     if (what == "lru_cache_wrapper") {
-                        this.lruClassId = c.id;
+                        this.lruClassId = c.addr;
                         this.lruCall = callv;
                     } else if (what == "partial") {
-                        this.partialClassId = c.id;
+                        this.partialClassId = c.addr;
                         this.partialCall = callv;
                     } else {
                         return this.raiseErr("ValueError", i"vm_class() does not know {$ what $}");

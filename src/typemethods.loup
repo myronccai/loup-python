@@ -426,7 +426,7 @@ pub class TypeMethods : PyRuntime {
     pub var dspListMethod: dict[string, int] = {"append": 1, "extend": 1, "pop": 1, "insert": 1, "remove": 2, "clear": 2, "index": 2, "count": 2, "sort": 2, "reverse": 3, "copy": 3, "__init__": 3};
     pub var dspStrMethod: dict[string, int] = {"join": 1, "split": 1, "rsplit": 1, "strip": 1, "lstrip": 1, "rstrip": 1, "upper": 1, "lower": 2, "casefold": 2, "replace": 2, "startswith": 2, "endswith": 2, "find": 3, "index": 3, "rfind": 3, "rindex": 3, "count": 3, "format": 3, "format_map": 3, "isdigit": 3, "isnumeric": 3, "isdecimal": 3, "isalpha": 3, "isalnum": 3, "isspace": 3, "isascii": 3, "isprintable": 3, "isupper": 4, "islower": 4, "istitle": 4, "isidentifier": 4, "title": 4, "capitalize": 5, "swapcase": 5, "center": 5, "ljust": 5, "rjust": 5, "zfill": 5, "partition": 6, "rpartition": 6, "splitlines": 6, "expandtabs": 6, "encode": 6, "removeprefix": 7, "removesuffix": 7, "translate": 7, "maketrans": 7};
     pub var fmtDepth: int = 0;
-    ## The value stack of the generators without a frame (PyGen.vs): kept
+    ## The value stack of the generators without a frame (PyGen.genVs): kept
     ## empty.
     pub var noStack: VmStack = VmStack();
     ## What the last genClose gave close(): the generator's return value
@@ -1066,9 +1066,9 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func stopIteration(itv: Value): Value {
         match itv {
             VGen(g) => {
-                match g.retval {
+                match g.genRet {
                     VNone => {},
-                    _ => { return this.raiseValue(this.makeExcArgs("StopIteration", [g.retval])); },
+                    _ => { return this.raiseValue(this.makeExcArgs("StopIteration", [g.genRet])); },
                 }
             },
             _ => {},
@@ -1184,7 +1184,7 @@ pub class TypeMethods : PyRuntime {
                 VDict(d) => { return this.dictMethod(name, d, sv, args, kwargs); },
                 VClass(c) => {
                     if (name == "fromkeys") {
-                        if (c.id == this.types["dict"].id) {
+                        if (c.addr == this.types["dict"].addr) {
                             return this.dictFromKeys(args);
                         }
                         # A subclass's fromkeys makes an instance of it.
@@ -1931,7 +1931,7 @@ pub class TypeMethods : PyRuntime {
         }
         let made = this.mkBytesLike(r, asArray);
         let base = if (asArray) { this.types["bytearray"] } else { this.types["bytes"] };
-        if (c.id == base.id) {
+        if (c.addr == base.addr) {
             return made;
         }
         return this.callValue1(Value.VClass(o_ = c), made);
@@ -2737,7 +2737,7 @@ pub class TypeMethods : PyRuntime {
                 acc = this.binop(OP_SUB, acc, this.binop(OP_POW, Value.VInt(i_ = 256), Value.VInt(i_ = n)));
             }
         }
-        if (c.id == this.types["int"].id) {
+        if (c.addr == this.types["int"].addr) {
             return acc;
         }
         return this.callValue1(Value.VClass(o_ = c), acc);
@@ -4124,12 +4124,12 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func classFromKeys(c: PyClass, sv: Value, args: list[Value]): Value {
         this.needArgs("fromkeys", args, 1, 2);
         let fill = if (args.len() > 1) { args[1] } else { Value.VNone };
-        let exact = c.id == this.types["frozendict"].id;
+        let exact = c.addr == this.types["frozendict"].addr;
         let base = if (exact) { Value.VNone } else { this.callValue0(sv) };
         var start: Option[PyDict] = None;
         match this.nativeOf(base) {
             VDict(bd) => {
-                if (bd.frozen) {
+                if (bd.isFrozen()) {
                     start = Some(bd);
                 }
             },
@@ -4807,7 +4807,7 @@ pub class TypeMethods : PyRuntime {
         };
         match cls {
             VClass(c) => {
-                if (c.id != this.types["complex"].id) {
+                if (c.addr != this.types["complex"].addr) {
                     return this.callValue1(cls, r);
                 }
             },
@@ -4849,7 +4849,7 @@ pub class TypeMethods : PyRuntime {
         }
         match cls {
             VClass(c) => {
-                if (c.id != this.types["float"].id) {
+                if (c.addr != this.types["float"].addr) {
                     return this.callValue1(cls, r);
                 }
             },
@@ -4909,10 +4909,10 @@ pub class TypeMethods : PyRuntime {
 
     ## "generator", "coroutine" or "async generator", for messages.
     pub safe modifier func genWord(g: PyGen): string {
-        if (g.kind == GK_CORO) {
+        if (g.genKind == GK_CORO) {
             return "coroutine";
         }
-        if (g.kind == GK_AGEN) {
+        if (g.genKind == GK_AGEN) {
             return "async generator";
         }
         return "generator";
@@ -4925,8 +4925,8 @@ pub class TypeMethods : PyRuntime {
                 Some(t) => {
                     # CPython's async_gen_init_hooks: the first step of an async
                     # generator calls the firstiter hook.
-                    if (t.kind == GK_AGEN and !t.hooksCalled) {
-                        t.hooksCalled = true;
+                    if (t.genKind == GK_AGEN and !t.hooksCalled()) {
+                        t.setHooksCalled(true);
                         match this.asyncGenFirstIter {
                             Value.VNone => {},
                             _ => { let r = this.callValue1(this.asyncGenFirstIter, Value.VGen(o_ = t)); },
@@ -4947,7 +4947,7 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func isIteratorValue(v: Value): bool {
         match v {
             VIter(_) => { return true; },
-            VGen(g) => { return g.kind != GK_CORO and g.kind != GK_AGEN; },
+            VGen(g) => { return g.genKind != GK_CORO and g.genKind != GK_AGEN; },
             VInst(o) => {
                 match this.userMethod(o.cls, "__next__") {
                     Some(_) => { return true; },
@@ -4961,7 +4961,7 @@ pub class TypeMethods : PyRuntime {
     ## v can be awaited.
     pub safe modifier func isAwaitableValue(v: Value): bool {
         match v {
-            VGen(g) => { return g.kind == GK_CORO or g.kind >= GK_CWRAP or g.iterCoro; },
+            VGen(g) => { return g.genKind == GK_CORO or g.genKind >= GK_CWRAP or g.iterCoro(); },
             VInst(o) => {
                 match this.userMethod(o.cls, "__await__") {
                     Some(_) => { return true; },
@@ -4974,8 +4974,8 @@ pub class TypeMethods : PyRuntime {
 
     ## The coroutine is paused in an await (another await of it is an error).
     pub safe modifier func pausedInAwait(g: PyGen): bool {
-        match g.code {
-            Some(c) => { return g.ip < c.ops.len() and c.opAt(g.ip) == 44; },
+        match g.code() {
+            Some(c) => { return g.ip() < c.ops.len() and c.opAt(g.ip()) == 44; },
             None => { return false; },
         }
     }
@@ -4986,13 +4986,13 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func getAwaitable(v: Value, ctx: int): Value {
         match v {
             VGen(g) => {
-                if (g.kind == GK_CORO) {
-                    if (g.started and !g.finished and !g.running and this.pausedInAwait(g)) {
+                if (g.genKind == GK_CORO) {
+                    if (g.started() and !g.finished() and !g.running() and this.pausedInAwait(g)) {
                         return this.raiseErr("RuntimeError", "coroutine is being awaited already");
                     }
                     return v;
                 }
-                if (g.kind >= GK_CWRAP or g.iterCoro) {
+                if (g.genKind >= GK_CWRAP or g.iterCoro()) {
                     return v;
                 }
             },
@@ -5022,7 +5022,7 @@ pub class TypeMethods : PyRuntime {
     ## v has __anext__ (an async iterator).
     pub safe modifier func hasAnext(v: Value): bool {
         match v {
-            VGen(g) => { return g.kind == GK_AGEN; },
+            VGen(g) => { return g.genKind == GK_AGEN; },
             VInst(o) => {
                 match this.userMethod(o.cls, "__anext__") {
                     Some(_) => { return true; },
@@ -5037,7 +5037,7 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func aiterOf(v: Value, forStmt: bool): Value {
         match v {
             VGen(g) => {
-                if (g.kind == GK_AGEN) {
+                if (g.genKind == GK_AGEN) {
                     return v;
                 }
             },
@@ -5069,7 +5069,7 @@ pub class TypeMethods : PyRuntime {
     pub safe modifier func anextAwaitable(ait: Value, forStmt: bool): Value {
         match ait {
             VGen(g) => {
-                if (g.kind == GK_AGEN) {
+                if (g.genKind == GK_AGEN) {
                     return this.mkStep(GK_ASEND, Some(g), Value.VNone, false, Value.VNone);
                 }
             },

@@ -39,7 +39,7 @@ const SEQ_NONE: int = 2;
 ## when it is dict or mappingproxy.
 safe func classSeqKind(r: PyRuntime, c: PyClass): int {
     let rr = r;
-    let heapType = c.kind == BK_USER and c.module != "builtins" and !rr.cLayoutClasses.contains(c.id);
+    let heapType = c.kind == BK_USER and c.module != "builtins" and !rr.cLayoutClasses.contains(c.addr);
     if (!heapType) {
         for (k in c.mro) {
             if (k.kind == BK_DICT or (k.module == "builtins" and k.name == "mappingproxy")) {

@@ -1386,7 +1386,7 @@ safe func newScanner(c: ExtCall): ExtObject {
 safe func isBuiltinType(r: PyRuntime, v: Value, name: string): bool {
     let rr = r;
     match v {
-        Value.VClass(cls) => { return cls.id == rr.types[name].id; },
+        Value.VClass(cls) => { return cls.addr == rr.types[name].addr; },
         _ => { return false; },
     }
 }
@@ -1452,9 +1452,9 @@ safe func newEncoder(c: ExtCall): ExtObject {
     var fast = FAST_NONE;
     match args[2] {
         Value.VBuiltin(b) => {
-            if (b.ownerKind == OK_EXT and b.name == "_json.encode_basestring_ascii") {
+            if (b.ownerKind == OK_EXT and b.bName == "_json.encode_basestring_ascii") {
                 fast = FAST_ASCII;
-            } else if (b.ownerKind == OK_EXT and b.name == "_json.encode_basestring") {
+            } else if (b.ownerKind == OK_EXT and b.bName == "_json.encode_basestring") {
                 fast = FAST_UNICODE;
             }
         },
