@@ -242,6 +242,55 @@ the workload inside the script.
 Yes, these numbers are bad.. That is the first priority to investigate the implementation
 to see why the performance is not comparable.
 
+### Compared with RustPython
+
+RustPython is a Python interpreter written in Rust. These numbers compare
+it with loup-python and CPython 3.15 on 2026-12-13, on the same M2 Pro.
+loup-python is the native build of commit 83085bb (VM perf round 23).
+RustPython is release 0.5.0, built with `--release` and the features
+`stdlib,stdio,host_env,freeze-stdlib,importlib,threading` (0.6.0 needs
+rustc 1.95). One script ran on all three interpreters, which took turns
+for three rounds. Each workload is timed inside the script, and each
+cell is the best of fifteen runs (five per round). The machine was under
+load from other jobs (load average 8 to 10), so read the ratios as
+approximate. The loup-python rows here agree with the table above.
+Times are in milliseconds. The last column is RustPython's time divided
+by loup-python's, so above 1 means loup-python is faster:
+
+| Workload | CPython 3.15 | loup-python | RustPython 0.5.0 | loup-python vs RustPython |
+|---|---|---|---|---|
+| `fib(20)`, recursive | 0.42 | 2.38 | 6.56 | 2.8x faster |
+| 100k-iteration arithmetic loop, module level | 7.27 | 25.75 | 20.04 | 1.3x slower |
+| The same loop inside a function | 4.52 | 12.29 | 15.63 | 1.3x faster |
+| Counting 18k words in a dict | 0.61 | 3.59 | 4.27 | 1.2x faster |
+| Generators: a 100k-item generator and a 50k-item `sum(genexp)` | 3.53 | 23.37 | 21.62 | 1.1x slower |
+| Coroutines: 100k `await`s of an `async def` call | 6.70 | 37.53 | 38.63 | about the same |
+| `re.sub(r"\s+", " ", ...)` on 7.7k characters | 0.14 | 0.20 | 2.98 | 15x faster |
+| 100k method calls `o.m(i)` | 1.82 | 16.95 | 41.85 | 2.5x faster |
+| 100k instance attribute reads `o.v` | 0.94 | 5.11 | 17.63 | 3.5x faster |
+| 100k property reads `o.p` | 1.75 | 19.71 | 45.92 | 2.3x faster |
+| 100k `C(i)` with an `__init__` | 5.42 | 33.80 | 82.25 | 2.4x faster |
+| 20k `str(i).zfill(6).upper()`, then join and split | 2.50 | 14.47 | 11.22 | 1.3x slower |
+| Sorting 100k ints | 7.93 | 23.72 | 1326 | see below |
+
+loup-python is 2.3 to 3.5 times as fast as RustPython on calls,
+attribute and property reads and constructors, where the VM work has
+gone, and 15 times as fast on regular expressions. The two are about
+even on generators, coroutines and dict updates. RustPython is about 20%
+faster on loops at module level, where loup-python's global-variable
+access costs more, and on code dominated by string methods. RustPython
+0.5.0's `list.sort` took 1373 ms on 100k ints, and building the list
+only 14 ms. That looks like a RustPython defect rather than a real
+comparison. Against CPython 3.15, loup-python is 3 to 11 times slower on
+these workloads, and RustPython 3 to 26 times slower, leaving out the
+sort.
+
+Startup measured with `/usr/bin/time`, which is only accurate to 10 ms:
+`print(1)` takes under 10 ms on loup-python, 10 ms on CPython 3.15 and
+20 ms on RustPython. `import typing, dataclasses, enum, collections`
+takes 40 ms on loup-python, 20 ms on CPython 3.15 and 60 ms on
+RustPython.
+
 One operation, with the loop around it subtracted (2026-12-08; the
 `*args`, keyword-only, `f(*t)` and `C(1)` rows 2026-12-10). The middle column is
 loup-python on 2026-12-07, before calls with defaults and keywords,
