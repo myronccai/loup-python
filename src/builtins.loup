@@ -931,6 +931,12 @@ pub class Builtins : TypeMethods {
         return;
     }
 
+    ## CPython's hackcheck: object's __setattr__ and __delattr__ refuse a
+    ## class, whose own are type's.
+    pub safe modifier func slotNotApplied(slot: string, sv: Value): Value {
+        return this.typeError(i"can't apply this {$ slot $} to {$ this.typeName(sv) $} object");
+    }
+
     pub safe modifier func callSpecialC2(name: string, sv: Value, args: list[Value], kwargs: dict[string, Value]): Value {
         if (name == "object.__eq__") {
             if (this.identical(sv, args[0])) {
@@ -951,6 +957,7 @@ pub class Builtins : TypeMethods {
             match sv {
                 VInst(o) => { this.genericSetAttr(o, sv, attr, args[1]); },
                 VModule(mo) => { this.moduleSetAttr(mo, attr, args[1]); },
+                VClass(_) => { this.slotNotApplied("__setattr__", sv); },
                 _ => { this.setAttr(sv, attr, args[1]); },
             }
             return Value.VNone;
@@ -972,6 +979,7 @@ pub class Builtins : TypeMethods {
                     this.moduleDelAttr(mo, attr);
                     return Value.VNone;
                 },
+                VClass(_) => { return this.slotNotApplied("__delattr__", sv); },
                 _ => {
                     this.delAttr(sv, attr);
                     return Value.VNone;

@@ -1,0 +1,77 @@
+None None
+None None
+None None
+[('a', 10), ('q', 10), ('r', 10)] 10 10 10
+Loud a 11
+None None
+Loud q 11
+None None
+Loud r 11
+None None
+[('a', 11), ('q', 11), ('r', 11)] 11 11 11
+None None
+None None
+None None
+[('q', 12), ('r', 12)] 12 12 12
+None None
+None None
+None None
+[('a', 13), ('q', 13), ('r', 13)] 13 13 13
+{'z': 1, 'w': 2, 'v': 3}
+True 4 5
+{'n': 1, 'm': 2} False
+('TypeError', "__dict__ must be set to a dictionary, not a 'int'")
+Loud k 1
+Loud
+set x 4
+8 ('AttributeError', "property 'only' of 'Prop' object has no setter")
+set x 4
+8 ('AttributeError', "property 'only' of 'Prop' object has no setter")
+Descr 5
+got {}
+Descr 5
+got {}
+1 2
+AttributeError
+AttributeError
+prop set 2
+prop set 3
+mine other 3
+prop 2
+4 4
+(2, 3) 4 5 ('TypeError', 'exception cause must be None or derive from BaseException')
+(6, 7)
+exception cause must be None or derive from BaseException
+1 2
+7
+Meta y 2
+2
+8 9
+AttributeError
+AttributeError
+3 {'x': 1, 'y': 2}
+[1] {'x': 1, 'y': 2}
+('TypeError', 'setattr expected 3 arguments, got 0')
+('TypeError', 'setattr expected 3 arguments, got 1')
+('TypeError', 'setattr expected 3 arguments, got 2')
+('TypeError', 'setattr expected 3 arguments, got 4')
+('TypeError', "attribute name must be string, not 'int'")
+('TypeError', "attribute name must be string, not 'NoneType'")
+('TypeError', "attribute name must be string, not 'int'")
+('TypeError', '__setattr__ expected 2 arguments, got 1')
+('TypeError', '__setattr__ expected 2 arguments, got 3')
+('TypeError', "attribute name must be string, not 'bytes'")
+Frozen(x=0, y=2, tags=[]) True FrozenSlots(x=0, y=0) 2
+('FrozenInstanceError', "cannot assign to field 'x'") ('FrozenInstanceError', "cannot assign to field 'x'")
+Frozen(x=1, y=2, tags=[]) True FrozenSlots(x=1, y=1) 4
+('FrozenInstanceError', "cannot assign to field 'x'") ('FrozenInstanceError', "cannot assign to field 'x'")
+Frozen(x=9, y=5, tags=[])
+first 0 ('Call', 0)
+first 1 ('Sub', 1)
+second 2 ('Call', 2)
+third 3 ('Sub', 3)
+before
+before
+after
+after
+--- exit 0

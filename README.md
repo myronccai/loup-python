@@ -216,8 +216,8 @@ tests/run.sh --regen                                # re-record expected output 
 python3 tools/fuzz_regex.py --seed 1 --count 150    # differential regex fuzzing against CPython
 ```
 
-All 199 golden tests pass on Loup 1.35.0 natively and with
-`LOUP_PYTHON_VM=0`, and the 176 that need no C library (no `# lanes:
+All 201 golden tests pass on Loup 1.35.0 natively and with
+`LOUP_PYTHON_VM=0`, and the 178 that need no C library (no `# lanes:
 native` line) also under `loup run`. See
 [usersguide/testing.md](usersguide/testing.md).
 
@@ -895,6 +895,19 @@ around each is subtracted:
 | `d[k]`, a key with a Python `__hash__` | 29 ns | 549 ns | 351 ns |
 | `','.join(l)`, 5 strs | 57 ns | 307 ns | 226 ns |
 | `', '.join(l)`, 100 strs | 739 ns | 2184 ns | 1688 ns |
+
+`setattr` and `object.__setattr__` (2026-12-12). The VM calls both
+itself, with the arguments where they are on its stack, and stores into
+a plain instance as `o.x = v` does; whatever has a `__setattr__`, a
+property or another descriptor in the way goes the general way. A frozen
+dataclass's `__init__` sets each field through `object.__setattr__`. The
+loop around each is subtracted:
+
+| Operation | CPython 3.15 | loup-python, before | loup-python |
+|---|---|---|---|
+| `setattr(o, "x", i)` | 22 ns | 296 ns | 106 ns |
+| `object.__setattr__(o, "x", i)` | 47 ns | 615 ns | 162 ns |
+| `F(i, i)`, a frozen dataclass of two fields | 147 ns | 1611 ns | 691 ns |
 
 Running a `for` loop's generator in the loop itself, as CPython 3.12
 does, was tried and measured: saving and restoring the loop's frame

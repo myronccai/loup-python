@@ -1195,6 +1195,9 @@ pub const FN_ITER: int = 28;
 pub const FN_SORTED: int = 29;
 pub const FN_ANY: int = 30;
 pub const FN_ALL: int = 31;
+## setattr() and object.__setattr__ (Interp.vmSetattrCall).
+pub const FN_SETATTR: int = 32;
+pub const FN_OBJSETATTR: int = 33;
 
 ## The FN_* number of a builtin function's name, 0 when the VM does not
 ## call it itself.
@@ -1216,6 +1219,7 @@ pub func fastFuncId(name: string): int {
     if (name == "sorted") { return FN_SORTED; }
     if (name == "any") { return FN_ANY; }
     if (name == "all") { return FN_ALL; }
+    if (name == "setattr") { return FN_SETATTR; }
     return 0;
 }
 
@@ -1317,7 +1321,7 @@ pub func fastMethodId(name: string): int {
 ## A function implemented by the interpreter. `ownerKind` is the builtin class
 ## it is a method of (0 for plain functions); `bound` says `selfv` is set.
 ## `fid` is its FN_* number when the VM calls it itself (set by
-## PyRuntime.mkBuiltin for plain functions).
+## PyRuntime.mkBuiltin for plain functions and object.__setattr__).
 pub class PyBuiltin {
     pub let id: int;
     pub let name: string;

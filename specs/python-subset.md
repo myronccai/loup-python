@@ -1330,3 +1330,6 @@ give the details.
 87. Running one compiled code object twice with `exec` makes new code
     objects for its functions and classes each time (CPython: they are
     constants of the code object).
+88. An attribute name given as a str subclass (`setattr(o, Name("x"), 1)`)
+    is stored as a plain `str` in `o.__dict__` (CPython keeps the object
+    given).

@@ -1457,17 +1457,12 @@ pub class TypeMethods : PyRuntime {
                     }
                     if (name == "__setattr__") {
                         this.needArgs("__setattr__", args, 2, 2);
-                        this.classSetAttrDefault(c, sv, this.strOf(args[0], "attribute name"), args[1]);
+                        this.classSetAttrDefault(c, sv, this.attrNameOf(args[0]), args[1]);
                         return Value.VNone;
                     }
                     if (name == "__delattr__") {
                         this.needArgs("__delattr__", args, 1, 1);
-                        let an = this.strOf(args[0], "attribute name");
-                        if (!c.attrs.contains_key(an)) {
-                            this.attrError(sv, an);
-                        }
-                        let cd = c;
-                        cd.delAttr(an);
+                        this.classDelAttrDefault(c, sv, this.attrNameOf(args[0]));
                         return Value.VNone;
                     }
                     if (name == "__repr__" or name == "__str__") {

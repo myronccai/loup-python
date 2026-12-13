@@ -1,0 +1,66 @@
+set A x 1
+set A x 2
+2
+del A x
+False
+set A y 3
+del A y
+del A y
+('AttributeError', "type object 'A' has no attribute 'y'")
+super set x
+super set x
+2
+super del x
+False
+super set y
+super del y
+super del y
+('AttributeError', "type object 'B' has no attribute 'y'")
+2
+False
+('AttributeError', "type object 'C' has no attribute 'y'")
+5
+False
+('AttributeError', "type object 'A' has no attribute 'z'")
+('TypeError', "can't apply this __setattr__ to Direct object")
+('TypeError', "can't apply this __delattr__ to Direct object")
+('TypeError', "can't apply this __setattr__ to type object")
+('TypeError', "can't apply this __delattr__ to type object")
+('TypeError', "can't apply this __setattr__ to type object")
+('TypeError', "can't apply this __delattr__ to type object")
+('TypeError', "can't apply this __setattr__ to type object")
+('TypeError', "can't apply this __delattr__ to type object")
+False
+('TypeError', "descriptor '__setattr__' requires a 'type' object but received a 'C'")
+('TypeError', "descriptor '__delattr__' requires a 'type' object but received a 'C'")
+('TypeError', "attribute name must be string, not 'int'")
+('TypeError', "cannot set 'x' attribute of immutable type 'int'")
+('TypeError', "cannot set 'real' attribute of immutable type 'int'")
+__name__ ('TypeError', "cannot delete '__name__' attribute of type 'C'")
+__module__ ('TypeError', "cannot delete '__module__' attribute of type 'C'")
+__bases__ ('TypeError', "cannot delete '__bases__' attribute of type 'C'")
+__dict__ ('AttributeError', "attribute '__dict__' of 'type' objects is not writable")
+False False
+True True
+True False
+p = 1
+p = 2
+2 False
+('AttributeError', "property 'fixed' of 'Prop' object has no setter")
+('AttributeError', "property 'fixed' of 'Prop' object has no setter")
+del p
+p = 3
+del p
+False
+('AttributeError', "property 'fixed' of 'Prop' object has no deleter")
+descr set D 1
+descr set D 2
+got False
+descr del D
+descr del D
+old
+new
+newer
+hook q 1
+2
+--- exit 0

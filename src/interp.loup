@@ -20,7 +20,7 @@ from values import (classVer, PyTb, KwMemo, BK_TRACEBACK, WR_PROPERTY, WR_STATIC
 from values import (fastMethodId, FN_LEN, FN_ABS, FN_ISINSTANCE, FN_MIN, FN_MAX, FN_ORD, FN_REPR, FN_GETATTR, FN_HASATTR, FN_NEXT,
     FN_HASH, FN_SUM, FN_INT, FN_STR, FN_FLOAT, FN_LIST, FN_TUPLE, FN_TYPE, FN_CHR,
     FN_RANGE, FN_ENUMERATE, FN_ZIP, FN_REVERSED, FN_BOOL, FN_DICT, FN_SET, FN_OBJECT, FN_ITER, FN_SORTED,
-    FN_ANY, FN_ALL,
+    FN_ANY, FN_ALL, FN_SETATTR, FN_OBJSETATTR,
     FM_GET, FM_APPEND, FM_POP, FM_EXTEND, FM_ITEMS, FM_KEYS, FM_VALUES, FM_SETDEFAULT, FM_UPPER, FM_LOWER, FM_STRIP,
     FM_LSTRIP, FM_RSTRIP, FM_STARTSWITH, FM_ENDSWITH, FM_SPLIT, FM_JOIN, FM_REPLACE, FM_FIND, FM_STRPRED, FM_ADD, FM_DISCARD, FM_FORMAT, FM_COUNT, FM_REVERSE, FM_SORT,
     FM_SEND, FM_CLOSE, FM_THROW);
@@ -12610,12 +12610,21 @@ pub class Interp : Builtins implements GilClient {
                                     },
                                     Value.VClass(c) => {
                                         if (c.meta.is_none() and !c.isMeta) {
-                                            match this.classLookup(c, code.names[a2 / 256]) {
+                                            match this.vmClassAttrKept(code, a2 / 256, c, classVer()) {
                                                 Some(attr) => {
                                                     match attr {
                                                         Value.VFunc(_) => {
                                                             mfn = Some(attr);
                                                             mkind = 2;
+                                                        },
+                                                        Value.VBuiltin(cb) => {
+                                                            # object.__setattr__(o, name, v)
+                                                            # runs as CALL of it does
+                                                            # (vmSetattrCall).
+                                                            if (cb.fid == FN_OBJSETATTR) {
+                                                                mfn = Some(attr);
+                                                                mkind = 2;
+                                                            }
                                                         },
                                                         Value.VWrap(w) => {
                                                             match w.fnv {
@@ -13288,7 +13297,7 @@ pub class Interp : Builtins implements GilClient {
                             # attributes (vmSetAttrFast).
                             let o = vs.s.pop();
                             let v = vs.s.pop();
-                            if (!this.vmSetAttrFast(o, code.names[code.ops[ip - 1]], v)) {
+                            if (!this.vmSetAttrFast(o, code.names[code.ops[ip - 1]], v, false)) {
                                 this.curLine = code.lines[ip - 2];
                                 this.setAttr(o, code.names[code.ops[ip - 1]], v);
                             }
@@ -13575,7 +13584,7 @@ pub class Interp : Builtins implements GilClient {
                                 ip += 2;
                                 let sv = vs.s.pop();
                                 let so = vs.s.pop();
-                                if (!this.vmSetAttrFast(so, code.names[code.ops[ip - 1]], sv)) {
+                                if (!this.vmSetAttrFast(so, code.names[code.ops[ip - 1]], sv, false)) {
                                     this.curLine = code.lines[ip - 2];
                                     this.setAttr(so, code.names[code.ops[ip - 1]], sv);
                                 }
@@ -14853,8 +14862,10 @@ pub class Interp : Builtins implements GilClient {
     ## __dict__, on an instance with a __dict__ that has no __dict__ object
     ## of its own yet (PyInstance.pyd) and no builtin payload (ext). Never
     ## __class__, __dict__ or __weakref__, whose class attributes
-    ## PyClass.shadow leaves out. False, nothing done, otherwise.
-    pub safe modifier func vmSetAttrFast(obj: Value, name: string, v: Value): bool {
+    ## PyClass.shadow leaves out. viaObject: the store is object's own
+    ## __setattr__ (a frozen dataclass's __init__ sets its fields so),
+    ## whatever __setattr__ the class has. False, nothing done, otherwise.
+    pub safe modifier func vmSetAttrFast(obj: Value, name: string, v: Value, viaObject: bool): bool {
         match obj {
             Value.VInst(o) => {
                 # (What the class keeps is read first: PyClass.setPlain and
@@ -14863,7 +14874,9 @@ pub class Interp : Builtins implements GilClient {
                 # store.)
                 let sp = o.cls.setPlain[0];
                 if (sp == 2 or (sp == 0 and !this.storesArePlain(o.cls))) {
-                    return false;
+                    if (!viaObject or o.cls.isExc or o.cls.kind == BK_TRACEBACK) {
+                        return false;
+                    }
                 }
                 if (o.cls.hasProp and o.cls.shadow.contains(name)) {
                     if (!this.slotMemberFor(o.cls, name)) {
@@ -15838,6 +15851,36 @@ pub class Interp : Builtins implements GilClient {
         return true;
     }
 
+    ## setattr(o, name, v), or object.__setattr__(o, name, v) when
+    ## viaObject, with its function at fpos and the arguments above it:
+    ## done here for a name that is a str, None left in the function's
+    ## place. False, the stack as it was, for any other name (a str
+    ## subclass, an error) and for object.__setattr__ of what is no
+    ## instance.
+    pub safe modifier func vmSetattrCall(viaObject: bool, fpos: int, vs0: VmStack): bool {
+        let vs = vs0;
+        var name = "";
+        match vs.s[fpos + 2] {
+            Value.VStr(an) => { name = an; },
+            _ => { return false; },
+        }
+        if (!this.vmSetAttrFast(vs.s[fpos + 1], name, vs.s[fpos + 3], viaObject)) {
+            if (viaObject) {
+                match vs.s[fpos + 1] {
+                    Value.VInst(o) => { this.genericSetAttr(o, vs.s[fpos + 1], name, vs.s[fpos + 3]); },
+                    _ => { return false; },
+                }
+            } else {
+                this.setAttr(vs.s[fpos + 1], name, vs.s[fpos + 3]);
+            }
+        }
+        let _a = vs.s.pop();
+        let _b = vs.s.pop();
+        let _c = vs.s.pop();
+        vs.s[fpos] = Value.VNone;
+        return true;
+    }
+
     ## For CALL of a builtin function the VM calls itself (PyBuiltin.fid,
     ## FN_*) at fpos with argc arguments above it, read where they are (no
     ## argument list, no search by name): puts the result in the
@@ -15846,6 +15889,10 @@ pub class Interp : Builtins implements GilClient {
     ## other number of arguments, arguments not taken here); that is
     ## decided before anything that can run Python code.
     pub safe modifier func vmBuiltinFast(fid: int, argc: int, fpos: int, vs0: VmStack): bool {
+        if (fid >= FN_SETATTR) {
+            let stored = argc == 3 and this.vmSetattrCall(fid == FN_OBJSETATTR, fpos, vs0);
+            return stored;
+        }
         if (argc == 0 or fid >= FN_RANGE) {
             let more = this.vmCallTypeFast(fid, argc, fpos, vs0);
             return more;

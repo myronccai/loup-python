@@ -1213,6 +1213,13 @@ an unrelated class still goes through its descriptor. Through
 `setAttr`'s lookups a store took 140 ns, a slot read or store through
 the member's builtin about 600 ns.
 
+`setattr(o, name, v)` and `object.__setattr__(o, name, v)` reach the same
+store (`vmSetattrCall`): both have numbers (`FN_SETATTR`,
+`FN_OBJSETATTR`), so the VM calls them with their arguments on its stack.
+For the second a class's own `__setattr__` does not matter, which
+`vmSetAttrFast` is told by `viaObject`. What it refuses is called as any
+builtin. A frozen dataclass of two fields went from 1611 ns to 691 ns.
+
 `LOAD_ATTR` on a class made by a `class` statement whose metaclass is
 `type` (`PyClass.meta` None) answers a name not starting with `__` from
 the class's MRO when the attribute there is no descriptor: a number,

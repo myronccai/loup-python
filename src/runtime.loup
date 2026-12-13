@@ -21,7 +21,7 @@ from values import (Value, vget, DK_DEAD, DK_STR, DK_INT, DK_GEN, DK_USER, OK_PY
     IT_COUNT, IT_DONE, IT_SENTINEL, IT_LONGRANGE, WR_STATIC, WR_CLASS, WR_PROPERTY,
     BK_COROUTINE, BK_ASYNC_GENERATOR, BK_AWAIT_STEP, GK_GEN, GK_CORO, GK_AGEN, GK_CWRAP, BK_COMPLEX,
     BK_BYTES, BK_BYTEARRAY, PyByteArray, BK_FROZENDICT, BK_MEMVIEW, VmStack, PyFrame, PyCell, PyMappingProxy);
-from values import (BK_TRACEBACK, BK_SENTINEL, isFuncSpecialAttr, sliceIsWhole, fastFuncId, fastClassId, classVer);
+from values import (BK_TRACEBACK, BK_SENTINEL, isFuncSpecialAttr, sliceIsWhole, fastFuncId, FN_OBJSETATTR, fastClassId, classVer);
 from suggest import (closestName);
 from bytesutil import (bytesRepr, latin1FromInts, intsFromLatin1, byteHex, escapeCodePoint);
 from unicodedb import (hasSurrogate);
@@ -1389,6 +1389,8 @@ pub class PyRuntime {
         let b = PyBuiltin(this.newId(), name, selfv, bound, ownerKind);
         if (ownerKind == 0) {
             b.setFid(fastFuncId(name));
+        } else if (ownerKind == BK_OBJECT and !bound and name == "object.__setattr__") {
+            b.setFid(FN_OBJSETATTR);
         }
         let result = Value.VBuiltin(o_ = b);
         return result;
@@ -1635,7 +1637,12 @@ pub class PyRuntime {
         this.mkClass("frozendict", BK_FROZENDICT, o);
         this.mkClass("set", BK_SET, o);
         this.mkClass("frozenset", BK_FROZENSET, o);
-        this.mkClass("type", BK_TYPE, o);
+        let typeC = this.mkClass("type", BK_TYPE, o);
+        # (Not object's: a metaclass's __setattr__ that calls
+        # type.__setattr__ must not come back to itself.)
+        for (tm in ["__setattr__", "__delattr__"]) {
+            typeC.setAttr(tm, this.mkBuiltin(tm, Value.VNone, false, BK_TYPE));
+        }
         this.mkClass("NoneType", BK_NONE, o);
         this.mkClass("range", BK_RANGE, o);
         this.mkClass("function", BK_FUNCTION, o);
@@ -13174,23 +13181,6 @@ pub class PyRuntime {
                             },
                             None => {},
                         }
-                        match this.metaLookup(mc, name) {
-                            Some(ma) => {
-                                match ma {
-                                    VWrap(w) => {
-                                        if (w.kind == WR_PROPERTY) {
-                                            match w.fset {
-                                                VNone => { this.propertyNoAccessor(w, mc, name, "setter"); },
-                                                _ => { this.callValue(w.fset, [obj, v], {}); },
-                                            }
-                                            return;
-                                        }
-                                    },
-                                    _ => {},
-                                }
-                            },
-                            None => {},
-                        }
                     },
                     None => {},
                 }
@@ -13835,9 +13825,122 @@ pub class PyRuntime {
         return this.moduleGenericGetAttr(v, m, mc, name);
     }
 
+    ## A class attribute's store taken by a data descriptor of its
+    ## metaclass (a property, or an object with __set__), as an instance's
+    ## is by its class's. False, nothing done, when there is none.
+    pub safe modifier func metaDescrSet(c: PyClass, obj: Value, name: string, v: Value): bool {
+        match c.meta {
+            Some(mc) => {
+                match this.metaLookup(mc, name) {
+                    Some(attr) => {
+                        match attr {
+                            VWrap(w) => {
+                                if (w.kind == WR_PROPERTY) {
+                                    match w.fset {
+                                        VNone => { this.propertyNoAccessor(w, mc, name, "setter"); },
+                                        _ => { this.callValue(w.fset, [obj, v], {}); },
+                                    }
+                                    return true;
+                                }
+                            },
+                            VInst(d) => {
+                                match this.userMethod(d.cls, "__set__") {
+                                    Some(setter) => {
+                                        this.callValueBound(setter, attr, [obj, v]);
+                                        return true;
+                                    },
+                                    None => {},
+                                }
+                            },
+                            _ => {},
+                        }
+                    },
+                    None => {},
+                }
+            },
+            None => {},
+        }
+        return false;
+    }
+
+    ## metaDescrSet for a delete.
+    pub safe modifier func metaDescrDel(c: PyClass, obj: Value, name: string): bool {
+        match c.meta {
+            Some(mc) => {
+                match this.metaLookup(mc, name) {
+                    Some(attr) => {
+                        match attr {
+                            VWrap(w) => {
+                                if (w.kind == WR_PROPERTY) {
+                                    match w.fdel {
+                                        VNone => { this.propertyNoAccessor(w, mc, name, "deleter"); },
+                                        _ => { this.callValue1(w.fdel, obj); },
+                                    }
+                                    return true;
+                                }
+                            },
+                            VInst(_) => {
+                                match this.instUserMethod(attr, "__delete__") {
+                                    Some(_) => {
+                                        this.callDunder(attr, "__delete__", [obj]);
+                                        return true;
+                                    },
+                                    None => {},
+                                }
+                            },
+                            _ => {},
+                        }
+                    },
+                    None => {},
+                }
+            },
+            None => {},
+        }
+        return false;
+    }
+
+    ## type.__delattr__: a class attribute deleted without the metaclass's hook.
+    pub safe modifier func classDelAttrDefault(c0: PyClass, obj: Value, name: string): void {
+        let c = c0;
+        if (this.metaDescrDel(c, obj, name)) {
+            return;
+        }
+        if (name == "__dict__") {
+            this.raiseErr("AttributeError", "attribute '__dict__' of 'type' objects is not writable");
+            return;
+        }
+        if (this.isImmutableType(c)) {
+            this.typeError(i"cannot set '{$ name $}' attribute of immutable type '{$ c.name $}'");
+            return;
+        }
+        if (name == "__annotations__" or name == "__annotate__") {
+            this.setClassAnnotationAttr(c, name, None);
+            return;
+        }
+        if (name == "__name__" or name == "__qualname__" or name == "__module__" or name == "__type_params__"
+            or name == "__doc__" or name == "__bases__") {
+            # The type's own getset descriptors refuse (CPython's
+            # check_set_special_type_attr).
+            this.typeError(i"cannot delete '{$ name $}' attribute of type '{$ c.name $}'");
+            return;
+        }
+        if (name == "__abstractmethods__" and !c.attrs.contains_key(name)) {
+            this.raiseErr("AttributeError", name);
+            return;
+        }
+        if (!c.attrs.contains_key(name)) {
+            this.attrError(obj, name);
+        }
+        c.delAttr(name);
+        return;
+    }
+
     ## type.__setattr__: a class attribute set without the metaclass's hook.
     pub safe modifier func classSetAttrDefault(c0: PyClass, obj: Value, name: string, v: Value): void {
         let c = c0;
+        if (this.metaDescrSet(c, obj, name, v)) {
+            return;
+        }
         if (this.isImmutableType(c)) {
             this.typeError(i"cannot set '{$ name $}' attribute of immutable type '{$ c.name $}'");
             return;
@@ -14077,33 +14180,7 @@ pub class PyRuntime {
                     },
                     None => {},
                 }
-                if (name == "__dict__") {
-                    this.raiseErr("AttributeError", "attribute '__dict__' of 'type' objects is not writable");
-                    return;
-                }
-                if (this.isImmutableType(c)) {
-                    this.typeError(i"cannot set '{$ name $}' attribute of immutable type '{$ c.name $}'");
-                    return;
-                }
-                if (name == "__annotations__" or name == "__annotate__") {
-                    this.setClassAnnotationAttr(c, name, None);
-                    return;
-                }
-                if (name == "__name__" or name == "__qualname__" or name == "__module__" or name == "__type_params__"
-                    or name == "__doc__" or name == "__bases__") {
-                    # The type's own getset descriptors refuse (CPython's
-                    # check_set_special_type_attr).
-                    this.typeError(i"cannot delete '{$ name $}' attribute of type '{$ c.name $}'");
-                    return;
-                }
-                if (name == "__abstractmethods__" and !c.attrs.contains_key(name)) {
-                    this.raiseErr("AttributeError", name);
-                    return;
-                }
-                if (!c.attrs.contains_key(name)) {
-                    this.attrError(obj, name);
-                }
-                c.delAttr(name);
+                this.classDelAttrDefault(c, obj, name);
                 return;
             },
             VModule(m) => {
