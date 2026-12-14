@@ -254,6 +254,10 @@ for three rounds. Each workload is timed inside the script, and each
 cell is the best of fifteen runs (five per round). The machine was under
 load from other jobs (load average 8 to 10), so read the ratios as
 approximate. The loup-python rows here agree with the table above.
+To rerun the comparison, use
+`python3 tools/bench_compare.py --rustpython PATH`. Its docstring gives
+the `cargo install` command for RustPython, and the workloads are in
+`tools/bench_workloads.py`.
 Times are in milliseconds. The last column is RustPython's time divided
 by loup-python's, so above 1 means loup-python is faster:
 
@@ -285,10 +289,10 @@ comparison. Against CPython 3.15, loup-python is 3 to 11 times slower on
 these workloads, and RustPython 3 to 26 times slower, leaving out the
 sort.
 
-Startup measured with `/usr/bin/time`, which is only accurate to 10 ms:
-`print(1)` takes under 10 ms on loup-python, 10 ms on CPython 3.15 and
-20 ms on RustPython. `import typing, dataclasses, enum, collections`
-takes 40 ms on loup-python, 20 ms on CPython 3.15 and 60 ms on
+Startup, measured by `tools/bench_compare.py` as the best of five whole
+runs: `print(1)` takes 5.4 ms on loup-python, 13.6 ms on CPython 3.15
+and 29 ms on RustPython. `import typing, dataclasses, enum, collections`
+takes 38 ms on loup-python, 23 ms on CPython 3.15 and 64 ms on
 RustPython.
 
 One operation, with the loop around it subtracted (2026-12-08; the

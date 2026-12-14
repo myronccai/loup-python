@@ -64,6 +64,7 @@ tests/run.sh --regen case_name          # record expected output for a new case
 python3 tools/fuzz_regex.py --seed 1    # after changes to src/regex.loup or lib/re
 python3.15 tools/xml_fuzz.py            # after changes to src/data/xmlparser.loup, src/ext/loupxml.loup or lib/pyexpat.py
 python3.15 tools/csv_fuzz.py --seed 1   # after changes to lib/_csv.py
+python3 tools/bench_compare.py --rustpython PATH   # time loup-python against CPython 3.15 (and RustPython); prints a markdown table
 loup check                              # type-check the project (run in the repo root)
 ```
 
